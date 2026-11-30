@@ -1,0 +1,292 @@
+{
+  "schema": "rooms3.step-check.v1",
+  "scene": "seed-0",
+  "status": "failed",
+  "stage": "complete",
+  "budget_s": 5400,
+  "seed": 0,
+  "xml_sha256": "31e0f74da45b77a0db2380ed9e34bd328b59814b0fa1d53150dffbb7f7ad226e",
+  "mujoco": "3.16.0",
+  "opencv": "4.12.0",
+  "requested_rounds": [
+    {
+      "r1": {
+        "colour": "red",
+        "to": "r2"
+      },
+      "r2": {
+        "colour": "blue",
+        "to": "target"
+      },
+      "r3": {
+        "colour": "red",
+        "to": "r2"
+      }
+    }
+  ],
+  "missing_actor_files": [],
+  "station_tilt": "ignore",
+  "calibration_status": "STRUCTURAL_ONLY_DYNAMICS_UNCALIBRATED",
+  "initial_differences": {
+    "rooms": [],
+    "pads_truth_perceived": {},
+    "delivered_truth_perceived": [
+      0,
+      0
+    ],
+    "spatial_pairs": [
+      {
+        "body": "box_02",
+        "track": "r2-track-0",
+        "xy_error_m": 0.005859064354455221
+      },
+      {
+        "body": "box_03",
+        "track": "r3-track-0",
+        "xy_error_m": 0.007227397217330196
+      },
+      {
+        "body": "box_01",
+        "track": "r1-track-0",
+        "xy_error_m": 0.06773110279905585
+      }
+    ],
+    "unpaired_bodies": [],
+    "unpaired_tracks": []
+  },
+  "actor_inventory_sha256": "94eedd96381815537afa72bf73416a9a03388e1a0e40015c1a84e0b74315944f",
+  "rounds": [
+    {
+      "r1": {
+        "requested": {
+          "colour": "red",
+          "to": "r2"
+        },
+        "status": "moved",
+        "track": {
+          "id": "r1-track-0",
+          "colour": "red",
+          "xy": [
+            -2.717673884242257,
+            -0.21278346509621218
+          ],
+          "on_floor": true,
+          "room": "r1",
+          "pad": null,
+          "delivered": false
+        },
+        "expected_body": "box_01",
+        "lifted_body": "box_01",
+        "measured_landing": {
+          "id": "box_01",
+          "colour": "red",
+          "xy": [
+            -1.319709168113035,
+            -0.2787743934433047
+          ],
+          "on_floor": true,
+          "held_by": null,
+          "room": "r2",
+          "pad": "r1_r2",
+          "delivered": false
+        },
+        "landed_as_requested": true
+      },
+      "r2": {
+        "requested": {
+          "colour": "blue",
+          "to": "target"
+        },
+        "status": "moved",
+        "track": {
+          "id": "r2-track-0",
+          "colour": "blue",
+          "xy": [
+            -0.0021258448874665824,
+            -0.21545980023664602
+          ],
+          "on_floor": true,
+          "room": "r2",
+          "pad": null,
+          "delivered": false
+        },
+        "expected_body": "box_02",
+        "lifted_body": "box_02",
+        "measured_landing": {
+          "id": "box_02",
+          "colour": "blue",
+          "xy": [
+            -0.12001899332180162,
+            -1.2941575556441693
+          ],
+          "on_floor": true,
+          "held_by": null,
+          "room": "r2",
+          "pad": null,
+          "delivered": true
+        },
+        "landed_as_requested": true
+      },
+      "r3": {
+        "requested": {
+          "colour": "red",
+          "to": "r2"
+        },
+        "status": "executed_failed",
+        "track": {
+          "id": "r3-track-0",
+          "colour": "red",
+          "xy": [
+            2.6472924349344336,
+            -0.21670107170180986
+          ],
+          "on_floor": true,
+          "room": "r3",
+          "pad": null,
+          "delivered": false
+        },
+        "expected_body": "box_03",
+        "reason": "grasp_failed",
+        "detail": "both grasp attempts failed",
+        "measured_landing": {
+          "id": "box_03",
+          "colour": "red",
+          "xy": [
+            2.6746813792775717,
+            -0.19894925716425002
+          ],
+          "on_floor": true,
+          "held_by": null,
+          "room": "r3",
+          "pad": null,
+          "delivered": false
+        },
+        "landed_as_requested": false
+      }
+    }
+  ],
+  "final_differences": {
+    "rooms": [
+      {
+        "room": "r2",
+        "missing": [],
+        "extra": [
+          "target_blue"
+        ],
+        "sign_seen": true
+      },
+      {
+        "room": "r3",
+        "missing": [
+          "box_red"
+        ],
+        "extra": [],
+        "sign_seen": true
+      }
+    ],
+    "pads_truth_perceived": {},
+    "delivered_truth_perceived": [
+      1,
+      0
+    ],
+    "spatial_pairs": [
+      {
+        "body": "box_01",
+        "track": "r2-track-1",
+        "xy_error_m": 0.06884982024704447
+      }
+    ],
+    "unpaired_bodies": [
+      "box_02",
+      "box_03"
+    ],
+    "unpaired_tracks": []
+  },
+  "sim_s": 532.5999999938175,
+  "physics_substeps": 2130400,
+  "min_room_margin_m": {
+    "r1": 0.20617909062600903,
+    "r2": 0.24197056141960505,
+    "r3": 0.8095765662983246
+  },
+  "final_witnesses": {
+    "box_01": {
+      "body": "box_01",
+      "body_id": 145,
+      "sim_s": 532.5999999938175,
+      "x": -1.319709168113035,
+      "y": -0.2787743934433047,
+      "z": 0.01589224457978411,
+      "clearance_m": -0.00010775542348288522,
+      "tilt_deg": 1.4787793334710982e-06,
+      "yaw": 3.1332380858733213,
+      "speed_m_s": 1.2065855652459574e-10,
+      "finger_n": {
+        "r1": [
+          0.0,
+          0.0
+        ],
+        "r2": [
+          0.0,
+          0.0
+        ],
+        "r3": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "box_02": {
+      "body": "box_02",
+      "body_id": 146,
+      "sim_s": 532.5999999938175,
+      "x": -0.12001899332180162,
+      "y": -1.2941575556441693,
+      "z": 0.015892244579784106,
+      "clearance_m": -0.00010775542348366585,
+      "tilt_deg": 2.091309789151873e-06,
+      "yaw": 1.7062620620261135,
+      "speed_m_s": 1.1697390645677294e-10,
+      "finger_n": {
+        "r1": [
+          0.0,
+          0.0
+        ],
+        "r2": [
+          0.0,
+          0.0
+        ],
+        "r3": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "box_03": {
+      "body": "box_03",
+      "body_id": 147,
+      "sim_s": 532.5999999938175,
+      "x": 2.6746813792775717,
+      "y": -0.19894925716425002,
+      "z": 0.015892244579784106,
+      "clearance_m": -0.00010775542348329115,
+      "tilt_deg": 2.091309789151873e-06,
+      "yaw": 0.02141159673988558,
+      "speed_m_s": 1.181492531722631e-10,
+      "finger_n": {
+        "r1": [
+          0.0,
+          0.0
+        ],
+        "r2": [
+          0.0,
+          0.0
+        ],
+        "r3": [
+          0.0,
+          0.0
+        ]
+      }
+    }
+  }
+}

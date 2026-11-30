@@ -1,0 +1,194 @@
+{
+  "schema": "ugrp.team.carry.v1",
+  "seed": 1,
+  "robots": [
+    "r1",
+    "r2",
+    "r3"
+  ],
+  "redecide_destination": false,
+  "scene": "P2R_T",
+  "orders": [
+    {
+      "id": "o1",
+      "colour": "red",
+      "count": 1,
+      "dest": "sign11",
+      "met": 0
+    },
+    {
+      "id": "o2",
+      "colour": "blue",
+      "count": 1,
+      "dest": "sign11",
+      "met": 0
+    },
+    {
+      "id": "o3",
+      "colour": "red",
+      "count": 1,
+      "dest": "sign12",
+      "met": 0
+    },
+    {
+      "id": "o4",
+      "colour": "blue",
+      "count": 1,
+      "dest": "sign12",
+      "met": 0
+    },
+    {
+      "id": "o5",
+      "colour": "red",
+      "count": 1,
+      "dest": "sign13",
+      "met": 0
+    }
+  ],
+  "knows": {
+    "r1": [
+      "o2",
+      "o3",
+      "o5"
+    ],
+    "r2": [
+      "o2",
+      "o3",
+      "o5"
+    ],
+    "r3": [
+      "o2",
+      "o3",
+      "o5"
+    ]
+  },
+  "second_spawn": [
+    0.0,
+    1.0,
+    0.03,
+    0.0
+  ],
+  "scene_without": [],
+  "status": "complete",
+  "starts": {
+    "r1": [
+      0.0,
+      0.0,
+      0.03,
+      0.0
+    ],
+    "r2": [
+      0.0,
+      1.0,
+      0.03,
+      0.0
+    ],
+    "r3": [
+      0.0,
+      2.0,
+      0.03,
+      0.0
+    ]
+  },
+  "end_s": 6.0,
+  "brain": {
+    "kind": "order-reveal-script"
+  },
+  "events": {
+    "r1": {},
+    "r2": {},
+    "r3": {}
+  },
+  "finished": [
+    "r1",
+    "r2",
+    "r3"
+  ],
+  "decisions": [
+    {
+      "t": 0.3,
+      "rid": "r1",
+      "point": "pick",
+      "options": [
+        "box:0",
+        "wait",
+        "finish"
+      ],
+      "option": "box:0",
+      "sent": [],
+      "calls": 1,
+      "halted": false
+    },
+    {
+      "t": 0.3,
+      "rid": "r2",
+      "point": "pick",
+      "options": [
+        "box:0",
+        "wait",
+        "finish"
+      ],
+      "option": "box:0",
+      "sent": [],
+      "calls": 1,
+      "halted": false
+    },
+    {
+      "t": 0.3,
+      "rid": "r3",
+      "point": "pick",
+      "options": [
+        "box:0",
+        "wait",
+        "finish"
+      ],
+      "option": "box:0",
+      "sent": [],
+      "calls": 1,
+      "halted": false
+    },
+    {
+      "t": 0.6,
+      "rid": "r1",
+      "point": "destination",
+      "options": [
+        "zone:orange",
+        "zone:blue",
+        "zone:purple",
+        "wait",
+        "put_down"
+      ],
+      "option": "zone:orange",
+      "sent": [],
+      "calls": 1,
+      "halted": false
+    }
+  ],
+  "boxes": {},
+  "correct_boxes": 0,
+  "required_boxes": 5,
+  "wrong_place_boxes": 0,
+  "choices": {
+    "r1": {
+      "picked": "red",
+      "dest": "zone_orange",
+      "go": false
+    },
+    "r2": {
+      "picked": "red",
+      "dest": null,
+      "go": false
+    },
+    "r3": {
+      "picked": "red",
+      "dest": null,
+      "go": false
+    }
+  },
+  "redecisions": {
+    "r1": [],
+    "r2": [],
+    "r3": []
+  },
+  "ended_without_grasp": {}
+}

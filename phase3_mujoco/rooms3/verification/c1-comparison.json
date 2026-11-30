@@ -1,0 +1,191 @@
+{
+  "schema": "rooms3.c1-local-comparison.v1",
+  "method": "Recomputed from saved native witnesses and independent wrist surveys. Within each owning room same-colour observations are paired by increasing planar distance, once each.",
+  "seeds": [
+    {
+      "seed": 0,
+      "initial_source": "rooms3/verification/c1-step/seed-0/initial.json",
+      "initial_sha256": "7ad1b1ced23a4f5ec4378dff011a5021c5f6219393089b3bb254c31df3e6cd94",
+      "xml_sha256": "31e0f74da45b77a0db2380ed9e34bd328b59814b0fa1d53150dffbb7f7ad226e",
+      "camera_checks": {
+        "r1": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        },
+        "r2": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        },
+        "r3": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        }
+      },
+      "initial_differences": {
+        "rooms": [],
+        "pads_truth_perceived": {},
+        "delivered_truth_perceived": [
+          0,
+          0
+        ],
+        "spatial_pairs": [
+          {
+            "body": "box_02",
+            "track": "r2-track-0",
+            "xy_error_m": 0.005679844475926879
+          },
+          {
+            "body": "box_01",
+            "track": "r1-track-0",
+            "xy_error_m": 0.054410911148533206
+          },
+          {
+            "body": "box_03",
+            "track": "r3-track-0",
+            "xy_error_m": 0.06939131161964805
+          }
+        ],
+        "unpaired_bodies": [],
+        "unpaired_tracks": []
+      },
+      "native_stage": "before_grasp",
+      "native_status": "partial",
+      "physics_substeps": 280000,
+      "min_room_margin_m": {
+        "r1": 0.8062284983754158,
+        "r2": 0.8098125732021266,
+        "r3": 0.8096255560326601
+      },
+      "net_chassis_displacement_m": 0.7721399466123495
+    },
+    {
+      "seed": 3,
+      "initial_source": "rooms3/verification/c1-step/seed-3/initial.json",
+      "initial_sha256": "68ac1445b200945a1b1beff62a17eecc038d8699a1125e118faa6c220639fb65",
+      "xml_sha256": "fc28f2338d3966f2ce6fcb9cf4e63b707bab44a1fae69ea6657f5bd1c57c619c",
+      "camera_checks": {
+        "r1": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        },
+        "r2": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        },
+        "r3": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        }
+      },
+      "initial_differences": {
+        "rooms": [],
+        "pads_truth_perceived": {},
+        "delivered_truth_perceived": [
+          0,
+          0
+        ],
+        "spatial_pairs": [
+          {
+            "body": "box_02",
+            "track": "r2-track-0",
+            "xy_error_m": 0.005678808800784715
+          },
+          {
+            "body": "box_01",
+            "track": "r1-track-0",
+            "xy_error_m": 0.05469732777167833
+          },
+          {
+            "body": "box_03",
+            "track": "r3-track-0",
+            "xy_error_m": 0.06939131161964805
+          }
+        ],
+        "unpaired_bodies": [],
+        "unpaired_tracks": []
+      },
+      "native_stage": "before_grasp",
+      "native_status": "partial",
+      "physics_substeps": 278000,
+      "min_room_margin_m": {
+        "r1": 0.8070532154010502,
+        "r2": 0.8098125732021266,
+        "r3": 0.8096255560326601
+      },
+      "net_chassis_displacement_m": 0.7683019753552996
+    },
+    {
+      "seed": 6,
+      "initial_source": "rooms3/verification/c1-step/seed-6/initial.json",
+      "initial_sha256": "78b302a499bcdfe1168ca2c807cd2b25bc52cad6bb6699ced0389da4c16af135",
+      "xml_sha256": "f2f57529aa1d52e6b5957f24fdc85994b6802a7d4407662af59cefb362f6a10b",
+      "camera_checks": {
+        "r1": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        },
+        "r2": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        },
+        "r3": {
+          "ceiling_pose": true,
+          "sign": true,
+          "first_wrist": true,
+          "own_selection": true
+        }
+      },
+      "initial_differences": {
+        "rooms": [],
+        "pads_truth_perceived": {},
+        "delivered_truth_perceived": [
+          0,
+          0
+        ],
+        "spatial_pairs": [
+          {
+            "body": "box_02",
+            "track": "r2-track-0",
+            "xy_error_m": 0.005678808800784715
+          },
+          {
+            "body": "box_01",
+            "track": "r1-track-0",
+            "xy_error_m": 0.054410911148533206
+          },
+          {
+            "body": "box_03",
+            "track": "r3-track-0",
+            "xy_error_m": 0.06966099117435677
+          }
+        ],
+        "unpaired_bodies": [],
+        "unpaired_tracks": []
+      },
+      "native_stage": "load_local_grasp_actor",
+      "native_status": "error",
+      "physics_substeps": 39600,
+      "min_room_margin_m": {
+        "r1": 0.8070532154010502,
+        "r2": 0.8098125732021266,
+        "r3": 0.8096255560326601
+      }
+    }
+  ]
+}

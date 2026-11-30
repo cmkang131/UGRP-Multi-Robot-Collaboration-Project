@@ -1,0 +1,15 @@
+[Unit]
+Description=UGRP Mac simulation worker watchdog
+After=network-online.target ugrp-sim-bridge.service
+Requires=ugrp-sim-bridge.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/ugrp
+EnvironmentFile=-%h/projects/ugrp/.env.gpu
+ExecStart=/usr/bin/python3 %h/projects/ugrp/scripts/sim_worker_failover.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
