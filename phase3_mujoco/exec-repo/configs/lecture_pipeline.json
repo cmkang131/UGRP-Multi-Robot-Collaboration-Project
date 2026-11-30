@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "updated": "2026-10-19",
+  "description": "Lecture-note pipeline: Notion archive targets, per-subject input sources, local paths. Never store the Notion token here.",
+  "notion": {
+    "archive": {
+      "name": "Archive",
+      "notion_title": "아카이브",
+      "page_id": "<record-id>"
+    },
+    "semester": {
+      "name": "2-2 2026년 2학기",
+      "notion_title": "2-2 · 2026년 2학기",
+      "heading_block_id": "<record-id>"
+    },
+    "token_file": "~/.config/lecture-notes/notion_token",
+    "token_env": "NOTION_TOKEN",
+    "token_file_mode": "600"
+  },
+  "paths": {
+    "spec": "outputs/reports/PROMPT_SPEC_LECTURE_NOTES.md",
+    "slides_dir": "outputs/lectures/slides",
+    "transcripts_dir": "outputs/lectures/transcripts",
+    "notes_dir": "outputs/lectures"
+  },
+  "subjects": [
+    {
+      "name": "알고리즘",
+      "code": "CSED331",
+      "course": "algorithms",
+      "page_name": "CSED331-알고리즘",
+      "page_id": "<record-id>",
+      "inputs": ["slides", "granola"]
+    },
+    {
+      "name": "수데사",
+      "code": "MATH432",
+      "course": "math-data-science",
+      "page_name": "MATH432 - 수리데이터 사이언스",
+      "page_id": "<record-id>",
+      "inputs": ["zoom", "granola"]
+    }
+  ],
+  "default_inputs": ["slides", "granola"],
+  "upload": {
+    "parent": "subject_page",
+    "create_missing_parent": false
+  }
+}

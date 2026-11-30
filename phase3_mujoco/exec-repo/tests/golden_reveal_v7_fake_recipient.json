@@ -1,0 +1,246 @@
+{
+  "schema": "ugrp.team.carry.v1",
+  "seed": 1,
+  "robots": [
+    "r1",
+    "r2",
+    "r3"
+  ],
+  "redecide_destination": false,
+  "scene": "P2R_T",
+  "orders": [
+    {
+      "id": "o1",
+      "colour": "red",
+      "count": 1,
+      "dest": "sign11",
+      "met": 0
+    },
+    {
+      "id": "o2",
+      "colour": "blue",
+      "count": 1,
+      "dest": "sign11",
+      "met": 0
+    },
+    {
+      "id": "o3",
+      "colour": "red",
+      "count": 1,
+      "dest": "sign12",
+      "met": 0
+    },
+    {
+      "id": "o4",
+      "colour": "blue",
+      "count": 1,
+      "dest": "sign12",
+      "met": 0
+    },
+    {
+      "id": "o5",
+      "colour": "red",
+      "count": 1,
+      "dest": "sign13",
+      "met": 0
+    }
+  ],
+  "knows": {
+    "r1": [
+      "o2",
+      "o3",
+      "o5"
+    ],
+    "r2": [
+      "o2",
+      "o3",
+      "o5"
+    ],
+    "r3": [
+      "o2",
+      "o3",
+      "o5"
+    ]
+  },
+  "second_spawn": [
+    0.0,
+    1.0,
+    0.03,
+    0.0
+  ],
+  "scene_without": [],
+  "status": "complete",
+  "starts": {
+    "r1": [
+      0.0,
+      0.0,
+      0.03,
+      0.0
+    ],
+    "r2": [
+      0.0,
+      1.0,
+      0.03,
+      0.0
+    ],
+    "r3": [
+      0.0,
+      2.0,
+      0.03,
+      0.0
+    ]
+  },
+  "conditions": {
+    "order_reveal": "recipient"
+  },
+  "reveal": {
+    "mode": "recipient",
+    "fired": true,
+    "t_planned_s": 2.05,
+    "recipients": [
+      "r2"
+    ],
+    "scene_recipient": "r2",
+    "hidden_orders": [
+      "o1",
+      "o4"
+    ],
+    "rule": "k1",
+    "t_actual_s": 2.1,
+    "facts": {
+      "orders": [
+        {
+          "box": "red",
+          "count": 1,
+          "zone": "sign11"
+        },
+        {
+          "box": "blue",
+          "count": 1,
+          "zone": "sign12"
+        }
+      ],
+      "order_rule": "Rule of this task: the <red box> for the <sign11 zone> must be set down at its zone BEFORE the <blue box> for the <sign12 zone> is set down at its zone. A box set down earlier than that does not count as delivered.",
+      "progress": "New orders were revealed to you at t=2 s."
+    },
+    "recipient_state": {
+      "r2": {
+        "ended": false,
+        "failed": false,
+        "trip": 1,
+        "holding": true,
+        "picked": "red",
+        "relay": false
+      }
+    },
+    "finish": {
+      "withheld": {
+        "r1": 1,
+        "r2": 1,
+        "r3": 1
+      },
+      "parked": [],
+      "woken": [],
+      "released": []
+    }
+  },
+  "end_s": 6.0,
+  "brain": {
+    "kind": "order-reveal-script"
+  },
+  "events": {
+    "r1": {},
+    "r2": {},
+    "r3": {}
+  },
+  "finished": [
+    "r1",
+    "r2",
+    "r3"
+  ],
+  "decisions": [
+    {
+      "t": 0.3,
+      "rid": "r1",
+      "point": "pick",
+      "options": [
+        "box:0",
+        "wait"
+      ],
+      "option": "box:0",
+      "sent": [],
+      "calls": 1,
+      "halted": false
+    },
+    {
+      "t": 0.3,
+      "rid": "r2",
+      "point": "pick",
+      "options": [
+        "box:0",
+        "wait"
+      ],
+      "option": "box:0",
+      "sent": [],
+      "calls": 1,
+      "halted": false
+    },
+    {
+      "t": 0.3,
+      "rid": "r3",
+      "point": "pick",
+      "options": [
+        "box:0",
+        "wait"
+      ],
+      "option": "box:0",
+      "sent": [],
+      "calls": 1,
+      "halted": false
+    },
+    {
+      "t": 0.6,
+      "rid": "r1",
+      "point": "destination",
+      "options": [
+        "zone:orange",
+        "zone:blue",
+        "zone:purple",
+        "wait",
+        "put_down"
+      ],
+      "option": "zone:orange",
+      "sent": [],
+      "calls": 1,
+      "halted": false,
+      "picked": "red"
+    }
+  ],
+  "boxes": {},
+  "correct_boxes": 0,
+  "required_boxes": 5,
+  "wrong_place_boxes": 0,
+  "choices": {
+    "r1": {
+      "picked": "red",
+      "dest": "zone_orange",
+      "go": false
+    },
+    "r2": {
+      "picked": "red",
+      "dest": null,
+      "go": false
+    },
+    "r3": {
+      "picked": "red",
+      "dest": null,
+      "go": false
+    }
+  },
+  "redecisions": {
+    "r1": [],
+    "r2": [],
+    "r3": []
+  },
+  "ended_without_grasp": {}
+}

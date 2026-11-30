@@ -1,0 +1,129 @@
+{
+ "carry_clean": {
+  "decisions": [
+   "verify",
+   "reanchor_not_needed",
+   "approach",
+   "reanchor_not_needed",
+   "pass",
+   "go_to_zone",
+   "set_down_in_zone"
+  ],
+  "final": [
+   5.434,
+   -2.552,
+   -0.62
+  ],
+  "outcome": "at_zone",
+  "phase": "done",
+  "rows": 481,
+  "rows_sha": "b8ec294667574360"
+ },
+ "carry_robot_beyond_the_door": {
+  "decisions": [
+   "verify",
+   "reanchor_not_needed",
+   "approach",
+   "reanchor_not_needed",
+   "pass",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "robot_beyond_door_wait",
+   "something_stands_beyond_the_door"
+  ],
+  "final": [
+   2.149,
+   -1.098,
+   0.0
+  ],
+  "outcome": "something_stands_beyond_the_door",
+  "phase": "done",
+  "rows": 644,
+  "rows_sha": "b383572d11913007"
+ },
+ "retreat": {
+  "decisions": [
+   "retreat_plan",
+   "retreat_turn",
+   "retreat_drive"
+  ],
+  "final": [
+   4.754,
+   -2.857,
+   -1.859
+  ],
+  "outcome": "retreated",
+  "phase": "drive",
+  "plan": {
+   "after_back": [
+    4.85,
+    -2.55
+   ],
+   "back_m": 0.45,
+   "drive_m": 0.316,
+   "ok": true,
+   "target": [
+    4.75,
+    -2.85
+   ],
+   "turn_deg": -108.4
+  },
+  "rows": 131,
+  "rows_sha": "64b636b564f7ea54"
+ },
+ "return_clean": {
+  "decisions": [
+   "verify",
+   "reanchor_not_needed",
+   "approach",
+   "reanchor_not_needed",
+   "pass",
+   "return_exit"
+  ],
+  "final": [
+   1.231,
+   -0.631,
+   2.788
+  ],
+  "outcome": "through_door",
+  "phase": "done",
+  "rows": 403,
+  "rows_sha": "b0947cec1e8caf18"
+ },
+ "return_empty_over_turn": {
+  "decisions": [
+   "verify",
+   "reanchor_not_needed",
+   "approach",
+   "reanchor_not_needed",
+   "pass",
+   "return_exit"
+  ],
+  "final": [
+   1.27,
+   -0.621,
+   2.717
+  ],
+  "outcome": "through_door",
+  "phase": "done",
+  "rows": 408,
+  "rows_sha": "226f8e97848f7bae"
+ }
+}

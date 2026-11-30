@@ -1,0 +1,14 @@
+[Unit]
+Description=UGRP Mac simulation worker bridge
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/ugrp
+Environment=UGRP_SIM_GPU_ONLY=1
+ExecStart=%h/projects/ugrp/.venv-sim/bin/python -m sim.bridge --host 127.0.0.1 --port 8091 --worker-port 8092
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

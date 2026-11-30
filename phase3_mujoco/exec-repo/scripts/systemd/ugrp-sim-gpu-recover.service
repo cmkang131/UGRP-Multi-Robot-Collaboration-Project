@@ -1,0 +1,13 @@
+[Unit]
+Description=UGRP Mac simulation worker recovery
+After=network-online.target ugrp-sim-bridge.service
+Requires=ugrp-sim-bridge.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/ugrp
+EnvironmentFile=-%h/projects/ugrp/.env.gpu
+ExecStart=/usr/bin/python3 %h/projects/ugrp/scripts/gpu_worker_recover.py
+TimeoutStartSec=330
+StandardOutput=journal
+StandardError=journal
