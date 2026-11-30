@@ -289,6 +289,15 @@ class Configuration(Offline):
                 client("PROMPT")
                 self.assertEqual(json.loads(opener.requests[0].data)["reasoning"], {"effort": effort})
 
+    def test_off_sends_reasoning_disabled_instead_of_an_effort(self):
+        opener, clock = FakeOpener(ok()), FakeClock()
+        client = NimClient.from_env(self.env(UGRP_LLM_MAX_TOKENS="16384", UGRP_LLM_REASONING_EFFORT=" off "),
+                                    opener=opener, clock=clock, sleep=clock.sleep)
+        self.assertEqual(client("PROMPT"), REPLY)
+        self.assertEqual(json.loads(opener.requests[0].data), {
+            "model": "vendor/model-x", "messages": [{"role": "user", "content": "PROMPT"}],
+            "temperature": 0, "max_tokens": 16384, "stream": False, "reasoning": {"enabled": False}})
+
     def test_unset_or_blank_reasoning_effort_leaves_the_request_body_unchanged(self):
         expected = {"model": "vendor/model-x", "messages": [{"role": "user", "content": "PROMPT"}],
                     "temperature": 0, "max_tokens": 1024, "stream": False}
@@ -306,11 +315,12 @@ class Configuration(Offline):
         self.assertIsNone(NimClient.from_env(self.env()).reasoning_effort)
 
     def test_bad_reply_settings_are_refused_without_the_key_or_the_value(self):
-        effort_message = "UGRP_LLM_REASONING_EFFORT must be one of low, medium, high"
+        effort_message = "UGRP_LLM_REASONING_EFFORT must be one of low, medium, high, off"
         tokens_message = "UGRP_LLM_MAX_TOKENS must be a positive number"
         cases = [
             (self.env(UGRP_LLM_REASONING_EFFORT="LOW"), effort_message),
             (self.env(UGRP_LLM_REASONING_EFFORT="none"), effort_message),
+            (self.env(UGRP_LLM_REASONING_EFFORT="OFF"), effort_message),
             (self.env(UGRP_LLM_REASONING_EFFORT=SECRET), effort_message),
             (self.env(UGRP_LLM_MAX_TOKENS="0"), tokens_message),
             (self.env(UGRP_LLM_MAX_TOKENS="-16"), tokens_message),

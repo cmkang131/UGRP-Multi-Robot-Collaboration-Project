@@ -16,8 +16,9 @@ Configuration (environment):
   UGRP_LLM_URL         chat-completions endpoint (default: the NVIDIA NIM URL). It must start with https://
   UGRP_LLM_MAX_TOKENS  output-token budget per reply (default 1024). A positive whole number; a blank value is refused.
                        A reasoning model can spend the whole budget on its reasoning and return no content.
-  UGRP_LLM_REASONING_EFFORT  low, medium or high adds "reasoning": {"effort": ...} to the request. Unset or blank adds
-                       nothing (the default). Any other value is refused.
+  UGRP_LLM_REASONING_EFFORT  low, medium or high adds "reasoning": {"effort": ...} to the request; off adds
+                       "reasoning": {"enabled": false} instead (OpenRouter syntax). Unset or blank adds nothing
+                       (the default). Any other value is refused.
 
 A call retries on HTTP 429 and 5xx and on network errors and timeouts, up to MAX_ATTEMPTS attempts, with exponential
 backoff (2 s, 4 s, ... capped at 60 s). A Retry-After header raises the wait (to at most 120 s). Other HTTP errors fail
@@ -46,6 +47,7 @@ BACKOFF_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 120.0
 MAX_TOKENS = 1024
 REASONING_EFFORTS = ("low", "medium", "high")
+REASONING_SETTINGS = REASONING_EFFORTS + ("off",)  # UGRP_LLM_REASONING_EFFORT values; "off" disables reasoning
 _FINISH_REASON = re.compile(r"[A-Za-z_]{1,32}")  # the only finish_reason text an error message may carry
 ROOT = Path(__file__).resolve().parents[1]  # the phase3_mujoco folder (or /opt/ugrp in the image)
 
@@ -92,11 +94,11 @@ def _max_tokens(env):
 
 
 def _effort(value):
-    """None (no reasoning setting) or one of REASONING_EFFORTS. The offending value is never echoed."""
+    """None (no reasoning setting) or one of REASONING_SETTINGS. The offending value is never echoed."""
     if not value:
         return None
-    if value not in REASONING_EFFORTS:
-        raise LLMConfigError("UGRP_LLM_REASONING_EFFORT must be one of low, medium, high")
+    if value not in REASONING_SETTINGS:
+        raise LLMConfigError("UGRP_LLM_REASONING_EFFORT must be one of low, medium, high, off")
     return value
 
 
@@ -197,7 +199,9 @@ class NimClient:
         started = self.clock()
         payload = {"model": self.model, "messages": [{"role": "user", "content": prompt}],
                    "temperature": 0, "max_tokens": self.max_tokens, "stream": False}
-        if self.reasoning_effort:
+        if self.reasoning_effort == "off":
+            payload["reasoning"] = {"enabled": False}
+        elif self.reasoning_effort:
             payload["reasoning"] = {"effort": self.reasoning_effort}
         body = json.dumps(payload).encode("utf-8")
         attempts = 0
