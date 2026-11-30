@@ -10,6 +10,7 @@
 \usepackage[hidelinks]{hyperref}
 \usepackage{cite}
 \usepackage{kotex}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}\renewcommand{\textfraction}{0.07}\renewcommand{\floatpagefraction}{0.75}\setcounter{totalnumber}{5}\setcounter{topnumber}{3}
 \setmainhangulfont{NanumMyeongjo}[ItalicFont=*, ItalicFeatures={FakeSlant=0.2}, BoldItalicFont=*Bold, BoldItalicFeatures={FakeSlant=0.2}]
 \setmainhanjafont{Noto Serif CJK KR}
 \AtBeginDocument{\def\figurename{그림}\def\tablename{표}\def\abstractname{요약}\def\refname{참고문헌}}
@@ -64,7 +65,7 @@
 
 그림~\ref{fig:env}에는 실제 실행의 한 라운드가 나온다. 넘김 자리는 칸 하나이며 상자를 한 개만 둘 수 있다. 넘김 자리의 상자는 수령 로봇만 옮길 수 있다. 이 예에서 주황 상자는 넘김 자리 두 곳을 거쳐 다섯 단계 만에 목표에 놓였다.
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{figs/fig_env.pdf}
 \caption{넘김 자리 용량 1인 rooms 환경에서 실행한 한 라운드. Super 12대, 판 $4\times3$, 지도 0번(rd1-super-4x3-GROUP, 판 1개, 라운드 1). (a) 단계 1 전의 보드. (b) 호출 1부터 5까지의 계획. 호출 1과 수정 호출 5의 계획은 원문에서 공백만 줄였다. 호출 2와 3은 출력 한도에서 세 번 모두 잘려 이번 라운드에서 빠졌다. (c) 단계 1부터 5까지 실행한 뒤의 보드. 화살표는 실행된 이동이고 숫자는 단계다. 점선 사각형은 넘김 자리이며, 상자가 놓인 넘김 자리에서 점선은 그 상자를 옮길 수 있는 수령 로봇의 칸을 가리킨다.}
@@ -91,7 +92,7 @@
 \item \Intent. 팀장이 전체 계획 대신 짧은 의도만 보내는 방침이다. 로봇 사이의 메시지가 길면 통신 부담이 커지므로 의도 메시지의 길이를 제한하는 조건을 만든다.\TODO{동기 확인} 보내는 그대로의 조건, 256 상한 조건, 보내지 않는 조건을 비교한다\TODO{256의 단위와 상한의 정의}. 결과는 4.7에 있다.
 \end{itemize}
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \resizebox{0.92\linewidth}{!}{%
 \begin{tikzpicture}[font=\footnotesize,
@@ -152,102 +153,52 @@
 
 \section{결과}
 \subsection{고정 예산에서 팀 크기를 키우면 팀장 구조만 무너진다}
-3.3의 16k 고정 예산에서 판 크기를 3대, 6대, 9대, 12대로 키웠다. Super와 Ultra는 판 크기가 커질수록 팀장 구조의 성공이 떨어졌다(표~\ref{tab:leader-size}). Ultra는 3대와 6대에서 12/12였으나 9대에서 9/12, 12대에서 1/12였다. Gemma 4 31B는 9대까지 12/12를 유지하다가 12대에서 10/12로 낮아졌다.
+3.3의 16k 고정 예산에서 판 크기를 3대, 6대, 9대, 12대로 키웠다. Super와 Ultra는 판 크기가 커질수록 팀장 구조의 성공이 떨어졌다(그림~\ref{fig:scale}). Ultra는 3대와 6대에서 12/12였으나 9대에서 9/12, 12대에서 1/12였다. Gemma 4 31B는 9대까지 12/12를 유지하다가 12대에서 10/12로 낮아졌다.
 
 그림~\ref{fig:scale}에는 판 크기별 성공이 구조와 모델마다 나온다.
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=0.92\linewidth]{figs/fig_scale.pdf}
 \caption{판 크기별 성공률, 모델마다 한 패널(결정당 출력 16k, 지도 0-11). 팀장 구조는 측정한 모든 칸을 그렸다(3대: rd1-super-1x3-CMAS와 rdx-super-1x3-CMAS 등; 12대: rd1-super-4x3-CMAS). 3대씩 나누기와 로봇별 작성은 9대와 12대의 rd1-*-3x3-GROUP/OWN, rd1-*-4x3-GROUP/OWN 칸만 그렸다. 점 옆의 분수는 성공/끝난 판 수이고, 막대는 95\% 윌슨 구간이다. 계획 판 수보다 끝난 판 수가 적은 칸은 끝난 판만 셌다(fig\_scale.csv의 episodes\_used, episodes\_planned 열). 측정하지 않은 칸은 그리지 않았고, 3대씩 나누기와 로봇별 작성은 가로로 조금 밀어 그렸다.}
 \label{fig:scale}
 \end{figure}
-\begin{table}[t]
+
+
+12대 판에서 세 구조를 나란히 보면(그림~\ref{fig:scale}의 맨 오른쪽 점), 팀장 구조의 성공률은 다섯 모델 모두에서 3대씩 나누기와 로봇별 작성보다 낮았다. 다만 Bolt E4B의 3대씩 나누기(8/9)와 로봇별 작성(7/7)은 아직 판이 다 끝나지 않았고, Gemma 4 26B-A4B의 두 칸도 분모가 12보다 작다. 같은 지도 짝비교로 검정한 것은 Super뿐이다(그림~\ref{fig:supermaps}).
+
+
+
+Super 12대의 집계는 세 묶음의 지도에서 나왔다(그림~\ref{fig:supermaps}). 지도 0번부터 11번까지 12개는 같은 지도를 대응시켜 비교할 수 있다. 이 묶음에서 3대씩 나누기만 성공한 지도는 9개였고 팀장 구조만 성공한 지도는 0개였다. McNemar 정확 검정의 양측 $p=0.0039$이다. 그림~\ref{fig:scale}의 Super 12대 값도 이 묶음의 값이다. 지도 12번부터 29번까지 18개에서는 팀장 구조가 5/18, 3대씩 나누기가 17/18이었다. 0번부터 29번까지 누적하면 팀장 구조 8/30, 3대씩 나누기 29/30이다. 새 지도 30번부터 41번까지(확인용)에서는 팀장 구조 16k가 3/12, 팀장 구조 32k가 12/12, 3대씩 나누기가 11/11이었다\TODO{3대씩 나누기 30-41에서 끝나지 않은 지도 1개}.
+
+\begin{figure}[!htbp]
 \centering
-\caption{판 크기별 팀장 구조의 성공 (16k 고정)}
-\label{tab:leader-size}
-\begin{tabular}{lcccc}
-\toprule
-모델 & 3대 & 6대 & 9대 & 12대 \\
-\midrule
-Super (120B-A12B) & 12/12 & 10/12 & 8/12 & 3/12 \\
-Ultra (550B-A55B) & 12/12 & 12/12 & 9/12 & 1/12 \\
-Gemma 4 31B & 12/12 & 12/12 & 12/12 & 10/12 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-12대 판에서 세 구조를 나란히 보면(표~\ref{tab:twelve}), 팀장 구조의 성공률은 다섯 모델 모두에서 3대씩 나누기와 로봇별 작성보다 낮았다. 다만 Bolt E4B의 3대씩 나누기(8/9)와 로봇별 작성(7/7)은 아직 판이 다 끝나지 않았고, Gemma 4 26B-A4B의 두 칸도 분모가 12보다 작다. 같은 지도 짝비교로 검정한 것은 Super뿐이다(표~\ref{tab:supermaps}).
-
-\begin{table}[t]
-\centering
-\caption{12대 판에서 세 구조의 성공 (16k 고정)}
-\label{tab:twelve}
-\begin{tabular}{lccc}
-\toprule
-모델 & 팀장 구조 & \Team & \Own \\
-\midrule
-Super (120B-A12B) & 3/12 & 12/12 & 12/12 \\
-Ultra (550B-A55B) & 1/12 & 12/12 & 12/12 \\
-Gemma 4 26B-A4B & 8/12 & 10/10 & 11/11 \\
-Gemma 4 31B & 10/12 & 12/12 & 12/12 \\
-Bolt E4B & 3/12 & 8/9\textsuperscript{a} & 7/7\textsuperscript{a} \\
-\bottomrule
-\end{tabular}
-\par\smallskip
-{\footnotesize 분수는 성공/끝난 판 수. \textsuperscript{a} 실행 중(계획 12판).}
-\end{table}
-
-Super 12대의 집계는 세 묶음의 지도에서 나왔다(표~\ref{tab:supermaps}). 지도 0번부터 11번까지 12개는 같은 지도를 대응시켜 비교할 수 있다. 이 묶음에서 3대씩 나누기만 성공한 지도는 9개였고 팀장 구조만 성공한 지도는 0개였다. McNemar 정확 검정의 양측 $p=0.0039$이다. 표~\ref{tab:twelve}의 Super 행도 이 묶음의 값이다. 지도 12번부터 29번까지 18개에서는 팀장 구조가 5/18, 3대씩 나누기가 17/18이었다. 0번부터 29번까지 누적하면 팀장 구조 8/30, 3대씩 나누기 29/30이다. 새 지도 30번부터 41번까지(확인용)에서는 팀장 구조 16k가 3/12, 팀장 구조 32k가 12/12, 3대씩 나누기가 11/11이었다\TODO{3대씩 나누기 30-41에서 끝나지 않은 지도 1개}.
-
-\begin{table}[t]
-\centering
-\caption{Super 12대 판의 지도 묶음별 성공(성공/끝난 판 수). -는 돌리지 않은 칸이다.}
-\label{tab:supermaps}
-\begin{tabular}{lcccc}
-\toprule
-지도 묶음 & 팀장 16k & 팀장 32k & \Team & \Own \\
-\midrule
-0-11 (짝 비교) & 3/12 & - & 12/12 & 12/12 \\
-12-29 & 5/18 & - & 17/18 & - \\
-\midrule
-0-29 누적 & 8/30 & - & 29/30 & - \\
-\midrule
-30-41 (확인용 새 지도) & 3/12 & 12/12 & 11/11 & - \\
-\bottomrule
-\end{tabular}
-\end{table}
+\includegraphics[width=0.9\linewidth]{figs/fig_supermaps.pdf}
+\caption{Super 12대 판의 지도 묶음별 성공(95\% 윌슨 구간). 막대 위 분수는 성공/끝난 판 수이고, -는 돌리지 않은 칸이다. 0--11 묶음만 같은 지도에서 네 구성을 모두 돌려 짝 비교할 수 있다.}
+\label{fig:supermaps}
+\end{figure}
 
 \subsection{기전 1: 잘림}
-기전 1은 출력 한도다. 팀장 구조는 모든 로봇의 계획을 한 번의 출력에 쓰므로 판이 커지면 출력도 커진다. 3대 판에서 팀장 호출의 출력 중앙값은 5.6k 토큰이었고 잘림은 4\%였다. 판 크기가 6대, 9대, 12대로 커지면 16k 한도에 걸리는 비율은 60\%, 65\%, 84\%로 올랐다\TODO{60\%와 65\%의 모델 명시}. 12대의 84\%는 Super 값이고, 지도 0번부터 29번까지의 팀장 호출 시도 427회로 계산했다. 표~\ref{tab:trunc}의 Super 값도 같은 427회다.
+기전 1은 출력 한도다. 팀장 구조는 모든 로봇의 계획을 한 번의 출력에 쓰므로 판이 커지면 출력도 커진다. 3대 판에서 팀장 호출의 출력 중앙값은 5.6k 토큰이었고 잘림은 4\%였다. 판 크기가 6대, 9대, 12대로 커지면 16k 한도에 걸리는 비율은 60\%, 65\%, 84\%로 올랐다\TODO{60\%와 65\%의 모델 명시}. 12대의 84\%는 Super 값이고, 지도 0번부터 29번까지의 팀장 호출 시도 427회로 계산했다. 그림~\ref{fig:trunc-model}의 Super 값도 같은 427회다.
 
 3대씩 나누기 블록장은 3대분의 행동을 쓰지만 판 전체를 보고 계획한다. 12대 판에서 이 블록장의 잘림은 36\%였다(지도 0번부터 29번까지, 시도 1,715회; 지도 0번부터 11번까지만 보면 40\%). 3대 판 팀장의 잘림 4\%와 비교하면, 잘림은 맡은 양과 보는 판 크기 둘 다에 따라 늘어난다.
 
 그림~\ref{fig:trunc}(a)에는 잘린 호출의 비율이, (b)에는 호출당 출력 토큰의 중앙값이 나온다.
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{figs/fig_trunc.pdf}
 \caption{Super 16k의 잘림과 출력 토큰. (a) 잘린 호출 시도의 비율. 시도는 응답 하나이며, 출력 토큰이 한도 16,384에서 5 이내로 찬 응답을 잘린 것으로 셌다. 12대는 rd1-super-4x3-CMAS(판 12개)와 rd1m-super-4x3-CMAS(판 18개)를 합쳐 시도 427개를 쓴다. 다른 팀장 칸은 판 12개(지도 0-11)다. 3대씩 나누기와 로봇별 작성은 9대와 12대의 rd1 판만 쓴다. (b) 시도당 출력 토큰의 중앙값과 한도 16,384의 선. 라벨의 $n$은 시도 수다.}
 \label{fig:trunc}
 \end{figure}
-\begin{table}[t]
+\begin{figure}[!htbp]
 \centering
-\caption{12대 판에서 모델별 팀장 구조의 잘림과 성공. 잘림 비율은 모델별로 16k 팀장 실행 전체를 모아 계산했고, 성공은 12대 판이다.}
-\label{tab:trunc}
-\begin{tabular}{lcc}
-\toprule
-모델 & 잘림 비율 & 성공 \\
-\midrule
-Ultra (550B-A55B) & 97\% & 1/12 \\
-Super (120B-A12B) & 84\% & 3/12 \\
-Gemma 4 26B-A4B & 5\% & 8/12 \\
-Gemma 4 31B & 0\% & 10/12 \\
-\bottomrule
-\end{tabular}
-\end{table}
+\includegraphics[width=0.55\linewidth]{figs/fig_trunc_model.pdf}
+\caption{12대 판에서 모델별 팀장 구조(16k)의 잘림 비율과 성공률(95\% 윌슨 구간). 잘림 비율은 모델별 16k 팀장 호출 시도 전체로 계산했다(Ultra 116회, Super 427회, Gemma 4 26B-A4B 484회, Gemma 4 31B 145회).}
+\label{fig:trunc-model}
+\end{figure}
 
-모델별로 보면 잘림이 많을수록 성공이 낮았다(표~\ref{tab:trunc}). Gemma 4 31B에는 잘림이 없었으므로, 이 모델의 실패는 다음 절의 기전으로 본다.
+모델별로 보면 잘림이 많을수록 성공이 낮았다(그림~\ref{fig:trunc-model}). Gemma 4 31B에는 잘림이 없었으므로, 이 모델의 실패는 다음 절의 기전으로 본다.
 
 \subsection{기전 2: 한 로봇의 실행 불가 행동}
 답 하나에는 모든 로봇의 행동이 들어 있다. 실행 단계는 실행할 수 없는 행동이 하나라도 있으면 답을 그대로 쓸 수 없다. 따라서 계획에 실행 불가 행동이 하나라도 있으면 그 답 전체를 거절하는 규칙을 둔다. 이 절은 거절의 원인을 살핀다.
@@ -263,7 +214,7 @@ Gemma 4 31B & 0\% & 10/12 \\
 
 그림~\ref{fig:contain}에는 두 실험 묶음에서 블록 실패 처리별 성공이 나온다.
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{figs/fig_contain.pdf}
 \caption{3대씩 나누기에서 블록 하나가 실패할 때 두 처리의 성공(Super 12대, 판 $4\times3$, 95\% 윌슨 구간). (a) 실패가 자연히 난 판: 블록만 멈춤(ctn-control) 12/12, 전원 정지(ctn-allidle) 6/12, 지도 0-11. (b) 2라운드의 첫 블록에 실패를 주입한 판: 블록만 멈춤(rfu-local) 6/6, 전원 정지(rfu-all-idle) 3/6, 지도 0-5. 막대 위 분수는 성공/판 수다.}
@@ -271,51 +222,33 @@ Gemma 4 31B & 0\% & 10/12 \\
 \end{figure}
 
 \subsection{해결책과 비용}
-다섯 가지 해결책의 비용을 Super 12대 판에서 비교한다(표~\ref{tab:costs}). 비용은 팀장 32k와 같은 지도에서 짝을 지어 낸다.
+다섯 가지 해결책의 비용을 Super 12대 판에서 비교한다(그림~\ref{fig:costs-paired}). 비용은 팀장 32k와 같은 지도에서 짝을 지어 낸다.
 
 그림~\ref{fig:budget}에는 출력 한도별 성공이, 그림~\ref{fig:cost}에는 성공 한 번당 총 출력 토큰이 같은 지도에서 나온다.
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=0.78\linewidth]{figs/fig_budget.pdf}
 \caption{Super 12대(판 $4\times3$), 지도 0-11에서 결정당 출력 한도별 팀장 구조의 성공(95\% 윌슨 구간). 8k는 rdo8, 16k는 rd1, 24k는 rdo24, 32k는 rdo32b와 rd1o32를 합쳤고, 두 판 묶음의 지도는 겹치지 않는다. 오른쪽 두 점은 출력 한도 16k에서 생각 예산 8k(rltb8k)와 한 걸음 계획(H=1, rlh1)이며, 판 12개씩이다.}
 \label{fig:budget}
 \end{figure}
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{figs/fig_cost.pdf}
 \caption{Super 12대, 지도 0-11에서 성공 판 한 번당 총 출력 토큰(실패한 판 포함). 값은 episodes.csv의 completion\_tokens 합을 성공 판 수로 나눈 것이다. 팀장 16k는 rd1, 팀장 24k는 rdo24, 팀장 32k는 rdo32b와 rd1o32, 생각 예산 8k는 rltb8k, 한 걸음 계획은 rlh1, 3대씩 나누기는 rd1-super-4x3-GROUP, 로봇별 작성은 rd1-super-4x3-OWN의 판 12개씩이다. 라벨의 분수는 성공/판 수다.}
 \label{fig:cost}
 \end{figure}
-\begin{table}[t]
+\begin{figure}[!htbp]
 \centering
-\small
-\setlength{\tabcolsep}{3pt}
-\caption{Super 12대 판의 해결책별 성공과 팀장 32k 대비 짝 비교(지도 0-11, 종료 규칙 행은 지도 0-6).}
-\label{tab:costs}
-\begin{tabular}{p{3.6cm}cccccc}
-\toprule
-구성 & 성공 & 짝 불일치 & $\Delta$ 걸음 수 & $\Delta$ 호출 수 & \shortstack{$\Delta$ 출력\\토큰} & \shortstack{성공당\\출력 토큰} \\
-\midrule
-팀장 8k & 0/12 & 0 대 12 ($p<0.001$) & 없음 & 없음 & 없음 & 없음 \\
-팀장 16k & 3/12 & 0 대 9 ($p=0.0039$) & $-$1 & +4 & +35k & 818k \\
-팀장 24k & 12/12 & 0 대 0 & $-$1 & +1 & +16k & 180k \\
-팀장 32k & 12/12 & 기준 & 0 & 0 & 0 & 151k \\
-팀장 16k + 생각 예산 8k & 12/12 & 0 대 0 & +3 & +8 & $-$3k & 149k \\
-$H{=}1$ & 12/12 & 0 대 0 & $-$2 & +14 & +52k & 196k \\
-\Team & 12/12 & 0 대 0 & +7.5 & +55.5 & +557k & 736k \\
-\Own & 12/12 & 0 대 0 & +1.5 & +112.5 & +757k & 950k \\
-종료 규칙 3라운드에서 30라운드 & 4/7 & 0 대 3 ($p=0.25$) & $-$0.5 & +36.5 & +557k & 2.01M \\
-\bottomrule
-\end{tabular}
-\par\smallskip
-{\footnotesize 짝 불일치는 구성만 성공한 지도 수 대 팀장 32k만 성공한 지도 수이며, 정확 McNemar 양측 검정을 썼다. $\Delta$는 구성 값에서 팀장 32k 값을 뺀 지도별 차이의 중앙값이고, 두 구성이 모두 성공한 지도만 쓴다. 성공당 출력 토큰은 실패한 판을 포함한 총 출력 토큰을 성공 판 수로 나눈 값이다. 팀장 16k의 $\Delta$와 성공당 값은 각각 두 구성이 모두 성공한 3개 지도와 성공 3판으로 계산했다.}
-\end{table}
+\includegraphics[width=1.0\linewidth]{figs/fig_costs_paired.pdf}
+\caption{Super 12대 판에서 해결책별 성공과 팀장 32k 대비 짝 비교(지도 0--11; *종료 규칙 행만 지도 0--6). $\Delta$는 구성 값에서 팀장 32k 값을 뺀 지도별 차이의 중앙값이며, 두 구성이 모두 성공한 지도만 쓴다(팀장 16k는 3개 지도). 성공 짝 불일치(구성만 성공 대 32k만 성공, 정확 McNemar 양측)는 팀장 8k가 0 대 12($p<0.001$), 팀장 16k가 0 대 9($p=0.0039$), 종료 규칙이 0 대 3($p=0.25$)이고 나머지는 0 대 0이다. 성공 한 번당 출력 토큰은 그림~\ref{fig:cost}에 있다.}
+\label{fig:costs-paired}
+\end{figure}
 
-예산을 늘리는 방법이 가장 쌌다. 팀장 구조는 24k와 32k에서 12/12였고, 16k와 8k에서는 성공이 낮았다(표~\ref{tab:costs}). 생각 예산 8k 조건도 12/12에 도달했다. 같은 지도 짝비교에서 32k 팀장보다 걸음이 중앙값 3 많고 호출이 8 많지만 출력 토큰은 비슷하다\TODO{생각 예산 8k 조건과 생각 묶기의 정의}. $H{=}1$은 32k보다 호출 수가 많았다. 나누기는 걸음 수가 가장 많았고, 로봇별 작성은 호출 수와 출력 토큰이 가장 많았다. 나누기는 예산을 늘릴 수 없는 경우와 블록 실패를 가둘 필요가 있는 경우에 쓸 수 있는 방법이다. 종료 규칙을 3라운드에서 30라운드로 바꾼 조건은 4/7이었다(표~\ref{tab:costs})\TODO{종료 규칙의 정의}.
+예산을 늘리는 방법이 가장 쌌다. 팀장 구조는 24k와 32k에서 12/12였고, 16k와 8k에서는 성공이 낮았다(그림~\ref{fig:costs-paired}). 생각 예산 8k 조건도 12/12에 도달했다. 같은 지도 짝비교에서 32k 팀장보다 걸음이 중앙값 3 많고 호출이 8 많지만 출력 토큰은 비슷하다\TODO{생각 예산 8k 조건과 생각 묶기의 정의}. $H{=}1$은 32k보다 호출 수가 많았다. 나누기는 걸음 수가 가장 많았고, 로봇별 작성은 호출 수와 출력 토큰이 가장 많았다. 나누기는 예산을 늘릴 수 없는 경우와 블록 실패를 가둘 필요가 있는 경우에 쓸 수 있는 방법이다. 종료 규칙을 3라운드에서 30라운드로 바꾼 조건은 4/7이었다(그림~\ref{fig:costs-paired})\TODO{종료 규칙의 정의}.
 
-\finding{해결책마다 남는 단점.} 표~\ref{tab:costs}의 성공은 모두 12/12로 같지만, 각 해결책은 다른 곳에 비용을 넘긴다.
+\finding{해결책마다 남는 단점.} 그림~\ref{fig:costs-paired}의 성공은 모두 12/12로 같지만, 각 해결책은 다른 곳에 비용을 넘긴다.
 \begin{itemize}
 \item 예산 증액(24k, 32k). 3.3에서 본 것처럼 결정 한 번의 최악 지연은 출력 예산에 비례하므로, 32k는 16k보다 최악 지연이 두 배다. 또 필요한 출력이 로봇 수에 비례해 커지므로 팀이 더 커지면 다시 한도에 걸린다. 이 방법은 기전 1(잘림)만 고친다. 답 하나가 전원의 계획이라는 구조는 그대로이므로 기전 2(한 로봇의 실행 불가 행동이 답 전체를 막음)는 남는다.
 \item 생각 예산 8k. 출력 한도 16k 가운데 생각에 8k까지만 쓰게 하면 답을 쓸 몫이 적어도 8k 남는다. 그래서 계획이 끝나기 전에 잘리는 일이 줄어 16k 한도에서도 12/12가 나온다. 대가는 짧아진 생각이다. 같은 지도 짝비교에서 32k 팀장보다 걸음이 중앙값 3, 호출이 8 많았다. 덜 생각한 계획이 더 돌아가는 경로를 고르고 더 자주 다시 계획한 것으로 해석하지만, 이 해석은 걸음과 호출 수에서 추론한 것이며 계획 내용을 직접 분석하지는 않았다.
@@ -325,28 +258,28 @@ $H{=}1$ & 12/12 & 0 대 0 & $-$2 & +14 & +52k & 196k \\
 \end{itemize}
 
 \subsection{3대 판 (실물 크기)}
-실물 크기인 3대 판에서 구조를 비교한다. 가장 어려운 문 판에서 대부분 모델과 구조는 92\%에서 100\%의 성공을 보였다\TODO{92\%보다 낮은 조합과 구조별 분포}. 판당 호출 수는 팀장 구조가 가장 적었다(표~\ref{tab:three}).
+실물 크기인 3대 판에서 구조를 비교한다. 가장 어려운 문 판에서 대부분 모델과 구조는 92\%에서 100\%의 성공을 보였다\TODO{92\%보다 낮은 조합과 구조별 분포}. 판당 호출 수는 팀장 구조가 가장 적었다(그림~\ref{fig:three}).
 
-\begin{table}[t]
+\begin{figure}[!htbp]
 \centering
-\caption{3대 판에서 구조별 판당 호출 수(가장 어려운 문 판). 대부분 모델과 구조의 성공은 92\%에서 100\%였다.}
-\label{tab:three}
-\begin{tabular}{lc}
-\toprule
-구조 & 판당 호출 수 \\
-\midrule
-팀장 구조 & 4에서 10 \\
-로봇별 작성 & 15에서 50 \\
-대화형 & 30에서 122 \\
-\bottomrule
-\end{tabular}
-\end{table}
+\includegraphics[width=0.55\linewidth]{figs/fig_three.pdf}
+\caption{3대 판(가장 어려운 문 판)에서 구조별 판당 호출 수의 범위(로그 축). 대부분 모델과 구조의 성공은 92\%에서 100\%였다.}
+\label{fig:three}
+\end{figure}
 
 3대에서는 팀장 구조가 같은 성공을 가장 적은 호출로 얻었다. 이 결과는 텍스트 격자의 3대 판에 대한 것이며, 실물 3대 검증은 5장에서 다룬다.
 
 \subsection{부록급 결과}
-부록에 둘 만한 결과를 세 가지 적는다. 첫째, 주변만 보는 3대씩 나누기다. 실물 로봇은 주변만 보는 경우가 많으므로, 블록장이 자기 블록만 보는 조건과 넘김 상대까지 보는 조건을 비교했다.\TODO{동기 확인} 자기 블록만 본 조건은 0/5, 이웃까지 본 조건은 5/8이었다. 표본이 작지만 넘김 상대까지는 보아야 하는 것으로 보인다. 둘째, 방침형 지휘 조건이다. 보내는 그대로 6/6, 256 상한 6/6, 보내지 않음 4/4였다. 본 과제에서는 방침의 효과가 드러나지 않았다. 셋째, Chen 설정을 재현한 조건이다. 재현 조건은 $H{=}1$과 8k 예산으로 구성했다\TODO{원 설정의 예산과 대조}. 4대에서는 Super 팀장 구조 10/10, 팀장+확인 3/9, 팀장+대화(HMAS-1) 4/5, 대화형 1/4였다. 8대에서는 Super 팀장 구조 8/8, 팀장+확인 0/7, 팀장+대화 0/6, 대화형 0/2였다. 대화형의 실패는 모두 출력 한도에서 일어났다. 팀장+확인 0/7과 팀장+대화 0/6의 실패도 모두 출력 한도였다. 팀장+확인 호출 107회 가운데 43회가 8,192 토큰 상한에 걸렸다\TODO{107회의 판 범위 확인}. 16대와 32대에서는 Bolt E4B와 Gemma 4 31B의 팀장 구조가 6/6이었다\TODO{16대와 32대를 나눈 값}. 팀장+대화의 정의는 \TODO{팀장+대화 정의}이다.
+부록에 둘 만한 결과를 세 가지 적는다. 첫째, 주변만 보는 3대씩 나누기다. 실물 로봇은 주변만 보는 경우가 많으므로, 블록장이 자기 블록만 보는 조건과 넘김 상대까지 보는 조건을 비교했다.\TODO{동기 확인} 자기 블록만 본 조건은 0/5, 이웃까지 본 조건은 5/8이었다. 표본이 작지만 넘김 상대까지는 보아야 하는 것으로 보인다. 둘째, 방침형 지휘 조건이다. 보내는 그대로 6/6, 256 상한 6/6, 보내지 않음 4/4였다. 본 과제에서는 방침의 효과가 드러나지 않았다. 셋째, Chen 설정을 재현한 조건이다. 재현 조건은 $H{=}1$과 8k 예산으로 구성했다\TODO{원 설정의 예산과 대조}. 4대에서는 Super 팀장 구조 10/10, 팀장+확인 3/9, 팀장+대화(HMAS-1) 4/5, 대화형 1/4였다. 8대에서는 Super 팀장 구조 8/8, 팀장+확인 0/7, 팀장+대화 0/6, 대화형 0/2였다. 대화형의 실패는 모두 출력 한도에서 일어났다. 팀장+확인 0/7과 팀장+대화 0/6의 실패도 모두 출력 한도였다. 팀장+확인 호출 107회 가운데 43회가 8,192 토큰 상한에 걸렸다\TODO{107회의 판 범위 확인}. 16대와 32대에서는 Bolt E4B와 Gemma 4 31B의 팀장 구조가 6/6이었다\TODO{16대와 32대를 나눈 값}. 팀장+대화의 정의는 \TODO{팀장+대화 정의}이다. 세 결과는 그림~\ref{fig:appendix}에 모았다.
 
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=1.0\linewidth]{figs/fig_appendix.pdf}
+\caption{부록급 결과(95\% 윌슨 구간, 막대 위는 성공/판 수). (a) Chen 설정 재현($H{=}1$, 결정당 8k): Super의 4대와 8대 판. (b) 블록장이 자기 블록만 보는 조건과 넘김 상대까지 보는 조건의 3대씩 나누기. (c) 방침형 지휘의 의도 메시지 조건.}
+\label{fig:appendix}
+\end{figure}
+
+\clearpage
 \section{논의와 한계}
 과제는 텍스트 격자이고, 관측은 기본적으로 판 전체이다. 3차원 환경과 실물 3대에서는 아직 검증하지 않았으며, 이 검증은 별도로 진행 중이다. 부분 관측은 4.7에서 작은 표본으로만 확인했다.
 
