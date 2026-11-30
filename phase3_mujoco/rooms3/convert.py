@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from rooms3 import maps
+from rooms3 import doors, maps
 from rooms3.picture import draw
 
 
@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--room-width", type=float, default=maps.Rules.room_width)
     parser.add_argument("--door-width", type=float, default=maps.Rules.door_width)
     parser.add_argument("--pad-capacity", type=int, default=maps.Rules.pad_capacity)
+    parser.add_argument("--door-slots", choices=doors.MODES, default=maps.Rules.door_slots,
+                        help="double: one place per direction; single: one shared place per door")
     parser.add_argument("--paint", action="append", default=[], metavar="SOURCE=red|blue",
                         help="override a BoxNet colour for boxes and targets together")
     args = parser.parse_args()
@@ -49,7 +51,7 @@ def main():
         colours[source] = colour
     try:
         rules = maps.Rules(args.room_length, args.room_width, args.door_width,
-                           args.pad_capacity, args.boxes_per_robot)
+                           args.pad_capacity, args.boxes_per_robot, args.door_slots)
         export(args.seed, args.out, rules, colours, args.registry)
     except FileExistsError:
         parser.exit(2, f"Output directory already exists: {args.out}\n")

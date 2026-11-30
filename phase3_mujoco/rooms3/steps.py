@@ -53,8 +53,8 @@ def run_step(scene, requests, backend, *, before=None):
                                    ROBOTS)
     for rid, track in assignments.items():
         row, action = rows[rid], requests[rid]
-        pad = pad_name(rid, action["to"])
-        if pad in scene["pads"] and not pad_free(scene, backend.referee()[0]["pads"], pad):
+        pad = pad_name(scene, rid, action["to"])
+        if pad and not pad_free(scene, backend.referee()[0]["pads"], pad):
             row["reason"] = "occupied_pad"   # An earlier physical move may have dropped a box here.
             continue
         row["status"] = "executed_failed"

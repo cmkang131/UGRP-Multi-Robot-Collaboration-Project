@@ -27,7 +27,8 @@ def draw(scene, out):
 
     label((43, 19), f"Three rooms   /   BoxNet seed {scene['source']['seed']}", 25, strong=True)
     label((44, 58), f"1 × 3   ·   {scene['source']['map_set']}   ·   {len(scene['boxes'])} boxes"
-          f"   ·   {scene['rules']['door_width']:.2f} m doors", 16, muted)
+          f"   ·   {scene['rules']['door_width']:.2f} m doors   ·   door places: "
+          f"{'one shared' if scene['rules'].get('door_slots') == 'single' else 'two directed'}", 16, muted)
     pen.rectangle([xy(lo, north), xy(hi, south)], fill="#f2f4f2", outline=wall, width=4)
     for rid in ROBOTS:
         room = scene["rooms"][rid]
@@ -53,10 +54,12 @@ def draw(scene, out):
         pen.line([xy(x, -half), xy(x, south)], fill=wall, width=5)
     for pad in scene["pads"].values():
         x, y = xy(*pad["xy"])
-        direction = 1 if pad["to"] > pad["from"] else -1
         pen.rectangle((x-12, y-7, x+12, y+7), outline="#8c7463", width=2)
-        pen.line((x-6*direction, y, x+6*direction, y), fill="#674c38", width=2)
-        pen.polygon([(x+8*direction, y), (x+2*direction, y-4), (x+2*direction, y+4)], fill="#674c38")
+        # A directed place points from its sender to its receiver; a shared place points both ways.
+        directions = (1 if pad["to"] > pad["from"] else -1,) if "to" in pad else (-1, 1)
+        for direction in directions:
+            pen.line((x-6*direction, y, x+6*direction, y), fill="#674c38", width=2)
+            pen.polygon([(x+8*direction, y), (x+2*direction, y-4), (x+2*direction, y+4)], fill="#674c38")
     for box in scene["boxes"]:
         u, v = xy(*box["start"][:2])
         pen.rectangle((u-8, v-8, u+8, v+8), fill=paint[box["colour"]], outline=ink)
