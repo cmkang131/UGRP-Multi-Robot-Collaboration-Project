@@ -200,6 +200,18 @@ class Configuration(Offline):
         client = NimClient.from_env(self.env(UGRP_NIM_RPM="16", UGRP_NIM_TIMEOUT_S="30"))
         self.assertEqual((client.limiter.gap, client.timeout_s), (60 / 16, 30.0))
 
+    def test_the_endpoint_comes_from_the_environment_and_defaults_to_nim(self):
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        self.assertEqual(NimClient.from_env(self.env(UGRP_LLM_URL=url)).url, url)
+        self.assertEqual(NimClient.from_env(self.env()).url, llm_nim.URL)
+
+    def test_a_non_https_endpoint_is_refused_without_the_key(self):
+        message = "UGRP_LLM_URL must start with https://"
+        for value in ("http://openrouter.ai/api/v1/chat/completions", "openrouter.ai/api/v1/chat/completions"):
+            with self.subTest(value=value), self.assertRaisesRegex(LLMConfigError, message) as caught:
+                NimClient.from_env(self.env(UGRP_LLM_URL=value))
+            self.assertNotIn(SECRET, str(caught.exception))
+
     def test_missing_or_bad_settings_are_refused_without_the_key(self):
         cases = [
             (self.env(ROOMS3_MODEL=""), "ROOMS3_MODEL is not set"),

@@ -2,8 +2,8 @@
 # The base image is the pinned runtime the hand-over gate uses (its Python environment, actor weights and cr_task helper).
 # Replace <PROJECT_ID> with the project that hosts the base image. Nothing here names a key or an account.
 FROM us-docker.pkg.dev/<PROJECT_ID>/ugrp/ugrp-run@sha256:6599cdc46e1dc6b89881466279b9360ba4b2baf8853b2f2f89cce0256ee5ad26
-ARG RUNTIME_HOME=/opt/runtime
-ARG RUNTIME_USER=1000
+ARG RUNTIME_HOME=/home/ubuntu
+ARG RUNTIME_USER=ubuntu
 
 USER root
 WORKDIR /opt/ugrp

@@ -13,6 +13,7 @@ Configuration (environment):
   NIM_KEY_FILE         path of a file holding the API key (required; a Secret Manager mount in the cloud job)
   UGRP_NIM_RPM         requests per minute for this process (default 32). Every HTTP attempt counts.
   UGRP_NIM_TIMEOUT_S   per-request timeout in seconds (default 120)
+  UGRP_LLM_URL         chat-completions endpoint (default: the NVIDIA NIM URL). It must start with https://
 
 A call retries on HTTP 429 and 5xx and on network errors and timeouts, up to MAX_ATTEMPTS attempts, with exponential
 backoff (2 s, 4 s, ... capped at 60 s). A Retry-After header raises the wait (to at most 120 s). Other HTTP errors fail
@@ -65,8 +66,19 @@ def _positive(value, name):
     return number
 
 
+def _endpoint(env):
+    """The chat-completions URL: UGRP_LLM_URL when set (stripped, https only), otherwise the NVIDIA NIM URL."""
+    value = (env.get("UGRP_LLM_URL") or "").strip()
+    if not value:
+        return URL
+    if not value.startswith("https://"):
+        raise LLMConfigError("UGRP_LLM_URL must start with https://")
+    return value
+
+
 def check_config(env=None):
-    """Fail fast in the parent process: the model and key file are named and the numbers parse. The key is not read."""
+    """Fail fast in the parent process: the model and key file are named, the numbers parse and the URL is https.
+    The key is not read."""
     env = os.environ if env is None else env
     if not (env.get("ROOMS3_MODEL") or "").strip():
         raise LLMConfigError("ROOMS3_MODEL is not set")
@@ -78,6 +90,7 @@ def check_config(env=None):
         raise LLMConfigError("NIM_KEY_FILE does not name a non-empty file")
     _positive(env.get("UGRP_NIM_RPM", DEFAULT_RPM), "UGRP_NIM_RPM")
     _positive(env.get("UGRP_NIM_TIMEOUT_S", DEFAULT_TIMEOUT_S), "UGRP_NIM_TIMEOUT_S")
+    _endpoint(env)
 
 
 def read_key(path):
@@ -136,6 +149,7 @@ class NimClient:
     def from_env(cls, env=None, **overrides):
         env = os.environ if env is None else env
         check_config(env)
+        overrides = {"url": _endpoint(env), **overrides}  # a url the caller passes wins over the environment
         return cls(model=env["ROOMS3_MODEL"], key=read_key(env["NIM_KEY_FILE"]),
                    rpm=_positive(env.get("UGRP_NIM_RPM", DEFAULT_RPM), "UGRP_NIM_RPM"),
                    timeout_s=_positive(env.get("UGRP_NIM_TIMEOUT_S", DEFAULT_TIMEOUT_S), "UGRP_NIM_TIMEOUT_S"),
