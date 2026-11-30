@@ -107,8 +107,8 @@ axs[0].set_title("(a) Chen 설정 재현 (Super, H=1, 8k)", fontsize=6.8); bars(
 axs[0].legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for _, c in S], labels=[s for s, _ in S], ncol=4, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.16), fontsize=5.6)
 axs[1].set_title("(b) 주변만 보는 3대씩 나누기", fontsize=6.8)
 bars(axs[1], ["Super", "Gemma 26B", "Bolt"], [("자기 블록만", "#F9B98F"), ("넘김 상대까지", CT)],
-     {("Super", "자기 블록만"): (0, 2), ("Super", "넘김 상대까지"): (3, 5), ("Gemma 26B", "자기 블록만"): (0, 2), ("Gemma 26B", "넘김 상대까지"): (1, 1),
-      ("Bolt", "자기 블록만"): (0, 5), ("Bolt", "넘김 상대까지"): (1, 7)})
+     {("Super", "자기 블록만"): (0, 4), ("Super", "넘김 상대까지"): (3, 6), ("Gemma 26B", "자기 블록만"): (0, 2), ("Gemma 26B", "넘김 상대까지"): (1, 2),
+      ("Bolt", "자기 블록만"): (0, 7), ("Bolt", "넘김 상대까지"): (1, 11)})
 axs[1].legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for c in ("#F9B98F", CT)], labels=["자기 블록만", "넘김 상대까지"], ncol=2, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.16), fontsize=5.6)
 axs[2].set_title("(c) 방침형 지휘 (Super 12대)", fontsize=6.8)
 bars(axs[2], ["그대로", "256\n상한", "보내지\n않음"], [("방침형 지휘", CL)], {("그대로", "방침형 지휘"): (6, 6), ("256\n상한", "방침형 지휘"): (6, 6), ("보내지\n않음", "방침형 지휘"): (6, 6)})
@@ -120,11 +120,11 @@ save(fig, "fig_appendix")
 fig, axs = plt.subplots(1, 2, figsize=(6.4, 2.4), gridspec_kw={"width_ratios": [1, 1]})
 S6 = [("팀장 16k", CL), ("팀장 32k", C32), ("3대씩 나누기", CT), ("로봇별 작성", CO)]
 axs[0].set_title("(a) 12대, 로봇당 상자 2개 (상자 24개)", fontsize=6.8)
-bars(axs[0], ["Super", "Bolt E4B"], S6, {("Super", "팀장 16k"): (1, 8), ("Super", "팀장 32k"): (8, 8), ("Super", "3대씩 나누기"): (2, 2), ("Super", "로봇별 작성"): (2, 2),
-     ("Bolt E4B", "팀장 16k"): (0, 12), ("Bolt E4B", "3대씩 나누기"): (3, 3), ("Bolt E4B", "로봇별 작성"): (3, 3)})
+bars(axs[0], ["Super", "Bolt E4B"], S6, {("Super", "팀장 16k"): (1, 12), ("Super", "팀장 32k"): (12, 12), ("Super", "3대씩 나누기"): (3, 3), ("Super", "로봇별 작성"): (5, 5),
+     ("Bolt E4B", "팀장 16k"): (0, 12), ("Bolt E4B", "3대씩 나누기"): (5, 6), ("Bolt E4B", "로봇별 작성"): (4, 4)})
 axs[1].set_title("(b) Super 15대와 18대 (로봇당 상자 1개)", fontsize=6.8)
-bars(axs[1], ["15대", "18대"], S6[:3], {("15대", "팀장 16k"): (1, 6), ("15대", "팀장 32k"): (11, 11), ("15대", "3대씩 나누기"): (2, 2),
-     ("18대", "팀장 16k"): (1, 5), ("18대", "팀장 32k"): (8, 8), ("18대", "3대씩 나누기"): (2, 2)})
+bars(axs[1], ["15대", "18대"], S6[:3], {("15대", "팀장 16k"): (1, 6), ("15대", "팀장 32k"): (11, 11), ("15대", "3대씩 나누기"): (5, 5),
+     ("18대", "팀장 16k"): (1, 5), ("18대", "팀장 32k"): (8, 8), ("18대", "3대씩 나누기"): (3, 3)})
 axs[1].set_ylabel("")
 fig.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for _, c in S6], labels=[s for s, _ in S6], ncol=4, loc="lower center", bbox_to_anchor=(0.5, -0.04), frameon=False)
 fig.tight_layout(rect=(0, 0.06, 1, 1), w_pad=1)
