@@ -281,20 +281,23 @@ class PromptAlignment(unittest.TestCase):
         self.assertIn("Plan at most 5 actions for each robot, in execution order.", prompt)
         self.assertIn("The job may need more than 5 steps", prompt)
         self.assertIn("with no gaps", prompt)
+        self.assertIn("Give every robot one line: a robot with no task next gets its label alone, rN:.", prompt)
 
     def test_robot_prompt_gives_the_idle_form_and_the_horizon_limit(self):
         prompt = self.prompts()["robot"]
-        self.assertIn("Give no line if the robot has nothing to do.", prompt)
+        self.assertIn("If the robot has nothing to do, reply with its label alone, rN:.", prompt)
         self.assertIn("Plan at most 5 actions, in execution order.", prompt)
 
-    def test_intent_prompt_has_the_intent_forms(self):
+    def test_intent_prompt_has_the_intent_forms_and_the_horizon_limit(self):
         prompt = pa.render_prompt("intent", self.block)
         self.assertIn("Give every robot one intent for this round", prompt)
+        self.assertIn("Each robot then plans at most 5 actions, in execution order.", prompt)
         self.assertIn("rN: deliver red, rN: pass blue, or rN: wait.", prompt)
 
     def test_only_the_mission_robot_prompt_explains_the_intent_line(self):
         prompts = self.prompts()
         self.assertIn(INTENT_LINE, prompts["mission robot"])
+        self.assertIn("wait means reply with your label alone, rN:.", prompts["mission robot"])
         self.assertNotIn(INTENT_LINE, prompts["robot"])
         self.assertNotIn(INTENT_LINE, prompts["leader"])
 
@@ -332,7 +335,7 @@ class PromptAlignment(unittest.TestCase):
         for line in pa.ROBOT_EXAMPLE:
             self.assertIn(line, prompt["robot"])
         robot = pa.parse_robot(self.scene, "r1", "\n".join(pa.ROBOT_EXAMPLE))
-        self.assertEqual([p.reason for p in robot], [None, None])
+        self.assertEqual([p.reason for p in robot], [None] * len(pa.ROBOT_EXAMPLE))
         for line in pa.INTENT_EXAMPLE:
             self.assertIn(line, prompt["intent"])
         intents, rejects = pa.parse_intents("\n".join(pa.INTENT_EXAMPLE))
@@ -358,10 +361,19 @@ class PromptAlignment(unittest.TestCase):
     def test_the_robot_and_intent_replies_parse_with_zero_rejections(self):
         parsed = pa.parse_robot(self.scene, "r1", "move(blue, door[1,2])")
         self.assertEqual([(p.reason, p.request) for p in parsed], [(None, {"colour": "blue", "to": "r2"})])
-        self.assertEqual(pa.parse_robot(self.scene, "r1", ""), [])
         intents, rejects = pa.parse_intents("r1: pass blue\nr2: wait\nr3: deliver red")
         self.assertEqual(rejects, [])
         self.assertEqual(intents, {"r1": "pass blue", "r2": "wait", "r3": "deliver red"})
+
+    def test_the_idle_form_is_the_label_alone_and_adds_no_rejection(self):
+        """A robot with nothing to do replies with its label alone (rN:). The label alone yields no segment, so the
+        reply is never rejected, and it is never empty, which a model endpoint may refuse to return as content."""
+        self.assertEqual(pa.parse_robot(self.scene, "r1", "r1:"), [])
+        plans, rejects = pa.parse_leader(self.scene, "r1: move(red, target)\nr2:\nr3:")
+        self.assertEqual(rejects, [])
+        self.assertEqual([p.request for p in plans["r1"]], [{"colour": "red", "to": "target"}])
+        self.assertEqual(plans["r2"], [])
+        self.assertEqual(plans["r3"], [])
 
 
 if __name__ == "__main__":

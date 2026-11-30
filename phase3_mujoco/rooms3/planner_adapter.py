@@ -64,29 +64,30 @@ COLLISION_TEXT = ("[Do remember that each door place can only contain at most on
                   "one box onto a door place that already has one box are not allowed!]")
 LEADER_WRITER = "Write one line for every robot, choosing the actions of all robots."
 LEADER_FORMAT = ("Specify your action plan in this format: one line per robot, starting with its label rN: and followed "
-                 "by that robot's actions separated by ';'. Include a robot only if it has a task next. A robot's "
-                 "actions run one per step from the first step, with no gaps, so a robot with nothing to do in a step "
-                 "has no later actions either.")
+                 "by that robot's actions separated by ';'. Give every robot one line: a robot with no task next gets its "
+                 "label alone, rN:. A robot's actions run one per step from the first step, with no gaps, so a robot "
+                 "with nothing to do in a step has no later actions either.")
 LEADER_LIMIT = "Plan at most {horizon} actions for each robot, in execution order."
-LEADER_EXAMPLE = ("r1: move(red, target); move(blue, door[1,2])", "r3: move(red, door[3,2])")
+LEADER_EXAMPLE = ("r1: move(red, target); move(blue, door[1,2])", "r2:", "r3: move(red, door[3,2])")
 ROBOT_WRITER = ("Write an individual line for every step, choosing only the actions of your robot, the one named on the "
                 "ROBOT line below. Do not name other robots or write their actions.")
-ROBOT_FORMAT = ("Each line is one action of that robot, in execution order, using the move syntax above. Give no line if "
-                "the robot has nothing to do.")
+ROBOT_FORMAT = ("Each line is one action of that robot, in execution order, using the move syntax above. If the robot "
+                "has nothing to do, reply with its label alone, rN:.")
 ROBOT_LIMIT = "Plan at most {horizon} actions, in execution order."
-ROBOT_EXAMPLE = ("move(blue, door[1,2])", "move(red, target)")
+ROBOT_EXAMPLE = ("move(red, target)",)
 ASSUME_ALL = "Assume the earlier actions have been executed."
 ASSUME_OWN = "Assume your own earlier actions have been executed."
 INTENT_WRITER = ("Give every robot one intent for this round: deliver <colour> means it carries a box of that colour to "
                  "its target, move(<colour>, target); pass <colour> means it sets a box of that colour on a door place "
                  "next to its room, move(<colour>, door[a,b]); wait means it does nothing this round.")
+INTENT_LIMIT = "Each robot then plans at most {horizon} actions, in execution order."
 INTENT_FORMAT = "Reply with one line per robot: rN: deliver red, rN: pass blue, or rN: wait."
 INTENT_EXAMPLE = ("r1: deliver red", "r2: pass blue", "r3: wait")
 INTENT_NOTE = ("The INTENT line below is the central planner's intent for your robot this round. deliver <colour> means "
                "move(<colour>, target) comes first; pass <colour> means move(<colour>, door[a,b]) comes first, onto a "
-               "door place next to your room; wait means reply with no lines. Carry out the intent with your first "
-               "action when the board allows it, then add more actions up to the limit. If the board does not allow "
-               "it, plan your own actions.")
+               "door place next to your room; wait means reply with your label alone, rN:. Carry out the intent with "
+               "your first action when the board allows it, then add more actions up to the limit. If the board does "
+               "not allow it, plan your own actions.")
 BREVITY = "Respond concisely."
 FINAL = "Reply with only these lines."
 BOARD_HEADING = "Current board:"
@@ -324,7 +325,7 @@ def render_prompt(role, board, *, robot=None, horizon=HORIZON, intent=None):
         if intent is not None:
             lines.append(INTENT_NOTE)
     else:
-        lines += [INTENT_WRITER, INTENT_FORMAT, "Example reply:", *INTENT_EXAMPLE]
+        lines += [INTENT_WRITER, INTENT_LIMIT.format(horizon=horizon), INTENT_FORMAT, "Example reply:", *INTENT_EXAMPLE]
     if robot is not None:
         lines.append(f"ROBOT: {robot}")
     if intent is not None:
