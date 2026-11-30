@@ -40,9 +40,9 @@ fig, ax = plt.subplots(figsize=(5.6, 2.3))
 G = ["0–11\n(짝 비교)", "12–29", "0–29 누적", "30–41\n(확인용 새 지도)"]
 S = [("팀장 16k", CL), ("팀장 32k", C32), ("3대씩 나누기", CT), ("로봇별 작성", CO)]
 D = {(G[0], "팀장 16k"): (3, 12), (G[0], "3대씩 나누기"): (12, 12), (G[0], "로봇별 작성"): (12, 12),
-     (G[1], "팀장 16k"): (5, 18), (G[1], "3대씩 나누기"): (17, 18),
+     (G[1], "팀장 16k"): (5, 18), (G[1], "팀장 32k"): (18, 18), (G[1], "3대씩 나누기"): (17, 18),
      (G[2], "팀장 16k"): (8, 30), (G[2], "3대씩 나누기"): (29, 30),
-     (G[3], "팀장 16k"): (3, 12), (G[3], "팀장 32k"): (12, 12), (G[3], "3대씩 나누기"): (11, 11)}
+     (G[3], "팀장 16k"): (3, 12), (G[3], "팀장 32k"): (12, 12), (G[3], "3대씩 나누기"): (12, 12)}
 bars(ax, G, S, D)
 ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for _, c in S], labels=[s for s, _ in S],
           ncol=4, loc="upper center", bbox_to_anchor=(0.5, 1.2), frameon=False)
@@ -99,19 +99,36 @@ ax.set_xlabel("판당 호출 수 (로그 축)"); ax.set_ylim(-0.6, 2.6); ax.grid
 save(fig, "fig_three")
 
 # 5. 부록급: Chen 설정 재현, 주변만 보는 나누기, 방침형 지휘
-fig, axs = plt.subplots(1, 3, figsize=(6.4, 2.2), gridspec_kw={"width_ratios": [2, 1, 1.3]})
+fig, axs = plt.subplots(1, 3, figsize=(6.4, 2.3), gridspec_kw={"width_ratios": [1.6, 1.4, 1.1]})
 G = ["4대", "8대"]; S = [("팀장 구조", CL), ("팀장+확인", CH), ("팀장+대화", "#C39BD3"), ("대화형", CG)]
 D = {("4대", "팀장 구조"): (10, 10), ("4대", "팀장+확인"): (3, 9), ("4대", "팀장+대화"): (4, 5), ("4대", "대화형"): (1, 4),
      ("8대", "팀장 구조"): (8, 8), ("8대", "팀장+확인"): (0, 7), ("8대", "팀장+대화"): (0, 6), ("8대", "대화형"): (0, 2)}
 axs[0].set_title("(a) Chen 설정 재현 (Super, H=1, 8k)", fontsize=6.8); bars(axs[0], G, S, D)
 axs[0].legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for _, c in S], labels=[s for s, _ in S], ncol=4, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.16), fontsize=5.6)
-axs[1].set_title("(b) 주변만 보는 나누기", fontsize=6.8)
-bars(axs[1], ["자기 블록만", "넘김 상대까지"], [("3대씩 나누기", CT)], {("자기 블록만", "3대씩 나누기"): (0, 5), ("넘김 상대까지", "3대씩 나누기"): (5, 8)})
-axs[2].set_title("(c) 방침형 지휘", fontsize=6.8)
-bars(axs[2], ["그대로", "256 상한", "보내지 않음"], [("방침형 지휘", CL)], {("그대로", "방침형 지휘"): (6, 6), ("256 상한", "방침형 지휘"): (6, 6), ("보내지 않음", "방침형 지휘"): (4, 4)})
+axs[1].set_title("(b) 주변만 보는 3대씩 나누기", fontsize=6.8)
+bars(axs[1], ["Super", "Gemma 26B", "Bolt"], [("자기 블록만", "#F9B98F"), ("넘김 상대까지", CT)],
+     {("Super", "자기 블록만"): (0, 2), ("Super", "넘김 상대까지"): (3, 5), ("Gemma 26B", "자기 블록만"): (0, 2), ("Gemma 26B", "넘김 상대까지"): (1, 1),
+      ("Bolt", "자기 블록만"): (0, 5), ("Bolt", "넘김 상대까지"): (1, 7)})
+axs[1].legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for c in ("#F9B98F", CT)], labels=["자기 블록만", "넘김 상대까지"], ncol=2, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.16), fontsize=5.6)
+axs[2].set_title("(c) 방침형 지휘 (Super 12대)", fontsize=6.8)
+bars(axs[2], ["그대로", "256\n상한", "보내지\n않음"], [("방침형 지휘", CL)], {("그대로", "방침형 지휘"): (6, 6), ("256\n상한", "방침형 지휘"): (6, 6), ("보내지\n않음", "방침형 지휘"): (6, 6)})
 for ax in axs[1:]: ax.set_ylabel("")
 fig.tight_layout(w_pad=0.8)
 save(fig, "fig_appendix")
+
+# 6. 어려운 설정: 로봇당 상자 2개(12대), 15·18대
+fig, axs = plt.subplots(1, 2, figsize=(6.4, 2.4), gridspec_kw={"width_ratios": [1, 1]})
+S6 = [("팀장 16k", CL), ("팀장 32k", C32), ("3대씩 나누기", CT), ("로봇별 작성", CO)]
+axs[0].set_title("(a) 12대, 로봇당 상자 2개 (상자 24개)", fontsize=6.8)
+bars(axs[0], ["Super", "Bolt E4B"], S6, {("Super", "팀장 16k"): (1, 8), ("Super", "팀장 32k"): (8, 8), ("Super", "3대씩 나누기"): (2, 2), ("Super", "로봇별 작성"): (2, 2),
+     ("Bolt E4B", "팀장 16k"): (0, 12), ("Bolt E4B", "3대씩 나누기"): (3, 3), ("Bolt E4B", "로봇별 작성"): (3, 3)})
+axs[1].set_title("(b) Super 15대와 18대 (로봇당 상자 1개)", fontsize=6.8)
+bars(axs[1], ["15대", "18대"], S6[:3], {("15대", "팀장 16k"): (1, 6), ("15대", "팀장 32k"): (11, 11), ("15대", "3대씩 나누기"): (2, 2),
+     ("18대", "팀장 16k"): (1, 5), ("18대", "팀장 32k"): (8, 8), ("18대", "3대씩 나누기"): (2, 2)})
+axs[1].set_ylabel("")
+fig.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for _, c in S6], labels=[s for s, _ in S6], ncol=4, loc="lower center", bbox_to_anchor=(0.5, -0.04), frameon=False)
+fig.tight_layout(rect=(0, 0.06, 1, 1), w_pad=1)
+save(fig, "fig_hard")
 
 with open(os.path.join(OUT, "table_figs.csv"), "w", newline="") as f:
     w = csv.writer(f); w.writerow(["panel", "group", "series", "k_or_a", "n_or_b", "rate_or_d1", "lo_or_d2", "hi_or_d3"]); w.writerows(rows)
