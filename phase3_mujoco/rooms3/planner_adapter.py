@@ -28,6 +28,7 @@ Central intents (the MISSION structure's first call; one line per robot):
 Rejections carry one of: syntax, unknown_colour, no_such_door, not_your_door, over_horizon, unlabelled,
 unknown_robot, not_your_robot.
 Room and door numbers come from the map's room order: room n is the n-th room, robot rN is in room n.
+The prompt wording (render_prompt) is ported from the 2D BoxNet2 prompts; see PROMPT-ALIGNMENT.md.
 """
 from dataclasses import dataclass
 import re
@@ -38,9 +39,57 @@ HORIZON = 5
 COLOURS = ("red", "blue")
 BOARD_HEADER = "BOARD 1x3"
 ROLES = ("leader", "robot", "intent")
-RULES_TEXT = ("Actions: move(<colour>, target) carries a box into your room and sets it on your sign. "
-              "move(<colour>, door[a,b]) sets a box on the door place between rooms a and b; "
-              "a robot may use only the doors of its own room. One action per segment, separated by ';'.")
+# Prompt wording, ported from the 2D BoxNet2 matched prompts (matched_protocol.py, boxnet2.py, prompt_env1.py) that the
+# verified text runs sent. Each constant names its source and every change in PROMPT-ALIGNMENT.md beside this file.
+GOAL_TEXT = ("Match all boxes to their colour-coded targets: every box must end on the sign of a room whose sign wants "
+             "its colour. Boxes reach other rooms only through door places.")
+TASK_TEXT = ("Each robot occupies one room: robot rN is in room N, and the rooms are in a row (room 1 is the west end). "
+             "It can move one box in its room, or one box on a door place next to its room, to a door place next to "
+             "its room, or to its target, which is the sign of its own room. Each room can contain multiple boxes.")
+ACTIONS_TEXT = ("Actions are move(<colour>, target) and move(<colour>, door[a,b]), where <colour> is red or blue. "
+                "In move(<colour>, target), target is the sign of the robot's own room, and the sign must want that "
+                "colour. In move(<colour>, door[a,b]), door[a,b] is the door place between rooms a and b, and a robot "
+                "may use only the door places next to its own room. Example actions are move(red, target) and "
+                "move(red, door[1,2]).")
+DOOR_TEXT = {
+    "single": ("Door places: the board says one shared place per door, so either neighbouring room may use it. A box "
+               "lying on a door place next to a robot's room can be picked up and carried on in the same action: to "
+               "that robot's target, or to another door place next to its room."),
+    "double": ("Door places: the board says two directed places per door, so only the room named first may use "
+               "door[a,b]. The box then belongs to the room named second, and from then on it can be picked up like "
+               "any box in that room."),
+}
+COLLISION_TEXT = ("[Do remember that each door place can only contain at most one box! Hence, you need to avoid the "
+                  "collision of boxes. Actions like move two boxes onto the same door place at the same time or move "
+                  "one box onto a door place that already has one box are not allowed!]")
+LEADER_WRITER = "Write one line for every robot, choosing the actions of all robots."
+LEADER_FORMAT = ("Specify your action plan in this format: one line per robot, starting with its label rN: and followed "
+                 "by that robot's actions separated by ';'. Include a robot only if it has a task next. A robot's "
+                 "actions run one per step from the first step, with no gaps, so a robot with nothing to do in a step "
+                 "has no later actions either.")
+LEADER_LIMIT = "Plan at most {horizon} actions for each robot, in execution order."
+LEADER_EXAMPLE = ("r1: move(red, target); move(blue, door[1,2])", "r3: move(red, door[3,2])")
+ROBOT_WRITER = ("Write an individual line for every step, choosing only the actions of your robot, the one named on the "
+                "ROBOT line below. Do not name other robots or write their actions.")
+ROBOT_FORMAT = ("Each line is one action of that robot, in execution order, using the move syntax above. Give no line if "
+                "the robot has nothing to do.")
+ROBOT_LIMIT = "Plan at most {horizon} actions, in execution order."
+ROBOT_EXAMPLE = ("move(blue, door[1,2])", "move(red, target)")
+ASSUME_ALL = "Assume the earlier actions have been executed."
+ASSUME_OWN = "Assume your own earlier actions have been executed."
+INTENT_WRITER = ("Give every robot one intent for this round: deliver <colour> means it carries a box of that colour to "
+                 "its target, move(<colour>, target); pass <colour> means it sets a box of that colour on a door place "
+                 "next to its room, move(<colour>, door[a,b]); wait means it does nothing this round.")
+INTENT_FORMAT = "Reply with one line per robot: rN: deliver red, rN: pass blue, or rN: wait."
+INTENT_EXAMPLE = ("r1: deliver red", "r2: pass blue", "r3: wait")
+INTENT_NOTE = ("The INTENT line below is the central planner's intent for your robot this round. deliver <colour> means "
+               "move(<colour>, target) comes first; pass <colour> means move(<colour>, door[a,b]) comes first, onto a "
+               "door place next to your room; wait means reply with no lines. Carry out the intent with your first "
+               "action when the board allows it, then add more actions up to the limit. If the board does not allow "
+               "it, plan your own actions.")
+BREVITY = "Respond concisely."
+FINAL = "Reply with only these lines."
+BOARD_HEADING = "Current board:"
 ACTION_RE = re.compile(r"move\(\s*(?:box_)?([a-z]+)\s*,\s*(target|door\[\s*(\d+)\s*,\s*(\d+)\s*\])\s*\)")
 LABEL_RE = re.compile(r"^(r\d+)\s*:\s*(.*)$")
 BULLET_RE = re.compile(r"^(?:[-*]|\d+[.)])\s+")
@@ -243,23 +292,50 @@ def parse_intents(text):
     return intents, rejects
 
 
+def plan_note(horizon):
+    """The 2D continue sentence (matched_protocol.py:163-164, plan_note="continue" in the verified runs)."""
+    if horizon == 1:
+        return ("The job may need more than 1 step: plan only the next 1 step; after it is executed, another planning "
+                "round continues from the new state.")
+    return (f"The job may need more than {horizon} steps: plan only the next {horizon} steps; after they are executed, "
+            "another planning round continues from the new state.")
+
+
 def render_prompt(role, board, *, robot=None, horizon=HORIZON, intent=None):
-    """The text of one planner call: header lines (role, robot, horizon, intent), the rules, then the board."""
+    """The text of one planner call, in this order: the ROLE and HORIZON lines, the rules (the same text for every call
+    of a role and horizon), the call's own lines (the ROBOT line, and for a mission robot the INTENT note and line), and
+    the board last. The rules come before the per-call values so the prompt prefix can be cached (AGENTS.md).
+    parse_prompt relies on the ROLE, ROBOT, HORIZON and INTENT keys starting their lines exactly, and on the BOARD
+    header appearing once; no rule line may start with those keys.
+    """
     if role not in ROLES:
         raise ValueError(f"unknown role: {role!r}")
-    lines = [f"ROLE: {role}"]
+    if role == "robot" and robot is None:
+        raise ValueError("a robot prompt needs the robot it is for")
+    mode = parse_board_text(board)["mode"]
+    lines = [f"ROLE: {role}", f"HORIZON: {horizon}", GOAL_TEXT, TASK_TEXT, ACTIONS_TEXT, DOOR_TEXT[mode],
+             COLLISION_TEXT]
+    if role == "leader":
+        lines += [LEADER_WRITER, LEADER_FORMAT, LEADER_LIMIT.format(horizon=horizon), "Example reply:",
+                  *LEADER_EXAMPLE, plan_note(horizon), ASSUME_ALL]
+    elif role == "robot":
+        lines += [ROBOT_WRITER, ROBOT_FORMAT, ROBOT_LIMIT.format(horizon=horizon), "Example reply:", *ROBOT_EXAMPLE,
+                  plan_note(horizon), ASSUME_OWN]
+        if intent is not None:
+            lines.append(INTENT_NOTE)
+    else:
+        lines += [INTENT_WRITER, INTENT_FORMAT, "Example reply:", *INTENT_EXAMPLE]
     if robot is not None:
         lines.append(f"ROBOT: {robot}")
-    lines.append(f"HORIZON: {horizon}")
     if intent is not None:
         lines.append(f"INTENT: {intent}")
-    lines.append(RULES_TEXT)
-    lines.append(board)
+    lines += [BREVITY, FINAL, BOARD_HEADING, board]
     return "\n".join(lines)
 
 
 def parse_prompt(prompt):
-    """The header fields of a prompt from render_prompt, and its board block read back with parse_board_text."""
+    """The header fields of a prompt from render_prompt, read from the lines that start with the keys, and its board
+    block (from the BOARD header to the end of the prompt) read back with parse_board_text."""
     fields = {"role": None, "robot": None, "horizon": HORIZON, "intent": None}
     for line in prompt.splitlines():
         for key, name in (("ROLE", "role"), ("ROBOT", "robot"), ("HORIZON", "horizon"), ("INTENT", "intent")):

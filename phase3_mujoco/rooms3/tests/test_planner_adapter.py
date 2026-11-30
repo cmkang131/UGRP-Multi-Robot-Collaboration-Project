@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from rooms3 import doors, planner_adapter as pa
+from rooms3 import doors, planner_adapter as pa, rules
 
 SCENES = Path(__file__).resolve().parents[1] / "scenes"
 
@@ -214,6 +214,154 @@ class Prompts(unittest.TestCase):
     def test_unknown_role_is_refused(self):
         with self.assertRaisesRegex(ValueError, "unknown role"):
             pa.render_prompt("boss", "BOARD 1x3")
+
+
+EVIDENCE_REMAINING = {"r1": ["red"], "r2": [], "r3": ["blue", "red"]}
+EVIDENCE_TEXT = [
+    "BOARD 1x3 (three rooms in a row, room 1 is the west end). Door places: one shared place per door, capacity 1.",
+    "ROOM 1 (robot r1): floor boxes: blue | sign wants: red",
+    "ROOM 2 (robot r2): floor boxes: red | sign wants: none",
+    "ROOM 3 (robot r3): floor boxes: red | sign wants: blue, red",
+    "DOOR door[1,2]: empty",
+    "DOOR door[2,3]: empty",
+    "DELIVERED: none",
+    "END BOARD",
+]
+EVIDENCE_REPLY = "r1: move(blue, door[1,2])\nr2: move(red, door[2,3])\nr3: move(red, target)"
+# Required wording, written out here (not read from the module) so that a changed constant fails the tests.
+GOAL_LINE = ("Match all boxes to their colour-coded targets: every box must end on the sign of a room whose sign wants "
+             "its colour. Boxes reach other rooms only through door places.")
+SINGLE_DOOR_LINE = "the board says one shared place per door, so either neighbouring room may use it."
+DOUBLE_DOOR_LINE = "the board says two directed places per door, so only the room named first may use door[a,b]."
+LABEL_FORMAT_LINE = ("Specify your action plan in this format: one line per robot, starting with its label rN: and "
+                     "followed by that robot's actions separated by ';'.")
+INTENT_LINE = "The INTENT line below is the central planner's intent for your robot this round."
+FINAL_LINE = "Reply with only these lines."
+
+
+def evidence_board(scene):
+    """The sample board of the real cloud run: r1 floor blue, r2 floor red, r3 floor red, both doors empty."""
+    boxes = [{"id": "a", "colour": "blue", "room": "r1"}, {"id": "b", "colour": "red", "room": "r2"},
+             {"id": "c", "colour": "red", "room": "r3"}]
+    return board(scene, boxes, EVIDENCE_REMAINING)
+
+
+class PromptAlignment(unittest.TestCase):
+    """The prompt wording ported from the 2D BoxNet2 prompts (PROMPT-ALIGNMENT.md), checked on the sample board."""
+
+    def setUp(self):
+        self.scene = scene_map(mode="single")
+        self.block = pa.board_text(self.scene, evidence_board(self.scene))
+
+    def prompts(self):
+        return {"leader": pa.render_prompt("leader", self.block),
+                "robot": pa.render_prompt("robot", self.block, robot="r1"),
+                "intent": pa.render_prompt("intent", self.block),
+                "mission robot": pa.render_prompt("robot", self.block, robot="r1", intent="pass blue")}
+
+    def test_the_sample_board_is_the_evidence_text(self):
+        self.assertEqual(self.block.splitlines(), EVIDENCE_TEXT)
+
+    def test_every_prompt_states_the_goal_the_actions_the_own_room_target_and_the_reply_rule(self):
+        for name, prompt in self.prompts().items():
+            self.assertIn(GOAL_LINE, prompt, name)
+            self.assertIn("move(<colour>, target) and move(<colour>, door[a,b])", prompt, name)
+            self.assertIn("target is the sign of the robot's own room", prompt, name)
+            self.assertIn(FINAL_LINE, prompt, name)
+
+    def test_the_board_is_the_last_block_and_the_only_board(self):
+        for name, prompt in self.prompts().items():
+            self.assertTrue(prompt.endswith(self.block), name)
+            self.assertEqual(prompt.count("BOARD 1x3"), 1, name)
+
+    def test_leader_prompt_has_the_label_format_and_the_horizon_limit(self):
+        prompt = pa.render_prompt("leader", self.block)
+        self.assertIn(LABEL_FORMAT_LINE, prompt)
+        self.assertIn("one line per robot, starting with its label rN:", prompt)
+        self.assertIn("Plan at most 5 actions for each robot, in execution order.", prompt)
+        self.assertIn("The job may need more than 5 steps", prompt)
+        self.assertIn("with no gaps", prompt)
+
+    def test_robot_prompt_gives_the_idle_form_and_the_horizon_limit(self):
+        prompt = self.prompts()["robot"]
+        self.assertIn("Give no line if the robot has nothing to do.", prompt)
+        self.assertIn("Plan at most 5 actions, in execution order.", prompt)
+
+    def test_intent_prompt_has_the_intent_forms(self):
+        prompt = pa.render_prompt("intent", self.block)
+        self.assertIn("Give every robot one intent for this round", prompt)
+        self.assertIn("rN: deliver red, rN: pass blue, or rN: wait.", prompt)
+
+    def test_only_the_mission_robot_prompt_explains_the_intent_line(self):
+        prompts = self.prompts()
+        self.assertIn(INTENT_LINE, prompts["mission robot"])
+        self.assertNotIn(INTENT_LINE, prompts["robot"])
+        self.assertNotIn(INTENT_LINE, prompts["leader"])
+
+    def test_header_keys_appear_once_and_only_where_the_role_needs_them(self):
+        for name, prompt in self.prompts().items():
+            lines = prompt.splitlines()
+
+            def count(key):
+                return sum(line.startswith(key + ": ") for line in lines)
+
+            self.assertEqual((count("ROLE"), count("HORIZON")), (1, 1), name)
+            self.assertEqual(count("ROBOT"), 0 if name in ("leader", "intent") else 1, name)
+            self.assertEqual(count("INTENT"), 1 if name == "mission robot" else 0, name)
+
+    def test_the_door_rule_follows_the_board_mode(self):
+        double = scene_map(mode="double")
+        double_prompt = pa.render_prompt("leader", pa.board_text(double, evidence_board(double)))
+        self.assertIn(DOUBLE_DOOR_LINE, double_prompt)
+        self.assertNotIn(SINGLE_DOOR_LINE, double_prompt)
+        single_prompt = self.prompts()["leader"]
+        self.assertIn(SINGLE_DOOR_LINE, single_prompt)
+        self.assertNotIn(DOUBLE_DOOR_LINE, single_prompt)
+
+    def test_a_robot_prompt_needs_its_robot(self):
+        with self.assertRaisesRegex(ValueError, "needs the robot"):
+            pa.render_prompt("robot", self.block)
+
+    def test_the_example_lines_in_the_prompts_parse_without_rejections(self):
+        prompt = self.prompts()
+        for line in pa.LEADER_EXAMPLE:
+            self.assertIn(line, prompt["leader"])
+        plans, rejects = pa.parse_leader(self.scene, "\n".join(pa.LEADER_EXAMPLE))
+        self.assertEqual(rejects, [])
+        self.assertTrue(all(p.reason is None for rid in plans for p in plans[rid]))
+        for line in pa.ROBOT_EXAMPLE:
+            self.assertIn(line, prompt["robot"])
+        robot = pa.parse_robot(self.scene, "r1", "\n".join(pa.ROBOT_EXAMPLE))
+        self.assertEqual([p.reason for p in robot], [None, None])
+        for line in pa.INTENT_EXAMPLE:
+            self.assertIn(line, prompt["intent"])
+        intents, rejects = pa.parse_intents("\n".join(pa.INTENT_EXAMPLE))
+        self.assertEqual(rejects, [])
+        self.assertEqual(intents, {"r1": "deliver red", "r2": "pass blue", "r3": "wait"})
+
+    def test_the_documented_leader_reply_parses_with_zero_rejections_on_the_sample_board(self):
+        plans, rejects = pa.parse_leader(self.scene, EVIDENCE_REPLY)
+        self.assertEqual(rejects, [])
+        self.assertTrue(all(p.reason is None for rid in plans for p in plans[rid]))
+        self.assertEqual({rid: len(plans[rid]) for rid in plans}, {"r1": 1, "r2": 1, "r3": 1})
+
+    def test_the_documented_leader_reply_is_doable_on_the_sample_board(self):
+        plans, _ = pa.parse_leader(self.scene, EVIDENCE_REPLY)
+        perceived = dict(evidence_board(self.scene), pads={})
+        requests, claimed = pa.step_requests(plans, 1), set()
+        self.assertEqual(sorted(requests), ["r1", "r2", "r3"])
+        for rid in sorted(requests):
+            track, reason = rules.resolve(self.scene, perceived, rid, requests[rid], frozenset(claimed))
+            self.assertIsNone(reason, rid)
+            claimed.add(track["id"])
+
+    def test_the_robot_and_intent_replies_parse_with_zero_rejections(self):
+        parsed = pa.parse_robot(self.scene, "r1", "move(blue, door[1,2])")
+        self.assertEqual([(p.reason, p.request) for p in parsed], [(None, {"colour": "blue", "to": "r2"})])
+        self.assertEqual(pa.parse_robot(self.scene, "r1", ""), [])
+        intents, rejects = pa.parse_intents("r1: pass blue\nr2: wait\nr3: deliver red")
+        self.assertEqual(rejects, [])
+        self.assertEqual(intents, {"r1": "pass blue", "r2": "wait", "r3": "deliver red"})
 
 
 if __name__ == "__main__":
