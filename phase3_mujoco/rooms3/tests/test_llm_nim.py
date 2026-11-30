@@ -26,6 +26,13 @@ class FakeResponse:
         return self._body
 
 
+def raw_reply(raw):
+    """A 200 reply whose body is these bytes, not JSON."""
+    reply = FakeResponse({})
+    reply._body = raw
+    return reply
+
+
 def ok(text=REPLY, usage=None):
     body = {"choices": [{"message": {"role": "assistant", "content": text}}]}
     if usage is not None:
@@ -116,6 +123,34 @@ class Success(Offline):
         with self.assertRaisesRegex(LLMError, "no message content") as caught:
             client("PROMPT")
         self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_a_reply_without_content_names_the_finish_reason_and_never_the_key_or_prompt(self):
+        cases = [
+            (FakeResponse({"choices": [{"message": {"content": None}, "finish_reason": "length"}]}), "length"),
+            (FakeResponse({"choices": [{"message": {"content": 5}, "finish_reason": "stop"}]}), "stop"),
+            (FakeResponse({"choices": [{"message": "text", "finish_reason": "content_filter"}]}), "content_filter"),
+            (FakeResponse({"choices": [{"message": {"content": None}}]}), "unknown"),
+            (FakeResponse({"choices": [{"message": {"content": None}, "finish_reason": {"nested": 1}}]}), "unknown"),
+            (FakeResponse({"choices": [{"message": {"content": None}, "finish_reason": SECRET}]}), "unknown"),
+            (FakeResponse({"choices": [{"message": {"content": None}, "finish_reason": "x" * 33}]}), "unknown"),
+            (FakeResponse({"choices": []}), "unknown"),
+            (FakeResponse({"choices": ["text"]}), "unknown"),
+            (FakeResponse({"choices": "text"}), "unknown"),
+            (FakeResponse(None), "unknown"),
+            (FakeResponse("a string"), "unknown"),
+            (raw_reply(b"<html>502 Bad Gateway</html>"), "unknown"),
+            (raw_reply(b"\x80\x81"), "unknown"),
+        ]
+        for index, (reply, reason) in enumerate(cases):
+            with self.subTest(case=index):
+                client, _, _ = self.client(reply)
+                with self.assertRaises(LLMError) as caught:
+                    client("PROMPT-SENTINEL")
+                message = str(caught.exception)
+                self.assertEqual(message, "NIM chat completion failed: the reply has no message content "
+                                          f"(finish_reason={reason})")
+                self.assertNotIn(SECRET, message)
+                self.assertNotIn("PROMPT-SENTINEL", message)
 
 
 class Retries(Offline):
@@ -235,6 +270,65 @@ class Configuration(Offline):
     def test_check_config_does_not_read_the_key_content(self):
         with patch.object(llm_nim, "read_key", side_effect=AssertionError("read")):
             llm_nim.check_config(self.env())
+
+    def test_max_tokens_and_reasoning_effort_reach_the_request_body(self):
+        opener, clock = FakeOpener(ok()), FakeClock()
+        client = NimClient.from_env(self.env(UGRP_LLM_MAX_TOKENS="16384", UGRP_LLM_REASONING_EFFORT="low"),
+                                    opener=opener, clock=clock, sleep=clock.sleep)
+        self.assertEqual(client("PROMPT"), REPLY)
+        self.assertEqual(json.loads(opener.requests[0].data), {
+            "model": "vendor/model-x", "messages": [{"role": "user", "content": "PROMPT"}],
+            "temperature": 0, "max_tokens": 16384, "stream": False, "reasoning": {"effort": "low"}})
+
+    def test_each_reasoning_effort_is_sent_as_given_without_surrounding_space(self):
+        for effort in llm_nim.REASONING_EFFORTS:
+            with self.subTest(effort=effort):
+                opener, clock = FakeOpener(ok()), FakeClock()
+                client = NimClient.from_env(self.env(UGRP_LLM_REASONING_EFFORT=f" {effort} "),
+                                            opener=opener, clock=clock, sleep=clock.sleep)
+                client("PROMPT")
+                self.assertEqual(json.loads(opener.requests[0].data)["reasoning"], {"effort": effort})
+
+    def test_unset_or_blank_reasoning_effort_leaves_the_request_body_unchanged(self):
+        expected = {"model": "vendor/model-x", "messages": [{"role": "user", "content": "PROMPT"}],
+                    "temperature": 0, "max_tokens": 1024, "stream": False}
+        for extra in ({}, {"UGRP_LLM_REASONING_EFFORT": ""}, {"UGRP_LLM_REASONING_EFFORT": "   "}):
+            with self.subTest(extra=extra):
+                opener, clock = FakeOpener(ok()), FakeClock()
+                client = NimClient.from_env(self.env(**extra), opener=opener, clock=clock, sleep=clock.sleep)
+                client("PROMPT")
+                self.assertEqual(opener.requests[0].data, json.dumps(expected).encode("utf-8"))
+
+    def test_max_tokens_defaults_to_1024_and_a_caller_override_wins(self):
+        self.assertEqual(NimClient.from_env(self.env()).max_tokens, 1024)
+        self.assertEqual(NimClient.from_env(self.env(UGRP_LLM_MAX_TOKENS="16384")).max_tokens, 16384)
+        self.assertEqual(NimClient.from_env(self.env(UGRP_LLM_MAX_TOKENS="16384"), max_tokens=8).max_tokens, 8)
+        self.assertIsNone(NimClient.from_env(self.env()).reasoning_effort)
+
+    def test_bad_reply_settings_are_refused_without_the_key_or_the_value(self):
+        effort_message = "UGRP_LLM_REASONING_EFFORT must be one of low, medium, high"
+        tokens_message = "UGRP_LLM_MAX_TOKENS must be a positive number"
+        cases = [
+            (self.env(UGRP_LLM_REASONING_EFFORT="LOW"), effort_message),
+            (self.env(UGRP_LLM_REASONING_EFFORT="none"), effort_message),
+            (self.env(UGRP_LLM_REASONING_EFFORT=SECRET), effort_message),
+            (self.env(UGRP_LLM_MAX_TOKENS="0"), tokens_message),
+            (self.env(UGRP_LLM_MAX_TOKENS="-16"), tokens_message),
+            (self.env(UGRP_LLM_MAX_TOKENS="many"), tokens_message),
+            (self.env(UGRP_LLM_MAX_TOKENS=""), tokens_message),
+            (self.env(UGRP_LLM_MAX_TOKENS="1.5"), "UGRP_LLM_MAX_TOKENS must be a positive whole number"),
+        ]
+        for env, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(LLMConfigError, message) as caught:
+                    llm_nim.check_config(env)
+                self.assertNotIn(SECRET, str(caught.exception))
+                with self.assertRaisesRegex(LLMConfigError, message) as caught:
+                    NimClient.from_env(env)
+                self.assertNotIn(SECRET, str(caught.exception))
+        with self.assertRaisesRegex(LLMConfigError, effort_message) as caught:
+            NimClient(model="vendor/model-x", key=SECRET, reasoning_effort="max")
+        self.assertNotIn(SECRET, str(caught.exception))
 
     def test_call_llm_uses_the_environment_client_and_exposes_its_last_call(self):
         client, _, _ = self.client(ok(usage={"total_tokens": 5}))

@@ -14,6 +14,10 @@ Configuration (environment):
   UGRP_NIM_RPM         requests per minute for this process (default 32). Every HTTP attempt counts.
   UGRP_NIM_TIMEOUT_S   per-request timeout in seconds (default 120)
   UGRP_LLM_URL         chat-completions endpoint (default: the NVIDIA NIM URL). It must start with https://
+  UGRP_LLM_MAX_TOKENS  output-token budget per reply (default 1024). A positive whole number; a blank value is refused.
+                       A reasoning model can spend the whole budget on its reasoning and return no content.
+  UGRP_LLM_REASONING_EFFORT  low, medium or high adds "reasoning": {"effort": ...} to the request. Unset or blank adds
+                       nothing (the default). Any other value is refused.
 
 A call retries on HTTP 429 and 5xx and on network errors and timeouts, up to MAX_ATTEMPTS attempts, with exponential
 backoff (2 s, 4 s, ... capped at 60 s). A Retry-After header raises the wait (to at most 120 s). Other HTTP errors fail
@@ -25,6 +29,7 @@ import io
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -40,6 +45,8 @@ BACKOFF_BASE_S = 2.0
 BACKOFF_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 120.0
 MAX_TOKENS = 1024
+REASONING_EFFORTS = ("low", "medium", "high")
+_FINISH_REASON = re.compile(r"[A-Za-z_]{1,32}")  # the only finish_reason text an error message may carry
 ROOT = Path(__file__).resolve().parents[1]  # the phase3_mujoco folder (or /opt/ugrp in the image)
 
 
@@ -76,9 +83,31 @@ def _endpoint(env):
     return value
 
 
+def _max_tokens(env):
+    """UGRP_LLM_MAX_TOKENS: the reply budget, a positive whole number. Unset means MAX_TOKENS; blank is refused."""
+    number = _positive(env.get("UGRP_LLM_MAX_TOKENS", MAX_TOKENS), "UGRP_LLM_MAX_TOKENS")
+    if not number.is_integer():
+        raise LLMConfigError("UGRP_LLM_MAX_TOKENS must be a positive whole number")
+    return int(number)
+
+
+def _effort(value):
+    """None (no reasoning setting) or one of REASONING_EFFORTS. The offending value is never echoed."""
+    if not value:
+        return None
+    if value not in REASONING_EFFORTS:
+        raise LLMConfigError("UGRP_LLM_REASONING_EFFORT must be one of low, medium, high")
+    return value
+
+
+def _reasoning_effort(env):
+    """UGRP_LLM_REASONING_EFFORT: unset or blank adds no reasoning setting to the request."""
+    return _effort((env.get("UGRP_LLM_REASONING_EFFORT") or "").strip())
+
+
 def check_config(env=None):
-    """Fail fast in the parent process: the model and key file are named, the numbers parse and the URL is https.
-    The key is not read."""
+    """Fail fast in the parent process: the model and key file are named, the numbers parse, the URL is https and the
+    reply settings are valid. The key is not read."""
     env = os.environ if env is None else env
     if not (env.get("ROOMS3_MODEL") or "").strip():
         raise LLMConfigError("ROOMS3_MODEL is not set")
@@ -91,6 +120,8 @@ def check_config(env=None):
     _positive(env.get("UGRP_NIM_RPM", DEFAULT_RPM), "UGRP_NIM_RPM")
     _positive(env.get("UGRP_NIM_TIMEOUT_S", DEFAULT_TIMEOUT_S), "UGRP_NIM_TIMEOUT_S")
     _endpoint(env)
+    _max_tokens(env)
+    _reasoning_effort(env)
 
 
 def read_key(path):
@@ -132,7 +163,8 @@ class NimClient:
     """A chat-completion hook. Call it with a prompt; it returns the reply text and sets last_call (latency, usage)."""
 
     def __init__(self, *, model, key, rpm=DEFAULT_RPM, timeout_s=DEFAULT_TIMEOUT_S, max_attempts=MAX_ATTEMPTS,
-                 url=URL, opener=None, clock=time.monotonic, sleep=time.sleep, max_tokens=MAX_TOKENS):
+                 url=URL, opener=None, clock=time.monotonic, sleep=time.sleep, max_tokens=MAX_TOKENS,
+                 reasoning_effort=None):
         if not (model or "").strip():
             raise LLMConfigError("ROOMS3_MODEL is not set")
         if not key:
@@ -140,6 +172,7 @@ class NimClient:
         self.model, self._key = model.strip(), key
         self.url, self.timeout_s = url, _positive(timeout_s, "UGRP_NIM_TIMEOUT_S")
         self.max_attempts, self.max_tokens = int(max_attempts), int(max_tokens)
+        self.reasoning_effort = _effort(reasoning_effort)
         self.opener = opener or urllib.request.urlopen
         self.clock, self.sleep = clock, sleep
         self.limiter = Limiter(rpm, clock=clock, sleep=sleep)
@@ -149,7 +182,9 @@ class NimClient:
     def from_env(cls, env=None, **overrides):
         env = os.environ if env is None else env
         check_config(env)
-        overrides = {"url": _endpoint(env), **overrides}  # a url the caller passes wins over the environment
+        # a url, max_tokens or reasoning_effort that the caller passes wins over the environment
+        overrides = {"url": _endpoint(env), "max_tokens": _max_tokens(env),
+                     "reasoning_effort": _reasoning_effort(env), **overrides}
         return cls(model=env["ROOMS3_MODEL"], key=read_key(env["NIM_KEY_FILE"]),
                    rpm=_positive(env.get("UGRP_NIM_RPM", DEFAULT_RPM), "UGRP_NIM_RPM"),
                    timeout_s=_positive(env.get("UGRP_NIM_TIMEOUT_S", DEFAULT_TIMEOUT_S), "UGRP_NIM_TIMEOUT_S"),
@@ -160,8 +195,11 @@ class NimClient:
 
     def __call__(self, prompt):
         started = self.clock()
-        body = json.dumps({"model": self.model, "messages": [{"role": "user", "content": prompt}],
-                           "temperature": 0, "max_tokens": self.max_tokens, "stream": False}).encode("utf-8")
+        payload = {"model": self.model, "messages": [{"role": "user", "content": prompt}],
+                   "temperature": 0, "max_tokens": self.max_tokens, "stream": False}
+        if self.reasoning_effort:
+            payload["reasoning"] = {"effort": self.reasoning_effort}
+        body = json.dumps(payload).encode("utf-8")
         attempts = 0
         while True:
             attempts += 1
@@ -213,13 +251,16 @@ class NimClient:
         return self.redact(f"NIM chat completion failed: {what}{snippet}")
 
     def _parse(self, raw):
+        data, choice, text = None, None, None
         try:
             data = json.loads(raw)
-            text = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            text = choice["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError):
-            raise LLMError("NIM chat completion failed: the reply has no message content") from None
+            pass  # any other shape leaves text None: the reply has no usable content
         if not isinstance(text, str):
-            raise LLMError("NIM chat completion failed: the reply has no message content")
+            raise LLMError("NIM chat completion failed: the reply has no message content "
+                           f"(finish_reason={self._finish_reason(choice)})")
         usage = data.get("usage") if isinstance(data, dict) else None
         if isinstance(usage, dict):
             usage = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
@@ -227,6 +268,13 @@ class NimClient:
         else:
             usage = None
         return text, usage
+
+    def _finish_reason(self, choice):
+        """The choice's finish_reason for an error text: a short word from the service, otherwise 'unknown'."""
+        reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+        if isinstance(reason, str) and _FINISH_REASON.fullmatch(reason):
+            return self.redact(reason)
+        return "unknown"
 
 
 RETRYABLE_STATUS = frozenset({429}) | frozenset(range(500, 600))
