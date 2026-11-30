@@ -1,6 +1,6 @@
 """Check a fixed synchronous round of three native box moves, or probe the approach without a model."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -17,27 +17,81 @@ ACT_FILES = ("SHA256.json", "model.safetensors", "adapter.json", "config.json")
 DEFAULT_BUDGET_S = 1500  # local runs; the cloud step job passes its own budget from rooms3.checks.LIMITS
 
 
+@contextmanager
+def wall_budget(seconds, label):
+    """Raise TimeoutError ('<seconds> s <label> budget') when the wall-clock budget runs out (SIGALRM).
+
+    The old handler is restored and the alarm cleared on exit. Shared by this check and run_llm_episode.
+    """
+    def timeout(_sig, _frame):
+        raise TimeoutError(f"{seconds} s {label} budget")
+    old = signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def actor_files():
+    """(checkpoint folder, names of the ACT files missing from it). The folder is HANDOVER_ACT_MODEL when set."""
+    checkpoint = Path(os.environ.get("HANDOVER_ACT_MODEL", ROOT / "handover/runtime/act"))
+    return checkpoint, [n for n in ACT_FILES if not (checkpoint / n).is_file()]
+
+
+def open_native(bundle, scene, out, stack, result):
+    """Compile the native scene and bind the three robots. Returns (world, backend). Call close_native afterwards."""
+    import cv2
+    from rooms3.motors import MotionWorld, NativeBackend
+    cv2.setNumThreads(1)
+    w = MotionWorld(bundle, scene, out, stack)
+    backend = NativeBackend(w)
+    result.update(calibration_status=w.calibration_status, stage="initial_survey")
+    return w, backend
+
+
+def measure_initial(w, scene, backend, out, result):
+    """Settle the robots for 1 s of control ticks, then take and write the first measured board."""
+    for _ in range(10):
+        w.tick({})
+    initial = snapshot(scene, backend)
+    (out / "initial.json").write_text(json.dumps(initial, indent=2, allow_nan=False) + "\n")
+    result["initial_differences"] = initial["differences"]
+    return initial
+
+
+def load_actor(checkpoint, missing, seed, result):
+    """The frozen ACT grasp actor on CPU. Its inventory digest is recorded in the result."""
+    if missing:
+        raise FileNotFoundError("missing local hand-over actor files: " + ", ".join(missing))
+    import torch
+    from harness.grasp_act_policy import GraspActor
+    torch.set_num_threads(1)
+    torch.manual_seed(seed)
+    actor = GraspActor.load(checkpoint, device="cpu")
+    result["actor_inventory_sha256"] = hashlib.sha256((checkpoint / "SHA256.json").read_bytes()).hexdigest()
+    return actor
+
+
+def close_native(w, result):
+    w.stop()
+    result.update(sim_s=w.record.now, physics_substeps=w.substeps, min_room_margin_m=w.min_margin,
+                  final_witnesses={n: w.measure(n) for n in w.cargo})
+
+
 def run(bundle, out, scene, result, approach_robot):
     import cv2
     import mujoco
-    from rooms3.motors import MotionWorld, NativeBackend
-    cv2.setNumThreads(1)
     seed = scene["source"]["seed"]
     rounds = request_rounds(seed)
-    checkpoint = Path(os.environ.get("HANDOVER_ACT_MODEL", ROOT / "handover/runtime/act"))
-    missing = [n for n in ACT_FILES if not (checkpoint / n).is_file()]
+    checkpoint, missing = actor_files()
     result.update(mujoco=mujoco.__version__, opencv=cv2.__version__, stage="compile_and_bind",
                   requested_rounds=rounds, missing_actor_files=missing, station_tilt="ignore")
     with ExitStack() as stack:
-        w = MotionWorld(bundle, scene, out, stack)
-        backend = NativeBackend(w)
-        result.update(calibration_status=w.calibration_status, stage="initial_survey")
+        w, backend = open_native(bundle, scene, out, stack, result)
         try:
-            for _ in range(10):
-                w.tick({})
-            initial = snapshot(scene, backend)
-            (out / "initial.json").write_text(json.dumps(initial, indent=2, allow_nan=False) + "\n")
-            result["initial_differences"] = initial["differences"]
+            initial = measure_initial(w, scene, backend, out, result)
             if approach_robot:
                 result["stage"] = "approach"
                 track, reason = resolve(scene, initial["perceived"], approach_robot, rounds[0][approach_robot])
@@ -50,14 +104,7 @@ def run(bundle, out, scene, result, approach_robot):
                               chassis_start=start, chassis_end=w.actual_pose(approach_robot))
                 return 3
             result["stage"] = "load_local_grasp_actor"
-            if missing:
-                raise FileNotFoundError("missing local hand-over actor files: " + ", ".join(missing))
-            import torch
-            from harness.grasp_act_policy import GraspActor
-            torch.set_num_threads(1)
-            torch.manual_seed(seed)
-            backend.actor = GraspActor.load(checkpoint, device="cpu")
-            result["actor_inventory_sha256"] = hashlib.sha256((checkpoint / "SHA256.json").read_bytes()).hexdigest()
+            backend.actor = load_actor(checkpoint, missing, seed, result)
             result["stage"] = "execute_round"
             before = initial
             outcomes, result["rounds"] = [], []
@@ -72,9 +119,7 @@ def run(bundle, out, scene, result, approach_robot):
                           final_differences=before["differences"])
             return 0 if passed else 1
         finally:
-            w.stop()
-            result.update(sim_s=w.record.now, physics_substeps=w.substeps, min_room_margin_m=w.min_margin,
-                          final_witnesses={n: w.measure(n) for n in w.cargo})
+            close_native(w, result)
 
 
 def main(argv=None):
@@ -92,23 +137,21 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=False)
     result = {"schema": "rooms3.step-check.v1", "scene": bundle.name, "status": "error", "stage": "inputs",
               "budget_s": args.budget_s}
-    def timeout(_sig, _frame):
-        raise TimeoutError(f"{args.budget_s} s step-check budget")
     cwd = Path.cwd()
-    old = signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(args.budget_s)
     rc = 2
     try:
-        scene = json.loads((bundle / "map.json").read_bytes())
-        result.update(seed=scene["source"]["seed"], xml_sha256=hashlib.sha256((bundle / "scene.xml").read_bytes()).hexdigest())
-        configure(bundle, out)
-        os.chdir(out)
-        rc = run(bundle, out, scene, result, args.approach_only)
-    except Exception as exc:
-        result["reason"] = f"{type(exc).__name__}: {exc}"
+        with wall_budget(args.budget_s, "step-check"):
+            try:
+                scene = json.loads((bundle / "map.json").read_bytes())
+                result.update(seed=scene["source"]["seed"],
+                              xml_sha256=hashlib.sha256((bundle / "scene.xml").read_bytes()).hexdigest())
+                configure(bundle, out)
+                os.chdir(out)
+                rc = run(bundle, out, scene, result, args.approach_only)
+            except Exception as exc:
+                result["reason"] = f"{type(exc).__name__}: {exc}"
     finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, old)
+        # The budget is cleared before the report is written, as it was before wall_budget was shared.
         os.chdir(cwd)
         (out / "check.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     print(result["status"], result.get("reason", result["stage"]))

@@ -1,0 +1,271 @@
+"""Text planner adapter: the rooms3 board as text, and planner replies as rooms3 requests.
+
+Text board (one block per planner call; the format is rooms3's own and must be aligned with the text experiment's
+board_text before any real-model run):
+
+    BOARD 1x3 (three rooms in a row, room 1 is the west end). Door places: <one shared place per door, capacity 1 |
+      two directed places per door, capacity 1 each>.
+    ROOM 1 (robot r1): floor boxes: red, blue | sign wants: red
+    ...
+    DOOR door[1,2]: red            (single: the box on the shared place, or "empty")
+    DOOR door[1,2] (room 1 to room 2): occupied | empty     (double)
+    DELIVERED: none
+    END BOARD
+
+Planner actions (one per segment, separated by ";" or line breaks; bullets and "rN:" labels are allowed, either on a
+line or on one segment):
+
+    move(red, target)          carry a red box into the robot's room and set it on the sign (deliver)
+    move(red, door[1,2])       set a red box on the door between rooms 1 and 2
+                               (single: either neighbour may use the place; a box already on a neighbouring place
+                               is picked and passed on, which is the forward move)
+                               (double: only the sender may use door[sender,receiver])
+
+Central intents (the MISSION structure's first call; one line per robot):
+
+    r1: deliver red | r1: pass blue | r2: wait
+
+Rejections carry one of: syntax, unknown_colour, no_such_door, not_your_door, over_horizon, unlabelled,
+unknown_robot, not_your_robot.
+Room and door numbers come from the map's room order: room n is the n-th room, robot rN is in room n.
+"""
+from dataclasses import dataclass
+import re
+
+from rooms3 import doors
+
+HORIZON = 5
+COLOURS = ("red", "blue")
+BOARD_HEADER = "BOARD 1x3"
+ROLES = ("leader", "robot", "intent")
+RULES_TEXT = ("Actions: move(<colour>, target) carries a box into your room and sets it on your sign. "
+              "move(<colour>, door[a,b]) sets a box on the door place between rooms a and b; "
+              "a robot may use only the doors of its own room. One action per segment, separated by ';'.")
+ACTION_RE = re.compile(r"move\(\s*(?:box_)?([a-z]+)\s*,\s*(target|door\[\s*(\d+)\s*,\s*(\d+)\s*\])\s*\)")
+LABEL_RE = re.compile(r"^(r\d+)\s*:\s*(.*)$")
+BULLET_RE = re.compile(r"^(?:[-*]|\d+[.)])\s+")
+INTENT_RE = re.compile(r"^(r\d+)\s*:\s*(?:(deliver|pass)\s+(%s)|(wait))$" % "|".join(COLOURS))
+ROOM_RE = re.compile(r"^ROOM (\d+) \(robot (r\d+)\): floor boxes: (.*) \| sign wants: (.*)$")
+DOOR_RE = re.compile(r"^DOOR door\[(\d+),(\d+)\][^:]*: (.*)$")
+DELIVERED_RE = re.compile(r"^DELIVERED: (.*)$")
+
+
+@dataclass(frozen=True)
+class Parsed:
+    """One planner segment: the request it asks for, or the reason it was not accepted.
+
+    `index` is the 1-based position of the segment in the whole reply.
+    """
+    index: int
+    text: str
+    request: dict = None
+    reason: str = None
+
+
+def room_names(scene):
+    return list(scene["rooms"])
+
+
+def _listed(items):
+    return ", ".join(sorted(items)) if items else "none"
+
+
+def board_text(scene, board):
+    """Render a board (the schema of logical.py / board.rebuild) as the text block the planner reads."""
+    names = room_names(scene)
+    shared = doors.mode(scene) == "single"
+    places = "one shared place per door, capacity 1" if shared else "two directed places per door, capacity 1 each"
+    lines = [f"{BOARD_HEADER} (three rooms in a row, room 1 is the west end). Door places: {places}."]
+    for number, rid in enumerate(names, 1):
+        floor = [b["colour"] for b in board["boxes"] if b["room"] == rid and b["on_floor"] and not b["delivered"]]
+        wants = board["remaining_targets"][rid]
+        lines.append(f"ROOM {number} (robot {rid}): floor boxes: {_listed(floor)} | "
+                     f"sign wants: {'not seen' if wants is None else _listed(wants)}")
+    for a in range(1, len(names)):
+        west, east = names[a - 1], names[a]
+        pairs = [(a, a + 1, west, east)] + ([] if shared else [(a + 1, a, east, west)])
+        for number_from, number_to, sender, receiver in pairs:
+            name = doors.slot_name(scene, sender, receiver)
+            on_place = [b["colour"] for b in board["boxes"] if b["pad"] == name]
+            if shared:
+                lines.append(f"DOOR door[{number_from},{number_to}]: {on_place[0] if on_place else 'empty'}")
+            else:
+                state = "occupied" if on_place else "empty"
+                lines.append(f"DOOR door[{number_from},{number_to}] (room {number_from} to room {number_to}): {state}")
+    delivered = [b["colour"] for b in board["boxes"] if b["delivered"]]
+    lines.append(f"DELIVERED: {_listed(delivered)}")
+    lines.append("END BOARD")
+    return "\n".join(lines)
+
+
+def _items(value):
+    value = value.strip()
+    if value == "none":
+        return []
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def parse_board_text(text):
+    """Read a board block back. Returns mode, rooms (by number), doors (by (a, b)) and delivered colours."""
+    result = {"mode": "single", "rooms": {}, "doors": {}, "delivered": []}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith(BOARD_HEADER):
+            result["mode"] = "double" if "two directed places" in line else "single"
+            continue
+        match = ROOM_RE.match(line)
+        if match:
+            number, robot, floor, wants = match.groups()
+            result["rooms"][int(number)] = {"robot": robot, "floor": _items(floor),
+                                            "wants": None if wants.strip() == "not seen" else _items(wants)}
+            continue
+        match = DOOR_RE.match(line)
+        if match:
+            a, b, value = match.groups()
+            result["doors"][(int(a), int(b))] = value.strip()
+            continue
+        match = DELIVERED_RE.match(line)
+        if match:
+            result["delivered"] = _items(match.group(1))
+    return result
+
+
+def _clean(text):
+    text = text.strip().strip("`").strip()
+    return BULLET_RE.sub("", text).strip().strip("`").strip()
+
+
+def _segments(text):
+    """(index, label, segment) triples in reply order. A label is an "rN:" that starts a line or one segment."""
+    out = []
+    for line in text.splitlines():
+        line = _clean(line)
+        line_label = None
+        match = LABEL_RE.match(line)
+        if match:
+            line_label, line = match.group(1), match.group(2)
+        for segment in line.split(";"):
+            label, segment = line_label, _clean(segment)
+            match = LABEL_RE.match(segment)
+            if match:
+                label, segment = match.group(1), match.group(2).strip()
+            if segment:
+                out.append((len(out) + 1, label, segment))
+    return out
+
+
+def _request(scene, robot, segment, colours):
+    match = ACTION_RE.fullmatch(segment)
+    if not match:
+        return None, "syntax"
+    colour = match.group(1)
+    if colour not in colours:
+        return None, "unknown_colour"
+    if match.group(2) == "target":
+        return {"colour": colour, "to": "target"}, None
+    a, b = int(match.group(3)), int(match.group(4))
+    names = room_names(scene)
+    if not (1 <= a <= len(names) and 1 <= b <= len(names)) or abs(a - b) != 1:
+        return None, "no_such_door"
+    if doors.mode(scene) == "single":
+        if robot not in (names[a - 1], names[b - 1]):
+            return None, "not_your_door"
+        dest = names[b - 1] if robot == names[a - 1] else names[a - 1]
+    else:
+        if robot != names[a - 1]:
+            return None, "not_your_door"
+        dest = names[b - 1]
+    return {"colour": colour, "to": dest}, None
+
+
+def _judge(scene, robot, segments, horizon, colours):
+    """Parsed entries for one robot's segments. Accepted actions past the horizon are rejected as over_horizon."""
+    parsed, accepted = [], 0
+    for index, _, segment in segments:
+        request, reason = _request(scene, robot, segment, colours)
+        if request is not None:
+            accepted += 1
+            if accepted > horizon:
+                request, reason = None, "over_horizon"
+        parsed.append(Parsed(index, segment, request, reason))
+    return parsed
+
+
+def parse_robot(scene, robot, text, *, horizon=HORIZON, colours=COLOURS):
+    """The actions one robot asked for in a per-robot reply. Segments labelled for another robot are rejected."""
+    mine, others = [], []
+    for index, label, segment in _segments(text):
+        if label in (None, robot):
+            mine.append((index, label, segment))
+        else:
+            others.append(Parsed(index, segment, None, "not_your_robot"))
+    return sorted(_judge(scene, robot, mine, horizon, colours) + others, key=lambda p: p.index)
+
+
+def parse_leader(scene, text, *, horizon=HORIZON, colours=COLOURS):
+    """A leader reply: labelled segments, one or more per robot. Returns ({robot: [Parsed]}, rejects).
+
+    The rejects are the segments that name no robot ("unlabelled") or name an unknown one ("unknown_robot").
+    """
+    plans = {rid: [] for rid in room_names(scene)}
+    rejects = []
+    for index, label, segment in _segments(text):
+        if label is None:
+            rejects.append(Parsed(index, segment, None, "unlabelled"))
+        elif label in plans:
+            plans[label].append((index, label, segment))
+        else:
+            rejects.append(Parsed(index, segment, None, "unknown_robot"))
+    return {rid: _judge(scene, rid, segs, horizon, colours) for rid, segs in plans.items()}, rejects
+
+
+def step_requests(plans, step):
+    """The request each robot makes in step `step` (1-based): its step-th accepted action, if it has one."""
+    out = {}
+    for rid, parsed in plans.items():
+        accepted = [p.request for p in parsed if p.request is not None]
+        if len(accepted) >= step:
+            out[rid] = accepted[step - 1]
+    return out
+
+
+def parse_intents(text):
+    """A central intent reply, one line per robot. Returns ({robot: "deliver red" | "pass blue" | "wait"}, rejects)."""
+    intents, rejects = {}, []
+    lines = [line for line in (_clean(raw) for raw in text.splitlines()) if line]
+    for index, line in enumerate(lines, 1):
+        match = INTENT_RE.match(line)
+        if not match:
+            rejects.append(Parsed(index, line, None, "syntax"))
+            continue
+        rid, kind, colour, wait = match.groups()
+        intents[rid] = "wait" if wait else f"{kind} {colour}"
+    return intents, rejects
+
+
+def render_prompt(role, board, *, robot=None, horizon=HORIZON, intent=None):
+    """The text of one planner call: header lines (role, robot, horizon, intent), the rules, then the board."""
+    if role not in ROLES:
+        raise ValueError(f"unknown role: {role!r}")
+    lines = [f"ROLE: {role}"]
+    if robot is not None:
+        lines.append(f"ROBOT: {robot}")
+    lines.append(f"HORIZON: {horizon}")
+    if intent is not None:
+        lines.append(f"INTENT: {intent}")
+    lines.append(RULES_TEXT)
+    lines.append(board)
+    return "\n".join(lines)
+
+
+def parse_prompt(prompt):
+    """The header fields of a prompt from render_prompt, and its board block read back with parse_board_text."""
+    fields = {"role": None, "robot": None, "horizon": HORIZON, "intent": None}
+    for line in prompt.splitlines():
+        for key, name in (("ROLE", "role"), ("ROBOT", "robot"), ("HORIZON", "horizon"), ("INTENT", "intent")):
+            if line.startswith(key + ": "):
+                value = line[len(key) + 2:].strip()
+                fields[name] = int(value) if name == "horizon" else value
+    start = prompt.find(BOARD_HEADER)
+    fields["board"] = parse_board_text(prompt[start:]) if start >= 0 else None
+    return fields

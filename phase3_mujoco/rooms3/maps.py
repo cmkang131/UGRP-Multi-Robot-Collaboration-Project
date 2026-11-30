@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 from handover import layout
+from rooms3 import doors
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,15 +25,24 @@ class Rules:
     door_width: float = layout.OPENING
     pad_capacity: int = 1
     boxes_per_robot: str = "1"
+    door_slots: str = "double"
 
     def __post_init__(self):
         dims = self.room_length, self.room_width, self.door_width
         if not all(math.isfinite(v) and v > 0 for v in dims):
             raise ValueError("room and door dimensions must be finite and positive")
-        if self.door_width >= self.room_width or self.door_width / 4 <= layout.RELEASE_RADIUS:
+        if self.door_slots not in doors.MODES:
+            raise ValueError("door_slots must be 'double' (one place per direction) or 'single' (one shared place)")
+        if self.door_slots == "double" and (self.door_width >= self.room_width
+                                             or self.door_width / 4 <= layout.RELEASE_RADIUS):
             raise ValueError("the opening must fit two disjoint pad footprints and leave two jambs")
+        if self.door_slots == "single" and (self.door_width >= self.room_width
+                                             or self.door_width / 2 <= layout.RELEASE_RADIUS):
+            raise ValueError("the opening must fit one centred pad footprint and leave two jambs")
         if type(self.pad_capacity) is not int or self.pad_capacity < 1:
             raise ValueError("pad capacity must be a positive integer")
+        if self.door_slots == "single" and self.pad_capacity != 1:
+            raise ValueError("a shared door place holds one box: pad capacity must be 1 for door_slots='single'")
         try:
             rate = Decimal(str(self.boxes_per_robot))
         except InvalidOperation as error:
@@ -103,6 +113,11 @@ def convert(seed, rules=Rules(), colours=None, *, registry=REGISTRY):
         raise ValueError("target multiplicities must match the physical boxes")
     for west, east in zip(ROBOTS, ROBOTS[1:]):
         door_x = rooms[west]["bounds"][1]
+        if rules.door_slots == "single":
+            # One place at the door centre, usable from either side (see doors.py).
+            pads[doors.shared_name(west, east)] = {"sides": [west, east], "xy": [door_x, 0.0],
+                                                   "radius": layout.RELEASE_RADIUS, "capacity": 1}
+            continue
         for src, dst, side in ((west, east, -1), (east, west, 1)):
             pads[f"{src}_{dst}"] = {"from": src, "to": dst,
                                    "xy": [door_x, side * rules.door_width / 4],

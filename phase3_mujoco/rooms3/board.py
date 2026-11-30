@@ -3,6 +3,7 @@ from collections import Counter
 import math
 
 from handover import criteria, layout
+from rooms3 import doors
 from rooms3.check_camera import absolute
 from rooms3.maps import ROBOTS
 
@@ -13,7 +14,7 @@ def location(scene, x, y, *, on_floor=True):
     if on_floor:
         for name, pad in scene["pads"].items():
             if math.dist((x, y), pad["xy"]) <= pad["radius"]:
-                return pad["to"], name
+                return pad.get("to"), name   # A shared door place belongs to no room until a neighbour takes it.
     # At an unmarked shared boundary the half-open intervals assign the centre to the east room.
     for rid in ROBOTS:
         west, east, south, north = scene["rooms"][rid]["bounds"]
@@ -66,7 +67,7 @@ def referee_board(scene, witnesses):
 
 
 def camera_board(scene, views):
-    cargo, signs = [], set()
+    cargo, signs, seen_places = [], set(), set()
     for rid in ROBOTS:
         view = views.get(rid)
         if not view:
@@ -77,12 +78,19 @@ def camera_board(scene, views):
         if view["pose"] is None:
             continue
         for i, entry in enumerate(view["entries"]):
+            if entry["kind"] not in ("red", "cyan"):
+                continue
             xy = absolute(view["pose"], entry["x"], entry["y"])
-            owner, _ = location(scene, *xy)
-            if owner == rid and entry["kind"] in ("red", "cyan"):
+            owner, place = location(scene, *xy)
+            colour = "blue" if entry["kind"] == "cyan" else "red"
+            if owner == rid:
                 # Only the owning robot contributes this colour track. A floor projection estimates rest.
-                cargo.append({"id": f"{rid}-track-{i}", "colour": "blue" if entry["kind"] == "cyan" else "red",
-                              "xy": xy, "on_floor": True})
+                cargo.append({"id": f"{rid}-track-{i}", "colour": colour, "xy": xy, "on_floor": True})
+            elif owner is None and place is not None and rid in doors.sides(scene, place) \
+                    and place not in seen_places:
+                # Both neighbours can see a shared place. A place holds one box, so keep the first track.
+                seen_places.add(place)
+                cargo.append({"id": f"{rid}-place-{i}", "colour": colour, "xy": xy, "on_floor": True})
     return rebuild(scene, cargo, signs)
 
 

@@ -13,6 +13,9 @@ MODES = {
 LIMITS = {
     "rooms3-camera": {"driver": 1620},
     "rooms3-step": {"budget": 5400, "driver": 5400 + 120, "task": 7200},
+    # One physical planner episode (run_llm_episode): the episode stops itself at budget, the driver is the worker's
+    # child timeout, and the task limit is the Cloud Run job's.
+    "rooms3-llm": {"budget": 5400, "driver": 5400 + 120, "task": 7200},
 }
 # Fixed before running. On seed 3 the robots first use opposite pads, then r1 requests the arriving red.
 FIRST_ROUND = {

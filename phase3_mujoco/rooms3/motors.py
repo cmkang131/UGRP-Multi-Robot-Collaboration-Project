@@ -14,10 +14,11 @@ from harness import grasp_act_contract as contract, robot_tags_v1 as tags
 from harness.approach_survey_v1 import SurveyApproach
 from harness.approach_survey_v1_parts import approach_core, ground_projection
 from harness.handover_policy import MagnifiedMarkers, Policy
-from rooms3 import board
+from rooms3 import board, doors
 from rooms3.camera_rig import CameraRig
 from rooms3.check_camera import absolute
 from rooms3.maps import ROBOTS
+from rooms3.rules import pad_name
 from rooms3.steps import release_held
 from scripts.handover_world import World
 from sim.masterpi_drive_friction_v7 import DriveParameters
@@ -170,11 +171,15 @@ class MovePolicy(Policy):
         room = self.scene["rooms"][rid]
         self.trial = {"trial": self.rec.seq, "donor": rid, "receiver_sign": room["sign"], "starts": {}}
 
+    def on_donor_side(self, x, y):
+        room, place = board.location(self.scene, x, y)
+        return room == self.trial["donor"] or place in doors.shared_slots_of(self.scene, self.trial["donor"])
+
     def box_survey(self, origin, role):
         def select(entries):
             matches = [(math.dist(absolute(origin, e["x"], e["y"]), self.track["xy"]), i)
                        for i, e in enumerate(entries) if e["kind"] == self.kind
-                       and board.location(self.scene, *absolute(origin, e["x"], e["y"]))[0] == self.trial["donor"]]
+                       and self.on_donor_side(*absolute(origin, e["x"], e["y"]))]
             if matches:
                 distance, i = min(matches)
                 if distance <= approach_core.POS_GATE_M:
@@ -296,7 +301,7 @@ class NativeBackend:
         if dest == "target":
             p.find_sign(rid)
         else:
-            pad = self.scene["pads"][f"{rid}_{dest}"]
+            pad = self.scene["pads"][pad_name(self.scene, rid, dest)]
             x, y = pad["xy"]
             outward = math.copysign(1, x - self.scene["rooms"][rid]["start"][0])
             face = 0. if outward > 0 else math.pi
