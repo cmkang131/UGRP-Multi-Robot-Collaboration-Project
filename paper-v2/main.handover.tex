@@ -1,0 +1,381 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[labelsep=period,font=small]{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+\usepackage{kotex}
+\setmainhangulfont{NanumMyeongjo}[ItalicFont=*, ItalicFeatures={FakeSlant=0.2}, BoldItalicFont=*Bold, BoldItalicFeatures={FakeSlant=0.2}]
+\setmainhanjafont{Noto Serif CJK KR}
+\AtBeginDocument{\def\figurename{그림}\def\tablename{표}\def\abstractname{요약}\def\refname{참고문헌}}
+
+\definecolor{cLeader}{HTML}{257DE0}
+\definecolor{cTeam}{HTML}{F47230}
+\definecolor{cOwn}{HTML}{00B894}
+\definecolor{cHmas}{HTML}{8E44AD}
+\definecolor{cDialog}{HTML}{7F8C8D}
+\newcommand{\Leader}{팀장 구조}
+\newcommand{\Team}{3대씩 나누기}
+\newcommand{\Own}{로봇별 작성}
+\newcommand{\Hmas}{팀장+확인}
+\newcommand{\TeamCheck}{3대씩 나누기+확인}
+\newcommand{\Dmas}{대화형}
+\newcommand{\Intent}{방침형 지휘}
+\newcommand{\TODO}[1]{\textcolor{red}{[결과 대기: #1]}}
+\newcommand{\finding}[1]{\smallskip\noindent\textbf{#1}}
+
+\title{엣지 로봇 팀에서 언어 모델 기반 팀장 구조의 단일 실패점:\\ 결정당 추론 예산과 팀 크기}
+\author{익명 저자\\ 소속은 심사를 위해 비공개}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+엣지 로봇 팀에서 로봇마다 작은 언어 모델을 올리면, 팀장 로봇의 언어 모델 하나가 전원의 계획을 쓰는 팀장 구조(CMAS)가 호출 수와 토큰 수에서 가장 적다. 대신 한 번의 출력에 담아야 하는 계획의 길이가 로봇 수에 비례해 커진다. 본 연구는 방을 잇는 운송 과제에서 결정당 출력 예산을 16,384 토큰으로 고정하고, 다섯 계획 구조를 작은 모델 세 개와 큰 모델 두 개에서 측정한다. Super 모델의 팀장 구조는 3대 판에서 12/12였으나 12대 판에서 3/12였다. 같은 지도에서 3대씩 나누기(Team-3) 구조는 12대 판에서 12/12였다. 실패 기전은 출력 한도에 걸리는 잘림과 한 로봇이 낸 실행 불가 행동 두 가지였고, 둘 다 답 하나가 전원을 멈추는 구조에서 나타났다. 3대씩 나누기에서 블록 하나가 실패할 때 전원을 멈추면 성공이 떨어졌으므로 나누기는 실패를 블록 안에 가두는 효과가 있었다. 출력 예산을 32k로 늘린 팀장 구조는 12대 판에서 12/12였다. 결과는 사용한 모델과 텍스트 격자 과제에 한정된다.
+\end{abstract}
+
+\section{서론}
+로봇 팀이 과제를 나누어 맡을 때 상위 계획을 언어 모델에 맡기는 연구가 늘고 있다~\cite{chen2024scalable,mandi2024roco,kannan2024smart,liu2025coherent}\TODO{인용 확인}. 엣지 컴퓨팅 환경에서는 언어 모델을 클라우드에만 두지 않고 로봇마다 자기 안에서 돌리는 경우가 생긴다. 이때 각 로봇의 언어 모델은 자기 로봇이 보고 들은 것만 알고, 로봇끼리는 통신으로 정보를 주고받는다. 이 조건에서는 어떤 언어 모델의 계획을 어떤 로봇이 쓰는지가 팀의 구조가 된다.
+
+가장 단순한 구조는 팀장 로봇의 언어 모델 하나가 전원의 계획을 쓰는 팀장 구조다. 팀장 구조는 한 번의 호출로 전원의 계획을 얻으므로 호출 수와 토큰 수가 가장 적다. 대신 그 한 번의 출력에 담아야 할 계획의 길이가 로봇 수에 비례해 커진다. 로봇에 올리는 작은 추론 모델은 결정 하나에 쓸 수 있는 출력 토큰이 제한된다. 그 제한은 로봇에 탑재된 보드가 토큰을 생성하는 속도와 메모리에서 생기며 한 결정의 지연은 출력 예산에 비례한다\TODO{Jetson급 보드의 초당 토큰 수 공개 수치 인용}. 그러므로 팀이 커질수록 팀장 구조가 출력 한도에 먼저 부딪힐 것으로 예상할 수 있다. 본 연구는 이 예상이 실제로 나타나는지, 나타난다면 무엇이 그 실패를 고치는지 묻는다.
+
+이 논문의 기여는 세 가지다. 첫째, 결정당 출력 예산을 고정하고 팀 크기를 키울 때 팀장 구조만 성공이 떨어지는 지점이 있음을 다섯 개 모델에서 측정했다. 둘째, 실패 기전은 두 가지다. 하나는 출력 한도에 걸려 계획이 끝나지 않는 잘림이고, 다른 하나는 한 로봇이 낸 실행 불가 행동이다. 두 기전 모두 답 하나가 전원의 계획이므로, 그 답 하나가 전원을 멈추는 단일 실패점이 된다. 나누기가 실패를 블록 안에 가두는지는 블록 하나를 실패시키는 주입 실험으로 확인했다. 셋째, 해결책의 비용을 비교했다. 비교 대상은 예산 증액, 생각 예산 조건, 한 걸음 계획($H{=}1$), 나누기, 로봇별 작성이다. 각 해결책은 성공과 함께 걸음 수, 호출 수, 출력 토큰으로 비용을 낸다.
+
+\section{관련 연구}
+중앙 구조와 분산 구조를 비교하는 연구가 먼저 있다. Chen 외\cite{chen2024scalable}는 중앙, 분산, 두 혼합 구조의 과제 성공률과 토큰 효율을 2차원 과제에서 비교했고, 혼합 구조가 더 많은 에이전트로 잘 확장된다고 보고했다\TODO{인용 확인}. RoCo\cite{mandi2024roco}는 로봇마다 언어 모델을 두고 대화로 전략을 맞춘 뒤 세부 경로 점을 함께 만드는 방식을 보였다\TODO{인용 확인}. SMART-LLM\cite{kannan2024smart}은 과제 분해, 연합 구성, 과제 배분을 프롬프트 단계로 나누어 다중 로봇 계획을 만든다\TODO{인용 확인}. COHERENT\cite{liu2025coherent}는 중앙 과제 배분기가 계획을 제안하고 로봇 실행기가 실행 가능한 행동을 고르며 피드백을 돌려보내는 루프를 쓴다\TODO{인용 확인}. 분산 구조를 쓰는 COMPASS\cite{vatnsdal2026compass}\TODO{인용 확인}와, 검증기를 매개로 여러 언어 모델의 계획을 맞추는 연구\cite{khatana2026verifier}\TODO{인용 확인}도 최근에 나왔다. 이 연구들은 구조를 비교하거나 새 구조의 성공률을 보고하는 데 초점을 둔다. 우리는 결정당 출력 예산을 16,384 토큰으로 고정하고, 판 크기를 3대에서 12대까지 키워 구조마다 실패 기전이 어떻게 달라지는지 살핀다.
+
+계층 구조를 쓰는 연구도 있다. CoMuRoS\cite{borate2026comuros}\TODO{인용 확인}는 중앙 과제 관리 언어 모델과 로봇별 언어 모델을 묶은 계층 구조로 이종 로봇 팀을 계획하고, 사건이 생기면 재계획하는 실물 실험을 보고했다. Kawabe 외\cite{kawabe2026hier}\TODO{인용 확인}는 상위 계층이 과제를 나누어 하위 에이전트에 주고, 하위 에이전트가 PDDL 문제를 만들어 고전 계획기로 푸는 구조를 MAT-THOR 벤치마크에서 평가했다. 두 연구는 계층이 과제를 나눈다는 점에서 우리의 나누기와 가깝다. 우리는 계층을 두는 것이 실패를 막는지보다, 계층의 한 블록이 실패할 때 실패가 어디까지 번지는지를 묻는다. 나누기 구조에서 블록 실패를 그 블록 안에 두는 방식과 전원을 멈추는 방식을 비교한다.
+
+중앙 조정이 단일 실패점이 된다는 지적은 이미 있다. AgentNet\cite{yang2025agentnet}\TODO{인용 확인}은 중앙 조정이 확장성 병목, 적응성 저하, 단일 실패점을 만든다고 보고, 중앙 조정자 없이 에이전트들이 동적 그래프 위에서 과제를 나누는 분산 구조를 제안했다. AgentNet의 실험은 과제 정확도를 단일 에이전트와 중앙 다중 에이전트 기준선과 비교했다. 언어 모델 기반 다중 로봇 시스템을 정리한 설문\cite{li2025survey}\TODO{인용 확인}은 수학 추론의 한계, 환각, 지연, 벤치마크 체계의 필요를 과제로 꼽는다. 이 설문은 지연과 확장성을 다루지만, 단일 실패점을 어떻게 취급하는지는 \TODO{인용 확인: 설문 본문에서 단일 실패점 언급 여부 확인}. 우리는 로봇이 실행할 수 없는 행동이 섞이는 조건에서 답 하나가 전원을 멈추는 기전을 실험으로 분리한다.
+
+추론 모델의 출력 길이를 예산에 맞추는 연구는 여러 갈래다. Zhou 외\cite{zhou2026overthink}\TODO{인용 확인}는 테스트 시간 계산을 늘릴 때 생각이 길어져 결과가 나빠지는 과잉 사고를 다룬다. Xu 외\cite{xu2026elastic}\TODO{인용 확인}는 생각 단계와 해답 단계에 예산을 따로 배정하고, 잘린 생각에서도 해답을 완성하도록 훈련하는 Elastic Reasoning을 제안했다. Tarunokusumo 외\cite{tarunokusumo2025budget}\TODO{인용 확인}는 예산 강제를 강화학습과 묶어 수학 추론의 정확도와 효율을 함께 높이려 한다. 이 연구들은 한 문제를 푸는 추론의 길이를 다룬다. 우리의 대상은 한 번의 호출이 여러 로봇의 계획을 함께 담을 때의 길이이다. 같은 출력 예산을 팀장 구조, 나누기, 로봇별 작성에 걸어 실패 기전을 비교한다.
+
+\section{문제 설정}
+\subsection{과제}
+실물 실험의 공간은 방과 문으로 나뉘어 있다. 물건은 방 사이를 문을 거쳐 넘기고, 각 방에서는 로봇이 일한다. 본 연구의 3차원 설계와 실물 실험도 방, 문, QR 코드 목표로 이루어지므로 과제도 같은 구조를 따른다. 과제 규칙은 BoxNet1과 같다\cite{chen2024scalable}\TODO{인용 확인}. 방은 격자로 잇고, 방마다 로봇 한 대를 둔다. 상자는 인접한 방으로 문을 거쳐 넘기거나 같은 색 목표 자리에 놓는다. 로봇은 자기 방에서 상자를 옮겨 과제를 수행한다\TODO{과제 정의: 판정 기준, 로봇당 상자 수, 목표 배치}. 앞선 예비 실험은 BoxNet2 규칙을 썼다.
+
+기본 조건은 판 전체를 보는 것이다. 팀장 구조는 팀장이 전원의 상태를 받아 계획을 쓰기 때문에 판 전체 관측을 기준 조건으로 둔다. 실물 로봇의 센서는 주변만 보는 경우가 많으며, 그 조건은 4.7에서 다룬다.\TODO{동기 확인}
+
+그림~\ref{fig:env}에는 실제 실행의 한 라운드가 나온다. 넘김 자리는 칸 하나이며 상자를 한 개만 둘 수 있다. 넘김 자리의 상자는 수령 로봇만 옮길 수 있다. 이 예에서 주황 상자는 넘김 자리 두 곳을 거쳐 다섯 단계 만에 목표에 놓였다.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig_env.pdf}
+\caption{넘김 자리 용량 1인 rooms 환경에서 실행한 한 라운드. Super 12대, 판 $4\times3$, 지도 0번(rd1-super-4x3-GROUP, 판 1개, 라운드 1). (a) 단계 1 전의 보드. (b) 호출 1부터 5까지의 계획. 호출 1과 수정 호출 5의 계획은 원문에서 공백만 줄였다. 호출 2와 3은 출력 한도에서 세 번 모두 잘려 이번 라운드에서 빠졌다. (c) 단계 1부터 5까지 실행한 뒤의 보드. 화살표는 실행된 이동이고 숫자는 단계다. 점선 사각형은 넘김 자리이며, 상자가 놓인 넘김 자리에서 점선은 그 상자를 옮길 수 있는 수령 로봇의 칸을 가리킨다.}
+\label{fig:env}
+\end{figure}
+
+\subsection{넘김 자리 한 칸}
+실물 문 앞에는 상자를 받칠 받침이 하나뿐이다. 상자를 옆방으로 넘기는 자리가 그 받침 하나로 정해지므로, 넘김 자리는 격자의 한 칸으로 둔다. 이 제약은 배송을 길게 만든다. 3대가 먼 곳까지 상자를 나르는 배송에서 최소 행동 수는 18에서 24로, 최소 걸음 수는 8에서 14로 늘어난다. 이 값은 모델을 쓰지 않고 계산했다\TODO{18행동과 8걸음이 나오는 기준 설정의 정의}.
+
+\subsection{결정당 출력 예산}
+로봇에 탑재된 보드에서 언어 모델이 토큰을 만드는 속도와 쓸 수 있는 메모리는 한정되어 있다. 토큰 생성 속도가 일정하면 결정 한 번의 지연은 출력 예산에 비례한다\TODO{Jetson급 보드의 초당 토큰 수 공개 수치 인용}. 결정 한 번이 쓸 수 있는 출력에 상한을 두어야 지연을 조절할 수 있다. 결정당 출력 예산은 16,384 토큰(16k)으로 고정한다. 구조 사이의 차이를 예산의 차이로 돌리지 않으려면 모든 구조에 같은 예산을 주어야 한다. 예산이 결과를 어떻게 바꾸는지는 8k, 24k, 32k 조건으로 4.5에서 다룬다.
+
+\subsection{한 번에 다섯 걸음}
+로봇이 걸음마다 한 번씩 계획을 받으면, 과제를 끝내는 데 필요한 호출 수가 걸음 수만큼 늘어난다. 호출 하나가 지연과 비용을 만들므로 한 번의 계획에 여러 걸음을 담아 호출 수를 줄인다. 한 번에 다섯 걸음을 계획한다($H{=}5$). Chen 외\cite{chen2024scalable}가 쓴 원래 설정은 한 걸음($H{=}1$)이므로, $H{=}1$도 대조 조건으로 돌린다\TODO{인용 확인}. $H{=}1$의 호출 수와 비용은 4.5에 있다.
+
+\subsection{계획 구조}
+팀장 구조는 한 번의 출력에 전원의 계획을 담으므로 출력 부담이 로봇 수에 따라 커진다. 나머지 구조는 이 부담을 나누거나, 로봇마다 계획을 맡기거나, 확인과 대화를 더하는 방식으로 다르다. 본 연구는 다섯 구조와 방침형 지휘를 비교한다. 구조는 한 호출이 계획하는 로봇의 범위와 확인 단계의 유무로 나뉜다. 각 구조를 택한 이유를 먼저 적는다. 그림~\ref{fig:structure}에는 다섯 구조가 호출 하나에 담는 로봇 수와 라운드당 호출 수가 나온다.
+\begin{itemize}
+\item \Leader. 한 번의 호출로 전원의 계획을 얻으므로 호출 수와 토큰 수가 가장 적다. 이 장점의 대가는 한 호출의 출력이 로봇 수에 비례해 커진다는 것이다. 선행 연구의 중앙 구조에 해당한다\TODO{인용 확인}.
+\item \Team($g{=}3$). 팀장 구조에서 커지는 출력을 줄이는 한 방법은 로봇을 세 대씩 묶고 팀마다 팀장을 두는 것이다. 뒤 팀은 앞 팀의 계획을 보고 자기 계획을 쓴다. 이 구조는 한 호출이 쓰는 행동을 세 대분으로 줄이지만, 그 호출이 보는 판은 여전히 전체이다.
+\item \Own. 팀장을 두지 않는 방법은 로봇이 차례로 자기 행동만 쓰는 것이다. 한 호출의 출력은 한 로봇의 몫이므로 길이가 로봇 수에 묶이지 않는다. 대신 로봇마다 호출이 하나씩 필요하므로 판당 호출 수가 늘어난다(4.6).
+\item 팀장+확인(HMAS-2). 팀장 구조에서 나오는 실행 불가 행동을 줄이려고, 팀장의 계획을 계획에 든 각 로봇의 언어 모델이 확인하는 장치를 붙인다. 이견이 있으면 팀장이 한 번 고친다\cite{chen2024scalable}\TODO{인용 확인}. 확인 단계는 로봇마다 호출을 더한다.
+\item 대화형(DMAS). 로봇마다 언어 모델을 두고 로봇끼리 대화로 계획을 맞춘다. 중앙 조정자가 없다는 점에서 팀장 구조와 반대 극단에 있다\cite{chen2024scalable}\TODO{인용 확인}. 대화가 길어지면 호출 수가 늘어난다.
+\item \Intent. 팀장이 전체 계획 대신 짧은 의도만 보내는 방침이다. 로봇 사이의 메시지가 길면 통신 부담이 커지므로 의도 메시지의 길이를 제한하는 조건을 만든다.\TODO{동기 확인} 보내는 그대로의 조건, 256 상한 조건, 보내지 않는 조건을 비교한다\TODO{256의 단위와 상한의 정의}. 결과는 4.7에 있다.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\resizebox{0.92\linewidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize,
+  rob/.style={circle,draw,inner sep=1pt,minimum size=7pt},
+  llm/.style={rectangle,rounded corners=1.5pt,draw,thick,minimum height=0.36cm,inner sep=1pt}]
+\begin{scope}
+\node[llm,draw=cLeader,fill=cLeader!12,minimum width=0.6cm] (L1) at (0,0) {LLM};
+\foreach \i in {1,...,6} \node[rob] (a\i) at (-0.95+0.38*\i-0.38,-0.8) {};
+\foreach \i in {1,...,6} \draw[-{Stealth[length=2.5pt]},cLeader] (L1) -- (a\i);
+\node[align=center] at (0,0.62) {\Leader{} ($g{=}N$)};
+\node[align=center] at (0,-1.55) {1회 호출/라운드};
+\end{scope}
+\begin{scope}[xshift=3.3cm]
+\node[llm,draw=cTeam,fill=cTeam!12,minimum width=0.6cm] (T1) at (-0.57,0) {LLM};
+\node[llm,draw=cTeam,fill=cTeam!12,minimum width=0.6cm] (T2) at (0.57,0) {LLM};
+\foreach \i in {1,...,6} \node[rob] (b\i) at (-0.95+0.38*\i-0.38,-0.8) {};
+\foreach \i in {1,2,3} \draw[-{Stealth[length=2.5pt]},cTeam] (T1) -- (b\i);
+\foreach \i in {4,5,6} \draw[-{Stealth[length=2.5pt]},cTeam] (T2) -- (b\i);
+\draw[-{Stealth[length=2pt]},densely dashed,gray] (T1) -- (T2);
+\node[align=center] at (0,0.62) {\Team{} ($g{=}3$)};
+\node[align=center] at (0,-1.55) {$N/3$회 호출/라운드};
+\end{scope}
+\begin{scope}[xshift=6.6cm]
+\foreach \i in {1,...,6} {
+  \node[llm,draw=cOwn,fill=cOwn!12,minimum width=0.26cm] (O\i) at (-0.95+0.38*\i-0.38,0) {};
+  \node[rob] (c\i) at (-0.95+0.38*\i-0.38,-0.8) {};
+  \draw[-{Stealth[length=2.5pt]},cOwn] (O\i) -- (c\i);}
+\node[align=center] at (0,0.62) {\Own{} ($g{=}1$)};
+\node[align=center] at (0,-1.55) {$N$회 호출/라운드};
+\end{scope}
+\begin{scope}[xshift=9.9cm]
+\node[llm,draw=cHmas,fill=cHmas!12,minimum width=0.6cm] (H1) at (0,0) {LLM};
+\foreach \i in {1,...,6} \node[rob] (h\i) at (-0.95+0.38*\i-0.38,-0.8) {};
+\foreach \i in {1,...,6} \draw[-{Stealth[length=2.5pt]},cHmas] (H1) -- (h\i);
+\foreach \i in {1,...,6} \draw[-{Stealth[length=2pt]},densely dotted,cHmas,bend right=14] (h\i) to (H1);
+\node[align=center] at (0,0.62) {\Hmas{}};
+\node[align=center] at (0,-1.55) {$1+N$회 호출/라운드};
+\end{scope}
+\begin{scope}[xshift=13.2cm]
+\foreach \i in {1,...,6} \node[llm,draw=cDialog,fill=cDialog!15,minimum width=0.26cm] (D\i) at (-0.95+0.38*\i-0.38,0) {};
+\foreach \i in {1,...,5} { \pgfmathtruncatemacro{\j}{\i+1} \draw[<->,densely dashed,cDialog,bend left=50] (D\i) to (D\j); }
+\foreach \i in {1,...,6} \node[rob] (d\i) at (-0.95+0.38*\i-0.38,-0.8) {};
+\foreach \i in {1,...,6} \draw[-{Stealth[length=2pt]},cDialog] (D\i) -- (d\i);
+\node[align=center] at (0,0.62) {\Dmas{}};
+\node[align=center] at (0,-1.55) {최대 $4N$회 호출/라운드};
+\end{scope}
+\end{tikzpicture}%
+}
+\caption{다섯 구조의 호출 구조($N{=}6$ 예시). 호출 하나가 계획하는 로봇의 범위 $g$와 라운드당 호출 수가 구조마다 다르다. 호출 수는 재시도를 세지 않은 명목값이다. 팀장+확인에서 확인은 계획에 행동이 있는 로봇만 하며, 이견이 있으면 수정 호출이 한 번 더 붙는다. 대화형은 최대 4번 순회하고, 순회마다 로봇 $N$명이 차례로 발언한다. 점선은 뒤에 쓰는 쪽이 앞 계획을 보는 관계(3대씩 나누기)나 대화(대화형, 확인)를 뜻한다.}
+\label{fig:structure}
+\end{figure}
+
+\subsection{모델과 조건}
+로봇에 올리는 모델은 메모리와 속도의 제약을 받는다. 그래서 주 대상은 작은 모델 세 개, 곧 Bolt E4B, Gemma 4 26B-A4B, Gemma 4 31B이다. 큰 모델 Super(120B-A12B)와 Ultra(550B-A55B)는 같은 구조를 가장 강한 모델로 돌렸을 때의 결과를 보는 기준으로 쓴다. 같은 구조를 모델 크기만 바꾸어 비교해야 실패가 모델에서 오는지 구조에서 오는지 구분할 수 있다. Nano와 Lightning은 과제 자체를 풀지 못해 본문에서 빼고 부록에 둔다\TODO{부록 작성}. 섞기 조건은 팀장 호출에 Ultra를, 팀원 호출에 Bolt E4B를 쓴다(4.4). 모델 출처와 추론 모드 설정은 \TODO{모델 카드 인용, Gemma 4를 포함한 추론 모드 설정 확인}.
+
+\subsection{측정}
+로봇 수가 늘면 호출 수와 출력 토큰이 지연과 비용으로 이어지므로 성공과 함께 호출 수와 출력 토큰을 집계한다. 출력이 예산에 걸리면 계획이 끝나지 않으므로 잘림 비율을 따로 집계한다. 한 로봇이 실행할 수 없는 행동을 내면 그 답 전체를 쓸 수 없으므로 대당 실행 불가 행동 비율을 집계한다. 같은 지도에서 두 구조를 대응시켜 비교할 때는 McNemar 정확 검정을 쓴다. 독립인 두 성공 비율을 비교할 때는 Fisher 정확 검정(양측)을 쓴다. 작은 표본의 비율에는 윌슨 구간을 함께 준다\TODO{신뢰수준과 성공 판정 기준}. 걸음, 라운드, 호출의 상한은 로봇 수에 비례하게 둔다. 상한을 고정하면 큰 팀이 상한 안에 끝나지 못한 것이 팀 크기 때문인지 상한 때문인지 구분할 수 없기 때문이다\TODO{상한 값}.
+
+\section{결과}
+\subsection{고정 예산에서 팀 크기를 키우면 팀장 구조만 무너진다}
+3.3의 16k 고정 예산에서 판 크기를 3대, 6대, 9대, 12대로 키웠다. Super와 Ultra는 판 크기가 커질수록 팀장 구조의 성공이 떨어졌다(표~\ref{tab:leader-size}). Gemma 4 31B는 9대까지 12/12를 유지하다가 12대에서 10/12로 낮아졌다. Ultra의 3대 값은 측정하지 않았다.
+
+그림~\ref{fig:scale}에는 판 크기별 성공이 구조와 모델마다 나온다.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{figs/fig_scale.pdf}
+\caption{판 크기별 성공률, 모델마다 한 패널(결정당 출력 16k, 지도 0-11). 팀장 구조는 측정한 모든 칸을 그렸다(3대: rd1-super-1x3-CMAS와 rdx-super-1x3-CMAS 등; 12대: rd1-super-4x3-CMAS). 3대씩 나누기와 로봇별 작성은 9대와 12대의 rd1-*-3x3-GROUP/OWN, rd1-*-4x3-GROUP/OWN 칸만 그렸다. 점 옆의 분수는 성공/끝난 판 수이고, 막대는 95\% 윌슨 구간이다. 계획 판 수보다 끝난 판 수가 적은 칸은 끝난 판만 셌다(fig\_scale.csv의 episodes\_used, episodes\_planned 열). 측정하지 않은 칸은 그리지 않았고, 3대씩 나누기와 로봇별 작성은 가로로 조금 밀어 그렸다.}
+\label{fig:scale}
+\end{figure}
+\begin{table}[t]
+\centering
+\caption{판 크기별 팀장 구조의 성공 (16k 고정)}
+\label{tab:leader-size}
+\begin{tabular}{lcccc}
+\toprule
+모델 & 3대 & 6대 & 9대 & 12대 \\
+\midrule
+Super (120B-A12B) & 12/12 & 10/12 & 8/12 & 3/12 \\
+Ultra (550B-A55B) & -\textsuperscript{a} & 12/12 & 9/11 & 1/12 \\
+Gemma 4 31B & 12/12 & 12/12 & 12/12 & 10/12 \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+{\footnotesize \textsuperscript{a} 측정 안 함.}
+\end{table}
+
+12대 판에서 세 구조를 나란히 보면(표~\ref{tab:twelve}), 팀장 구조의 성공률은 다섯 모델 모두에서 3대씩 나누기와 로봇별 작성보다 낮았다. 다만 3대씩 나누기와 로봇별 작성의 칸 중에는 판 수가 적은 칸(예: Bolt의 3대씩 나누기 5/6)이 있어, 이 차이를 확률로 말할 수는 없다\TODO{칸별 실행 판 수 확인}.
+
+\begin{table}[t]
+\centering
+\caption{12대 판에서 세 구조의 성공 (16k 고정)}
+\label{tab:twelve}
+\begin{tabular}{lccc}
+\toprule
+모델 & 팀장 구조 & \Team & \Own \\
+\midrule
+Super (120B-A12B) & 3/12 & 12/12 & 12/12 \\
+Ultra (550B-A55B) & 1/12 & 9/9 & 3/3 \\
+Gemma 4 26B-A4B & 8/12 & 10/10 & 9/9 \\
+Gemma 4 31B & 10/12 & 10/10 & 4/4 \\
+Bolt E4B & 3/12 & 5/6 & 3/3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Super 12대의 집계는 세 묶음의 지도에서 나왔다(표~\ref{tab:supermaps}). 지도 0번부터 11번까지 12개는 같은 지도를 대응시켜 비교할 수 있다. 이 묶음에서 3대씩 나누기만 성공한 지도는 9개였고 팀장 구조만 성공한 지도는 0개였다. McNemar 정확 검정의 양측 $p=0.0039$이다. 표~\ref{tab:twelve}의 Super 행도 이 묶음의 값이다. 지도 12번부터 29번까지 18개에서 팀장 구조는 5/18이었다. 3대씩 나누기는 12번부터 29번까지 중 지금까지 끝난 7판만 집계해 7/7이다. 그래서 0번부터 29번까지 팀장 구조의 누적 8/30은 3/12에 5/18을 더한 값이고, 3대씩 나누기의 누적 19/19는 12/12에 7/7을 더한 값이다. 두 누적의 분모 30과 19가 다른 것은 3대씩 나누기가 끝난 판만 세었기 때문이다. 새 지도 30번부터 41번까지(확인용)에서는 팀장 구조 16k가 3/12, 팀장 구조 32k가 12/12, 3대씩 나누기가 10/10이었다\TODO{3대씩 나누기 30-41의 분모 10과 지도 12개의 차이 확인}.
+
+\begin{table}[t]
+\centering
+\caption{Super 12대 판의 지도 묶음별 성공. 3대씩 나누기의 12-29 값은 지금까지 끝난 7판만 센 값이다. -는 본문에 값이 없다는 뜻이다.}
+\label{tab:supermaps}
+\begin{tabular}{lcccc}
+\toprule
+지도 묶음 & 팀장 16k & 팀장 32k & \Team & \Own \\
+\midrule
+0-11 (짝 비교) & 3/12 & - & 12/12 & 12/12 \\
+12-29 & 5/18 & - & 7/7 & - \\
+\midrule
+0-29 누적 & 8/30 & - & 19/19 & - \\
+\midrule
+30-41 (확인용 새 지도) & 3/12 & 12/12 & 10/10 & - \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{기전 1: 잘림}
+기전 1은 출력 한도다. 팀장 구조는 모든 로봇의 계획을 한 번의 출력에 쓰므로 판이 커지면 출력도 커진다. 3대 판에서 팀장 호출의 출력 중앙값은 5.6k 토큰이었고 잘림은 4\%였다. 판 크기가 6대, 9대, 12대로 커지면 16k 한도에 걸리는 비율은 60\%, 65\%, 84\%로 올랐다\TODO{60\%와 65\%의 모델 명시}. 12대의 84\%는 Super 값이고, 기본 판 실행의 호출 427회로 계산했다. 표~\ref{tab:trunc}의 Super 잘림 85\%는 Super 12대의 16k 팀장 호출 전체로 계산했다. 두 값은 같은 모델의 서로 다른 호출 집합이다.
+
+3대씩 나누기 블록장은 3대분의 행동을 쓰지만 판 전체를 보고 계획한다. 12대 판에서 이 블록장의 잘림은 37\%였다. 3대 판 팀장의 잘림 4\%와 비교하면, 잘림은 맡은 양과 보는 판 크기 둘 다에 따라 늘어난다.
+
+그림~\ref{fig:trunc}(a)에는 잘린 호출의 비율이, (b)에는 호출당 출력 토큰의 중앙값이 나온다.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig_trunc.pdf}
+\caption{Super 16k의 잘림과 출력 토큰. (a) 잘린 호출 시도의 비율. 시도는 응답 하나이며, 출력 토큰이 한도 16,384에서 5 이내로 찬 응답을 잘린 것으로 셌다. 12대는 rd1-super-4x3-CMAS(판 12개)와 rd1m-super-4x3-CMAS(판 18개)를 합쳐 시도 427개를 쓴다. 다른 팀장 칸은 판 12개(지도 0-11)다. 3대씩 나누기와 로봇별 작성은 9대와 12대의 rd1 판만 쓴다. (b) 시도당 출력 토큰의 중앙값과 한도 16,384의 선. 라벨의 $n$은 시도 수다.}
+\label{fig:trunc}
+\end{figure}
+\begin{table}[t]
+\centering
+\caption{12대 판에서 모델별 팀장 구조의 잘림과 성공. 잘림 비율은 모델별로 16k 팀장 실행 전체를 모아 계산했고, 성공은 12대 판이다.}
+\label{tab:trunc}
+\begin{tabular}{lcc}
+\toprule
+모델 & 잘림 비율 & 성공 \\
+\midrule
+Ultra (550B-A55B) & 97\% & 1/12 \\
+Super (120B-A12B) & 85\% & 3/12 \\
+Gemma 4 26B-A4B & 5\% & 8/12 \\
+Gemma 4 31B & 0\% & 10/12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+모델별로 보면 잘림이 많을수록 성공이 낮았다(표~\ref{tab:trunc}). Gemma 4 31B에는 잘림이 없었으므로, 이 모델의 실패는 다음 절의 기전으로 본다.
+
+\subsection{기전 2: 한 로봇의 실행 불가 행동}
+답 하나에는 모든 로봇의 행동이 들어 있다. 실행 단계는 실행할 수 없는 행동이 하나라도 있으면 답을 그대로 쓸 수 없다. 따라서 계획에 실행 불가 행동이 하나라도 있으면 그 답 전체를 거절하는 규칙을 둔다. 이 절은 거절의 원인을 살핀다.
+
+한 대의 첫 답에서 실행 불가 행동이 나온 비율은 작은 모델과 큰 판일수록 올랐다. Gemma 4 26B-A4B의 팀장 구조에서 3, 6, 9, 12대의 값은 0.6\%, 2.7\%, 6.2\%, 7.0\%였다. 팀장 구조의 값은 3대씩 나누기 블록장과 비슷했다. 로봇별 작성은 2.4\%로 가장 낮았다\TODO{2.4\%가 나온 판 크기와 모델}. 12대 판에서 답 전체가 거절된 비율은 Gemma 4 26B-A4B 기준으로 팀장 구조 45\%, 3대씩 나누기 18\%, 로봇별 작성 2\%였다.
+
+형식 오류가 난 62판을 전수로 분류했다. 거절 1,218건 중 74\%가 실행 불가 행동이었다. 가장 많은 유형은 이웃 문 위에 놓인 상자를 집으려는 행동으로 535건이었다. 거절이 파서 버그에서 나온 것은 아니었다.
+
+\subsection{단일 실패점 확인}
+답 하나가 전원의 계획이라면, 블록 하나의 실패가 전원을 멈추는지가 성공을 가른다. 이를 확인하려고 3대씩 나누기에서 블록 하나가 실패하면 전원을 멈추는 변형을 만들고, 해당 블록만 멈추는 기준과 비교했다.
+
+실패가 자연스럽게 난 판(주입하지 않고 실제로 난 실패)에서 전원 정지 변형은 4/9, 기준(블록만 멈춤)은 7/7이었다(Fisher 정확 검정, 양측 $p=0.034$). 같은 라운드에 실패를 주입한 판에서는 전원 정지가 3/6, 기준이 6/6이었다\TODO{주입 판의 검정과 p값}. 두 비교 모두 전원 정지 쪽의 성공이 더 낮았다. 확인 단계를 붙인 팀장+확인 구조도 12대에서 1/10에 그쳤다\TODO{팀장+확인의 모델}. 큰 팀장과 작은 팀원을 섞은 조건(Ultra 팀장, Bolt E4B 팀원)은 0/24였다.
+
+그림~\ref{fig:contain}에는 두 실험 묶음에서 블록 실패 처리별 성공이 나온다.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig_contain.pdf}
+\caption{3대씩 나누기에서 블록 하나가 실패할 때 두 처리의 성공(Super 12대, 판 $4\times3$, 95\% 윌슨 구간). (a) 실패가 자연히 난 판: 블록만 멈춤(ctn-control) 12/12, 전원 정지(ctn-allidle) 6/12, 지도 0-11. (b) 2라운드의 첫 블록에 실패를 주입한 판: 블록만 멈춤(rfu-local) 6/6, 전원 정지(rfu-all-idle) 3/6, 지도 0-5. 막대 위 분수는 성공/판 수다.}
+\label{fig:contain}
+\end{figure}
+
+\subsection{해결책과 비용}
+다섯 가지 해결책의 비용을 Super 12대 판에서 비교한다(표~\ref{tab:costs}). 비용은 팀장 32k와 같은 지도에서 짝을 지어 낸다.
+
+그림~\ref{fig:budget}에는 출력 한도별 성공이, 그림~\ref{fig:cost}에는 성공 한 번당 총 출력 토큰이 같은 지도에서 나온다.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.78\linewidth]{figs/fig_budget.pdf}
+\caption{Super 12대(판 $4\times3$), 지도 0-11에서 결정당 출력 한도별 팀장 구조의 성공(95\% 윌슨 구간). 8k는 rdo8, 16k는 rd1, 24k는 rdo24, 32k는 rdo32b와 rd1o32를 합쳤고, 두 판 묶음의 지도는 겹치지 않는다. 오른쪽 두 점은 출력 한도 16k에서 생각 예산 8k(rltb8k)와 한 걸음 계획(H=1, rlh1)이며, 판 12개씩이다.}
+\label{fig:budget}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig_cost.pdf}
+\caption{Super 12대, 지도 0-11에서 성공 판 한 번당 총 출력 토큰(실패한 판 포함). 값은 episodes.csv의 completion\_tokens 합을 성공 판 수로 나눈 것이다. 팀장 16k는 rd1, 팀장 24k는 rdo24, 팀장 32k는 rdo32b와 rd1o32, 생각 예산 8k는 rltb8k, 한 걸음 계획은 rlh1, 3대씩 나누기는 rd1-super-4x3-GROUP, 로봇별 작성은 rd1-super-4x3-OWN의 판 12개씩이다. 라벨의 분수는 성공/판 수다.}
+\label{fig:cost}
+\end{figure}
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Super 12대 판의 해결책별 성공과 팀장 32k 대비 짝 비교(지도 0-11, 종료 규칙 행은 지도 0-6).}
+\label{tab:costs}
+\begin{tabular}{p{3.6cm}cccccc}
+\toprule
+구성 & 성공 & 짝 불일치 & $\Delta$ 걸음 수 & $\Delta$ 호출 수 & \shortstack{$\Delta$ 출력\\토큰} & \shortstack{성공당\\출력 토큰} \\
+\midrule
+팀장 8k & 0/12 & 0 대 12 ($p<0.001$) & 없음 & 없음 & 없음 & 없음 \\
+팀장 16k & 3/12 & 0 대 9 ($p=0.0039$) & $-$1 & +4 & +35k & 818k \\
+팀장 24k & 12/12 & 0 대 0 & $-$1 & +1 & +16k & 180k \\
+팀장 32k & 12/12 & 기준 & 0 & 0 & 0 & 151k \\
+팀장 16k + 생각 예산 8k & 12/12 & 0 대 0 & +3 & +8 & $-$3k & 149k \\
+$H{=}1$ & 12/12 & 0 대 0 & $-$2 & +14 & +52k & 196k \\
+\Team & 12/12 & 0 대 0 & +7.5 & +55.5 & +557k & 736k \\
+\Own & 12/12 & 0 대 0 & +1.5 & +112.5 & +757k & 950k \\
+종료 규칙 3라운드에서 30라운드 & 4/7 & 0 대 3 ($p=0.25$) & $-$0.5 & +36.5 & +557k & 2.01M \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+{\footnotesize 짝 불일치는 구성만 성공한 지도 수 대 팀장 32k만 성공한 지도 수이며, 정확 McNemar 양측 검정을 썼다. $\Delta$는 구성 값에서 팀장 32k 값을 뺀 지도별 차이의 중앙값이고, 두 구성이 모두 성공한 지도만 쓴다. 성공당 출력 토큰은 실패한 판을 포함한 총 출력 토큰을 성공 판 수로 나눈 값이다. 팀장 16k의 $\Delta$와 성공당 값은 각각 두 구성이 모두 성공한 3개 지도와 성공 3판으로 계산했다.}
+\end{table}
+
+예산을 늘리는 방법이 가장 쌌다. 팀장 구조는 24k와 32k에서 12/12였고, 16k와 8k에서는 성공이 낮았다(표~\ref{tab:costs}). 생각 예산 8k 조건도 12/12에 도달했다. 같은 지도 짝비교에서 32k 팀장보다 걸음이 중앙값 3 많고 호출이 8 많지만 출력 토큰은 비슷하다\TODO{생각 예산 8k 조건과 생각 묶기의 정의}. $H{=}1$은 32k보다 호출 수가 많았다. 나누기는 걸음 수가 가장 많았고, 로봇별 작성은 호출 수와 출력 토큰이 가장 많았다. 나누기는 예산을 늘릴 수 없는 경우와 블록 실패를 가둘 필요가 있는 경우에 쓸 수 있는 방법이다. 종료 규칙을 3라운드에서 30라운드로 바꾼 조건은 4/7이었다(표~\ref{tab:costs})\TODO{종료 규칙의 정의}.
+
+\subsection{3대 판 (실물 크기)}
+실물 크기인 3대 판에서 구조를 비교한다. 가장 어려운 문 판에서 대부분 모델과 구조는 92\%에서 100\%의 성공을 보였다\TODO{92\%보다 낮은 조합과 구조별 분포}. 판당 호출 수는 팀장 구조가 가장 적었다(표~\ref{tab:three}).
+
+\begin{table}[t]
+\centering
+\caption{3대 판에서 구조별 판당 호출 수(가장 어려운 문 판). 대부분 모델과 구조의 성공은 92\%에서 100\%였다.}
+\label{tab:three}
+\begin{tabular}{lc}
+\toprule
+구조 & 판당 호출 수 \\
+\midrule
+팀장 구조 & 4에서 10 \\
+로봇별 작성 & 15에서 50 \\
+대화형 & 30에서 122 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+3대에서는 팀장 구조가 같은 성공을 가장 적은 호출로 얻었다. 이 결과는 텍스트 격자의 3대 판에 대한 것이며, 실물 3대 검증은 5장에서 다룬다.
+
+\subsection{부록급 결과}
+부록에 둘 만한 결과를 세 가지 적는다. 첫째, 주변만 보는 3대씩 나누기다. 실물 로봇은 주변만 보는 경우가 많으므로, 블록장이 자기 블록만 보는 조건과 넘김 상대까지 보는 조건을 비교했다.\TODO{동기 확인} 자기 블록만 본 조건은 0/5, 이웃까지 본 조건은 5/8이었다. 표본이 작지만 넘김 상대까지는 보아야 하는 것으로 보인다. 둘째, 방침형 지휘 조건이다. 보내는 그대로 6/6, 256 상한 6/6, 보내지 않음 4/4였다. 본 과제에서는 방침의 효과가 드러나지 않았다. 셋째, Chen 설정을 재현한 조건이다. 재현 조건은 $H{=}1$과 8k 예산으로 구성했다\TODO{원 설정의 예산과 대조}. 4대에서는 Super 팀장 구조 10/10, 팀장+확인 3/9, 팀장+대화(HMAS-1) 4/5, 대화형 1/4였다. 8대에서는 Super 팀장 구조 8/8, 팀장+확인 0/7, 팀장+대화 0/6, 대화형 0/2였다. 대화형의 실패는 모두 출력 한도에서 일어났다. 팀장+확인 0/7과 팀장+대화 0/6의 실패도 모두 출력 한도였다. 팀장+확인 호출 107회 가운데 43회가 8,192 토큰 상한에 걸렸다\TODO{107회의 판 범위 확인}. 16대와 32대에서는 Bolt E4B와 Gemma 4 31B의 팀장 구조가 6/6이었다\TODO{16대와 32대를 나눈 값}. 팀장+대화의 정의는 \TODO{팀장+대화 정의}이다.
+
+\section{논의와 한계}
+과제는 텍스트 격자이고, 관측은 기본적으로 판 전체이다. 3차원 환경과 실물 3대에서는 아직 검증하지 않았으며, 이 검증은 별도로 진행 중이다. 부분 관측은 4.7에서 작은 표본으로만 확인했다.
+
+무료 모델 서비스의 속도 제한 때문에 판 수를 늘리기 어려웠다. 표의 분모가 칸마다 다른 까닭은 \TODO{칸별 실행 판 수 설명}이다. 칸마다 판 수가 적어서, 대응 비교가 있는 Super 외에는 칸 사이의 차이를 방향으로만 읽어야 한다.
+
+과제는 방을 잇는 운송 한 계열뿐이다. 다른 과제 계열에서 같은 기전이 나타나는지는 확인하지 않았다.
+
+결과는 모델에 따라 다르다. Gemma 4 31B는 잘림 없이 실수로 실패했다. 그러므로 잘림과 실수 두 기전이 모든 모델에서 같은 비중으로 나타난다고 말할 수 없다. 결론은 추론 모델에 한정한다\TODO{사용한 모든 모델의 추론 모드 설정 확인}.
+
+\section{결론}
+본 연구는 결정당 출력 예산을 16,384 토큰으로 고정한 조건에서 팀장 구조가 팀 크기와 함께 무너지는 것을 측정했다. 실패는 출력 한도에 걸리는 잘림과 한 로봇의 실행 불가 행동이라는 두 기전으로 나타났고, 두 기전 모두 답 하나가 전원을 멈추는 구조에서 생겼다. 나누기는 블록 실패를 가두었지만 호출과 출력 토큰이 많이 들었다. 본 과제에서 가장 적은 비용으로 팀장 구조의 성공을 회복한 것은 예산 증액이었다. 3대 판에서는 팀장 구조가 같은 성공을 가장 적은 호출로 얻었다. 이 결론은 사용한 추론 모델과 텍스트 격자 과제에 한정되며, 3차원 환경과 실물 3대에서의 검증은 남아 있다.
+
+\begin{thebibliography}{99}
+% TODO verify chen2024scalable: 제목, 제1저자(Yongchao Chen), ICRA 2024는 Consensus와 arXiv 페이지(2309.15943)로 확인. 전체 저자 목록은 이전 원고(20261127-paper-nemo)에서 옮겼고 확인하지 않음.
+\bibitem{chen2024scalable} Y.~Chen, J.~Arkin, Y.~Zhang, N.~Roy, and C.~Fan, ``Scalable multi-robot collaboration with large language models: Centralized or decentralized systems?'' in \emph{Proc. IEEE ICRA}, 2024. arXiv:2309.15943.
+% TODO verify mandi2024roco: 제목과 제1저자(Zhao Mandi)는 arXiv 페이지(2307.04738)와 Consensus로 확인. 학회 ICRA 2024는 Consensus 결과. 전체 저자 목록은 이전 원고에서 옮겼고 확인하지 않음.
+\bibitem{mandi2024roco} Z.~Mandi, S.~Jain, and S.~Song, ``RoCo: Dialectic multi-robot collaboration with large language models,'' in \emph{Proc. IEEE ICRA}, 2024. arXiv:2307.04738.
+% TODO verify kannan2024smart: 제1저자, 제목, IROS 2024는 Consensus로 확인. 나머지 저자와 arXiv 번호는 확인하지 않음.
+\bibitem{kannan2024smart} S.~S.~Kannan \emph{et al.}, ``SMART-LLM: Smart multi-agent robot task planning using large language models,'' in \emph{Proc. IEEE/RSJ IROS}, 2024.
+% TODO verify liu2025coherent: 제1저자, 제목, ICRA 2025는 Consensus로 확인. 나머지 저자는 확인하지 않음.
+\bibitem{liu2025coherent} K.~Liu \emph{et al.}, ``COHERENT: Collaboration of heterogeneous multi-robot system with large language models,'' in \emph{Proc. IEEE ICRA}, 2025.
+% TODO verify vatnsdal2026compass: 개요의 "COMPASS 2026"이라는 이름과 연도로 식별. 제목과 제1저자는 Consensus 검색 결과이며 개요 설명과 같은 논문인지 확인하지 않음. 나머지 저자는 확인하지 않음.
+\bibitem{vatnsdal2026compass} F.~Vatnsdal \emph{et al.}, ``Controlling collectives of AI agents in reasoning space with spatial transformers,'' arXiv, 2026.
+% TODO verify khatana2026verifier: 개요의 "검증기 매개 2026" 설명으로 식별. 제목과 제1저자는 Consensus 검색 결과이며 같은 논문인지 확인하지 않음. 나머지 저자는 확인하지 않음.
+\bibitem{khatana2026verifier} V.~Khatana \emph{et al.}, ``Verifier-mediated multi-LLM coordination for multi-robot path planning,'' arXiv, 2026.
+% TODO verify kawabe2026hier: 개요의 "계층형+프롬프트 최적화 ICRA26" 설명으로 식별. 제1저자, 제목, ICRA 2026은 Consensus 검색 결과. 나머지 저자는 확인하지 않음.
+\bibitem{kawabe2026hier} T.~Kawabe \emph{et al.}, ``Hierarchical LLM-based multi-agent framework with prompt optimization for multi-robot task planning,'' in \emph{Proc. IEEE ICRA}, 2026.
+% TODO verify borate2026comuros: 제목, 제1저자, 저널과 연도는 Consensus로 확인. 나머지 저자는 확인하지 않음. 2025년 arXiv 판이 따로 있음.
+\bibitem{borate2026comuros} S.~Borate \emph{et al.}, ``CoMuRoS: An LLM-based generalizable hierarchical task planning and execution framework for heterogeneous robot teams with event-driven re-planning,'' \emph{Frontiers in Robotics and AI}, 2026.
+% TODO verify yang2025agentnet: 제목, 제1저자, NeurIPS 2025는 Consensus로 확인. 나머지 저자는 확인하지 않음.
+\bibitem{yang2025agentnet} Y.~Yang \emph{et al.}, ``AgentNet: Decentralized evolutionary coordination for LLM-based multi-agent systems,'' in \emph{Proc. NeurIPS}, 2025.
+% TODO verify li2025survey: arXiv 페이지에서 제목과 제1저자 확인. Consensus는 저널판(Autonomous Robots, 2026) 기록만 반환했으므로 arXiv 판과 같은 논문인지 확인하지 않음. 나머지 저자는 확인하지 않음.
+\bibitem{li2025survey} P.~Li \emph{et al.}, ``Large language models for multi-robot systems: A survey,'' arXiv:2502.03814, 2025.
+% TODO verify zhou2026overthink: arXiv 페이지에서 제목과 제1저자 확인. 연도는 arXiv 번호로 추정. 나머지 저자는 확인하지 않음.
+\bibitem{zhou2026overthink} S.~Zhou \emph{et al.}, ``When more thinking hurts: Overthinking in LLM test-time compute scaling,'' arXiv:2604.10739, 2026.
+% TODO verify xu2026elastic: arXiv 페이지에서 제목과 제1저자를 확인해 ID와 논문의 대응은 확인. ICLR 2026은 Consensus 결과이며 arXiv 페이지로는 확인하지 않음. 나머지 저자는 확인하지 않음.
+\bibitem{xu2026elastic} Y.~Xu \emph{et al.}, ``Scalable chain of thoughts via elastic reasoning,'' in \emph{Proc. ICLR}, 2026. arXiv:2505.05315.
+% TODO verify tarunokusumo2025budget: arXiv 페이지에서 제목과 제1저자 확인. 나머지 저자는 확인하지 않음.
+\bibitem{tarunokusumo2025budget} R.~A.~Tarunokusumo \emph{et al.}, ``Boosting accuracy and efficiency of budget forcing in LLMs via reinforcement learning for mathematical reasoning,'' arXiv:2510.21398, 2025.
+\end{thebibliography}
+\end{document}
