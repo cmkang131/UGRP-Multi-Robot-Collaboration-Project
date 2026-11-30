@@ -27,6 +27,7 @@ from rooms3.rules import pad_free, pad_name, plan_round, settle
 SCHEMA = "rooms3.text-episode.v1"
 SCENES = Path(__file__).resolve().parent / "scenes"
 DEFAULT_MAX_ROUNDS = 10
+EXECUTED = ("moved", "executed_failed")   # statuses of an action whose motor stage was started (see summarize)
 
 
 def load_scene(seed, door_slots="single"):
@@ -62,8 +63,31 @@ def board_diff(before, after):
     return {"boxes": boxes, "remaining_targets": remaining, "delivered": [before["delivered"], after["delivered"]]}
 
 
+def summarize(robots, requests, rows, step):
+    """The log entries of one step, by status: an injected failure, an executed action, or a rejection.
+
+    Executed means the motor stage was started (status "executed_failed" before the outcome is known, "moved" after).
+    Works for the logical executor and the physical one (steps.run_step), which write the same row fields.
+    """
+    out = {"requested": [], "executed": [], "rejections": [], "failures": []}
+    for rid in robots:
+        if rid not in requests:
+            continue
+        request, row = requests[rid], rows[rid]
+        entry = {"step": step, "robot": rid, "colour": request["colour"], "to": request["to"]}
+        out["requested"].append(entry)
+        if row["status"] == "failed_injected":
+            out["failures"].append({**entry, "box": row["expected_body"], "draw": row["draw"]})
+        elif row["status"] in EXECUTED:
+            out["executed"].append({**entry, "box": row.get("lifted_body") or row["expected_body"],
+                                    "outcome": row["status"], "reason": row.get("reason")})
+        else:
+            out["rejections"].append({**entry, "reason": row.get("reason", "unknown")})
+    return out
+
+
 def _step(scene, world, requests, *, seed, round_no, step, fail_p):
-    """One synchronous step. Returns the requested, executed, rejected and failed entries for the log."""
+    """One synchronous step on the logical world. Returns the entries of summarize()."""
     robots = pa.room_names(scene)
     before = world.board()
     rows, assignments = plan_round(scene, {"perceived": before, "referee": before}, requests, _identify, robots)
@@ -71,9 +95,9 @@ def _step(scene, world, requests, *, seed, round_no, step, fail_p):
         if rid not in assignments:
             continue
         row, request = rows[rid], requests[rid]
-        if faults.fails(fail_p, seed, round_no, rid, step):
-            row.update(status="failed_injected", reason="injected_failure",
-                       draw=faults.draw(seed, round_no, rid, step))
+        draw = faults.failing_draw(fail_p, seed, round_no, rid, step)
+        if draw is not None:
+            row.update(status="failed_injected", reason="injected_failure", draw=draw)
             continue
         pad = pad_name(scene, rid, request["to"])
         if pad and not pad_free(scene, world.board()["pads"], pad):
@@ -82,27 +106,12 @@ def _step(scene, world, requests, *, seed, round_no, step, fail_p):
         world.move(rid, row["expected_body"], request["to"])
         row.update(status="executed_failed", lifted_body=row["expected_body"])
     settle(scene, rows, requests, assignments, {"referee": world.board()})
-
-    out = {"requested": [], "executed": [], "rejections": [], "failures": []}
-    for rid in robots:
-        if rid not in requests:
-            continue
-        request, row = requests[rid], rows[rid]
-        entry = {"step": step, "robot": rid, "colour": request["colour"], "to": request["to"]}
-        out["requested"].append(entry)
-        if row.get("reason") == "injected_failure":
-            out["failures"].append({**entry, "box": row["expected_body"], "draw": row["draw"]})
-        elif "lifted_body" in row:
-            out["executed"].append({**entry, "box": row["lifted_body"], "outcome": row["status"],
-                                    "reason": row.get("reason")})
-        else:
-            out["rejections"].append({**entry, "reason": row.get("reason", "unknown")})
-    return out
+    return summarize(robots, requests, rows, step)
 
 
-def _round(scene, world, planner, *, seed, round_no, fail_p, horizon):
-    before = world.board()
-    block = pa.board_text(scene, before)
+def start_round(scene, planner, board, round_no):
+    """Ask the planner for one round's actions. Returns (plans, log): the log holds the board text and the calls."""
+    block = pa.board_text(scene, board)
     plans, unowned, calls = planner.plan(block)
     log = {"round": round_no, "board_text": block, "requested": [], "executed": [], "rejections": [],
            "failures": [], "parse_rejections": []}
@@ -111,15 +120,28 @@ def _round(scene, world, planner, *, seed, round_no, fail_p, horizon):
     for robot, parsed in rejected_by_planner:
         log["parse_rejections"].append({"robot": robot, "index": parsed.index, "text": parsed.text,
                                         "reason": parsed.reason})
+    log["calls"] = {"count": len(calls), "prompt_chars": sum(c["prompt_chars"] for c in calls),
+                    "response_chars": sum(c["response_chars"] for c in calls), "by_call": calls}
+    return plans, log
+
+
+def run_steps(plans, log, horizon, do_step):
+    """Run the steps of one round into log. do_step(requests, step) executes one synchronous step."""
     for step in range(1, horizon + 1):
         requests = pa.step_requests(plans, step)
         if not requests:
             break
-        out = _step(scene, world, requests, seed=seed, round_no=round_no, step=step, fail_p=fail_p)
+        out = do_step(requests, step)
         for key, values in out.items():
             log[key].extend(values)
-    log["calls"] = {"count": len(calls), "prompt_chars": sum(c["prompt_chars"] for c in calls),
-                    "response_chars": sum(c["response_chars"] for c in calls), "by_call": calls}
+    return log
+
+
+def _round(scene, world, planner, *, seed, round_no, fail_p, horizon):
+    before = world.board()
+    plans, log = start_round(scene, planner, before, round_no)
+    run_steps(plans, log, horizon, lambda requests, step: _step(scene, world, requests, seed=seed,
+                                                                round_no=round_no, step=step, fail_p=fail_p))
     log["board_diff"] = board_diff(before, world.board())
     return log
 

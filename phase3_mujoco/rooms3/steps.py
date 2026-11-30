@@ -44,7 +44,9 @@ def release_held(policy, rid):
         raise StopTrial("unsettled_release", "box did not detach and rest on the floor")
 
 
-def run_step(scene, requests, backend, *, before=None):
+def run_step(scene, requests, backend, *, before=None, inject=None):
+    """One synchronous step. inject(rid) returns the failure draw when that accepted action is injected to fail
+    (faults.failing_draw); its motor stage then does not run and its box stays where it was."""
     if set(requests) - set(ROBOTS):
         raise ValueError("step contains an unknown robot")
     before = snapshot(scene, backend) if before is None else before
@@ -53,6 +55,10 @@ def run_step(scene, requests, backend, *, before=None):
                                    ROBOTS)
     for rid, track in assignments.items():
         row, action = rows[rid], requests[rid]
+        draw = None if inject is None else inject(rid)
+        if draw is not None:
+            row.update(status="failed_injected", reason="injected_failure", draw=draw)
+            continue
         pad = pad_name(scene, rid, action["to"])
         if pad and not pad_free(scene, backend.referee()[0]["pads"], pad):
             row["reason"] = "occupied_pad"   # An earlier physical move may have dropped a box here.

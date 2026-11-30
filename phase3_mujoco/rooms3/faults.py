@@ -28,3 +28,9 @@ def draw(seed, round_no, robot, action_index):
 def fails(p, seed, round_no, robot, action_index):
     """True when this action is injected to fail at failure probability p."""
     return draw(seed, round_no, robot, action_index) < check_p(p)
+
+
+def failing_draw(p, seed, round_no, robot, action_index):
+    """The draw that makes this action fail (below p), or None when it runs. Used by both executors."""
+    value = draw(seed, round_no, robot, action_index)
+    return value if value < check_p(p) else None

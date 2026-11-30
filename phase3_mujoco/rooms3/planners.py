@@ -29,7 +29,10 @@ class Structure:
     def _ask(self, calls, role, board_block, *, robot=None, intent=None):
         prompt = pa.render_prompt(role, board_block, robot=robot, horizon=self.horizon, intent=intent)
         reply = self.llm(prompt)
-        calls.append({"role": role, "robot": robot, "prompt_chars": len(prompt), "response_chars": len(reply)})
+        record = {"role": role, "robot": robot, "prompt_chars": len(prompt), "response_chars": len(reply)}
+        # A hook that keeps the metadata of its last call (llm_nim.Broker) adds latency_s, attempts and usage.
+        record.update(getattr(self.llm, "last_call", None) or {})
+        calls.append(record)
         return reply
 
     def plan(self, board_block):
