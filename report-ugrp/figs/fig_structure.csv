@@ -1,0 +1,6 @@
+structure,robots_per_call_g,calls_per_round_formula,calls_N6,calls_N12,note,snapshot
+팀장 구조,N,1,1,1,one writer plans for all N robots,2026-12-01 01:33
+3대씩 나누기,3,N/3,2,4,one writer per block of 3 robots; later blocks see earlier plans,2026-12-01 01:33
+로봇별 작성,1,N,6,12,one writer per robot; later robots see earlier plans,2026-12-01 01:33
+팀장+확인,N,1+N (+1 revision on objection),7,13,robots with an action in the plan check it once; check calls are at most N,2026-12-01 01:33
+대화형,1 (turns),up to 4N (4 sweeps over N robots),24,48,sweeps stop early when a robot submits EXECUTE,2026-12-01 01:33
