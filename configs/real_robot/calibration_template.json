@@ -32,7 +32,22 @@
   },
   "vision": {
     "red_hue_max": 0,
+    "red_hue_min_high": 172,
     "red_sat_min": 185,
+    "red_v_min": 90,
+    "red_glare_v_min": 256,
+    "body_sat_min": 140,
+    "seg5_clean": false,
+    "survey_early_stop": false,
+    "skip_face_align": false,
+    "abort_on_approach_fail": true,
+    "lost_stop_ticks": 6,
+    "act_max_drive_ticks": 12,
+    "approach_lat_tol_m": 0.006,
+    "approach_dist_tol_m": 0.004,
+    "approach_pos_gate_m": 0.25,
+    "face_align_wide_edge_m": 0.039,
+    "face_align_yaw_tol_deg": 4.0,
     "area_scale": 1.0,
     "camera_pitch_offset_deg": 0.0
   }

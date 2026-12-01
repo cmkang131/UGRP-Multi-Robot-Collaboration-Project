@@ -679,10 +679,11 @@ class ApproachServo:
         self.ticks += 1
         d_est, b_est, abs_dir = self._est()
         raw = components(jpeg, self.object_kind)
-        comps = []                   # identity gate: only blobs within POS_GATE_M of the odometry-expected box
+        pos_gate = float(os.environ.get('UGRP_APPROACH_POS_GATE_M') or POS_GATE_M)
+        comps = []                   # identity gate: only blobs within pos_gate of the odometry-expected box
         for b in raw:
             b['gate_dev_m'] = round(_identity_dev(b, d_est, b_est), 4)
-            if b['gate_dev_m'] <= POS_GATE_M:
+            if b['gate_dev_m'] <= pos_gate:
                 comps.append(b)
             else:
                 self.gate_rejected += 1
