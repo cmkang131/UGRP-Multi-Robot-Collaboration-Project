@@ -162,11 +162,21 @@ class MotionWorld(CameraRig):
         return p
 
 
+ARRIVE_M, ARRIVE_RAD = .027, .065   # MovePolicy.drive's arrival tolerances: chassis centre (m) and heading (rad)
+
+
+def at_home(pose, home):
+    """True when MovePolicy.drive would return at once, inside both arrival tolerances, so no motion is sent."""
+    return (math.dist(pose[:2], home[:2]) <= ARRIVE_M
+            and abs(math.remainder(home[2] - pose[2], 2 * math.pi)) <= ARRIVE_RAD)
+
+
 class MovePolicy(Policy):
-    def __init__(self, world, actor, rid, track):
+    def __init__(self, world, actor, rid, track=None):
+        # track is None for a homing drive, which selects no box.
         self.w, self.rec, self.actor = world, world.record, actor
         self.scene, self.track = world.scene, track
-        self.kind = {"red": "red", "blue": "cyan"}[track["colour"]]
+        self.kind = None if track is None else {"red": "red", "blue": "cyan"}[track["colour"]]
         self.stage, self.zoom_reader, self.seen = "pick", None, False
         room = self.scene["rooms"][rid]
         self.trial = {"trial": self.rec.seq, "donor": rid, "receiver_sign": room["sign"], "starts": {}}
@@ -198,12 +208,12 @@ class MovePolicy(Policy):
         for _ in range(230):
             x, y, heading = self.pose(rid)
             distance = math.dist((x, y), target)
-            arrived = distance <= .027
+            arrived = distance <= ARRIVE_M
             if arrived and face is None:
                 return
             desired = face if arrived else math.atan2(target[1]-y, target[0]-x) + (math.pi if reverse else 0)
             error = math.remainder(desired - heading, 2*math.pi)
-            if abs(error) > (.065 if arrived else .13):
+            if abs(error) > (ARRIVE_RAD if arrived else .13):
                 speed = math.copysign(.35, error)
                 wheels = (-speed, speed, -speed, speed)
                 count, duration = max(1, min(4, round(abs(error)/.0885))), .065 if abs(error) < .11 else .1
@@ -246,7 +256,39 @@ class NativeBackend:
         witnesses = {name: self.w.measure(name) for name in self.w.cargo}
         return board.referee_board(self.scene, witnesses), witnesses
 
+    def home_for_board(self):
+        # Before the survey, each robot drives back to its room's start pose and home survey heading, the same return
+        # move() makes before the next measured board. A robot inside the arrival tolerance is skipped, and a robot the
+        # overhead read does not see is left alone (the survey then reports it as not seen). A stop other than
+        # room_limit is recorded, and the survey still runs from where the robot stands.
+        for rid in ROBOTS:
+            home = self.scene["rooms"][rid]["start"]
+            seen = self.w.positions().get(rid)
+            if seen is None:
+                self.w.record.event("board_home", robot=rid, before=None, after=None,
+                                    skipped="pose_not_seen", stopped=None)
+                continue
+            before = [float(v) for v in seen]
+            if at_home(before, home):
+                self.w.record.event("board_home", robot=rid, before=before, after=before,
+                                    skipped="at_home", stopped=None)
+                continue
+            policy = MovePolicy(self.w, self.actor, rid)
+            policy.stage = "board_home"
+            stopped = None
+            try:
+                policy.drive(rid, home[:2], home[2], reverse=True)
+            except StopTrial as exc:
+                if exc.stage == "room_limit":
+                    raise
+                self.w.stop()
+                stopped = f"{exc.stage}: {exc}"
+            end = self.w.positions().get(rid)
+            after = None if end is None else [float(v) for v in end]
+            self.w.record.event("board_home", robot=rid, before=before, after=after, skipped=None, stopped=stopped)
+
     def observe(self):
+        self.home_for_board()
         poses = self.w.positions()
         if set(poses) != set(ROBOTS):
             for rid, pose in self.zoom.read(self.w.last_ceiling_frames).items():

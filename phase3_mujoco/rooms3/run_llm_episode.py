@@ -1,8 +1,10 @@
 """One physical planner episode: planner rounds on the MuJoCo scene, each accepted request run through steps.run_step.
 
 The round loop is episode.py's: the planner is called once per round, steps 1..horizon run the k-th accepted action of
-each robot, faults.py decides the injected failures, the round's board diff is taken, and a round that changes no box and
-injects no failure ends the episode as stalled. The executor is physical, with these differences:
+each robot, faults.py decides the injected failures, the round's board diff is taken, and STALL_ROUNDS (2) rounds in
+a row that change no box and inject no failure end the episode as stalled. This differs from episode.py, which stops at
+the first such round: the physical planner may recover after one quiet round, so one quiet round does not end the run.
+The executor is physical, with these differences:
 
 - The planner reads the camera board (snapshot["perceived"]). Completion and the board diff use the referee board
   (snapshot["referee"]). Every step ends with a fresh measurement (run_step's "after"), and that measurement is the board
@@ -46,6 +48,7 @@ MODE = "rooms3-llm"
 BUDGET_S = checks.LIMITS[MODE]["budget"]
 EXIT = {"completed": 0, "incomplete": 1, "error": 2, "partial": 3}
 GRASP_REASONS = ("grasp_failed", "grasp_identity")   # a failed donor pick, or a lifted body that is not the expected one
+STALL_ROUNDS = 2   # consecutive rounds that change no box and inject no failure before the episode stops as stalled
 
 
 def parse_args(argv=None):
@@ -93,7 +96,8 @@ def finished(snapshot):
 
 
 def stalled(log):
-    """True when a round changed no box's place and injected no failure (the same rule as episode.py)."""
+    """True when a round changed no box's place and injected no failure. rounds_loop stops only after STALL_ROUNDS such
+    rounds in a row (see the module docstring for why this differs from episode.py)."""
     diff = log["board_diff"]
     return not diff["boxes"] and not diff["remaining_targets"] and not log["failures"]
 
@@ -177,7 +181,7 @@ def rounds_loop(args, scene, planner, physical, result, started):
     """Planner rounds until the referee sees every target delivered, or a stop rule applies. Returns the exit code."""
     write_dir = physical.out / "rounds"
     write_dir.mkdir()
-    rounds, last_round_s, stop, stalled_flag = [], 0.0, None, False
+    rounds, last_round_s, stop, stalled_flag, quiet = [], 0.0, None, False, 0
     for round_no in range(1, args.max_rounds + 1):
         if finished(physical.snap):
             break
@@ -189,8 +193,9 @@ def rounds_loop(args, scene, planner, physical, result, started):
         last_round_s = time.monotonic() - began
         rounds.append(log)
         write_json(write_dir / f"round-{round_no:02d}.json", log)
-        if stalled(log):
-            stop, stalled_flag = "stalled: a round changed no box and injected no failure", True
+        quiet = quiet + 1 if stalled(log) else 0
+        if quiet >= STALL_ROUNDS:
+            stop, stalled_flag = "stalled: two rounds in a row changed no box and injected no failure", True
             break
     completed = finished(physical.snap)
     if not completed and stop is None:

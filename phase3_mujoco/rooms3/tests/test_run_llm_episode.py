@@ -46,6 +46,14 @@ def rows_for(requests, status, **extra):
             for rid, request in requests.items()}
 
 
+def canned_round(*, box=False, failures=0):
+    """Round log with the keys rounds_loop and _totals read: quiet unless a box moves or a failure is injected."""
+    return {"board_diff": {"boxes": [{"id": "box_01"}] if box else [], "remaining_targets": {}},
+            "failures": [{"draw": 0.1}] * failures, "executed": [], "rejections": [], "parse_rejections": [],
+            "calls": {"count": 0, "prompt_chars": 0, "response_chars": 0}, "requested": {},
+            "physical": {"grasp_failures": 0}}
+
+
 class Stub:
     """A physical stepper that keeps the same attributes as run_llm_episode.Physical, without MuJoCo."""
 
@@ -205,15 +213,47 @@ class RoundsLoop(unittest.TestCase):
         values.update(changes)
         return argparse.Namespace(**values)
 
-    def test_a_round_that_asks_for_nothing_is_stalled_and_the_episode_is_incomplete(self):
+    def test_two_rounds_that_ask_for_nothing_stall_the_episode_and_it_is_incomplete(self):
         planner = planners.make("leader", self.scene, llm=lambda prompt: "nothing to do")
         stub = Stub(self.scene, snapshot(self.scene), self.out)
         result = {"status": "error", "stage": "execute_rounds"}
         rc = run_llm_episode.rounds_loop(self.args(), self.scene, planner, stub, result, time.monotonic())
         self.assertEqual(rc, 1)
-        self.assertEqual((result["status"], result["stalled"], result["rounds_used"]), ("incomplete", True, 1))
-        self.assertTrue(result["reason"].startswith("stalled"))
-        self.assertTrue((self.out / "rounds" / "round-01.json").is_file())
+        self.assertEqual((result["status"], result["stalled"], result["rounds_used"]), ("incomplete", True, 2))
+        self.assertEqual(result["reason"], "stalled: two rounds in a row changed no box and injected no failure")
+        self.assertTrue((self.out / "rounds" / "round-02.json").is_file())
+
+    def script_rounds(self, *logs, max_rounds):
+        """rounds_loop with play_round replaced by canned round logs, used in order."""
+        planned = iter(logs)
+        stub = Stub(self.scene, snapshot(self.scene), self.out)
+        result = {"status": "error", "stage": "execute_rounds"}
+        with patch.object(run_llm_episode, "play_round", side_effect=lambda *a, **k: next(planned)):
+            rc = run_llm_episode.rounds_loop(self.args(max_rounds=max_rounds), self.scene, None, stub, result,
+                                             time.monotonic())
+        return rc, result
+
+    def test_the_stall_threshold_is_two_rounds(self):
+        self.assertEqual(run_llm_episode.STALL_ROUNDS, 2)
+
+    def test_one_quiet_round_does_not_stop_the_episode(self):
+        rc, result = self.script_rounds(canned_round(), canned_round(box=True), max_rounds=2)
+        self.assertEqual((rc, result["stalled"], result["rounds_used"], result["reason"]),
+                         (1, False, 2, "max rounds reached"))
+
+    def test_two_quiet_rounds_in_a_row_stop_the_episode(self):
+        rc, result = self.script_rounds(*[canned_round()] * 3, max_rounds=4)
+        self.assertEqual((rc, result["stalled"], result["rounds_used"]), (1, True, 2))
+        self.assertEqual(result["reason"], "stalled: two rounds in a row changed no box and injected no failure")
+
+    def test_a_progress_round_resets_the_quiet_count(self):
+        # quiet, progress, quiet, quiet: the progress round resets the count, so the stop comes at round 4 (not round 3)
+        rc, result = self.script_rounds(canned_round(), canned_round(box=True), *[canned_round()] * 3, max_rounds=6)
+        self.assertEqual((rc, result["stalled"], result["rounds_used"]), (1, True, 4))
+
+    def test_an_injected_failure_counts_as_progress(self):
+        rc, result = self.script_rounds(canned_round(failures=1), canned_round(), max_rounds=2)
+        self.assertEqual((rc, result["stalled"], result["rounds_used"]), (1, False, 2))
 
     def test_no_round_starts_when_the_budget_has_already_run_out(self):
         planner = planners.make("leader", self.scene, llm=lambda prompt: "nothing to do")
