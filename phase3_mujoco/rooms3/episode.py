@@ -118,7 +118,7 @@ def start_round(scene, planner, board, round_no, history=()):
     log = {"round": round_no, "board_text": block, "requested": [], "executed": [], "rejections": [],
            "failures": [], "parse_rejections": []}
     rejected_by_planner = [(None, p) for p in unowned] + [(rid, p) for rid, ps in plans.items()
-                                                          for p in ps if p.request is None]
+                                                          for p in ps if p.request is None and not p.wait]
     for robot, parsed in rejected_by_planner:
         log["parse_rejections"].append({"robot": robot, "index": parsed.index, "text": parsed.text,
                                         "reason": parsed.reason})
@@ -128,11 +128,12 @@ def start_round(scene, planner, board, round_no, history=()):
 
 
 def run_steps(plans, log, horizon, do_step):
-    """Run the steps of one round into log. do_step(requests, step) executes one synchronous step."""
-    for step in range(1, horizon + 1):
+    """Run the steps of one round into log. do_step(requests, step) executes one synchronous step. A step in which no
+    robot requests anything (every robot waits, or has no step left) is not run, and the steps after it still are."""
+    for step in range(1, min(horizon, pa.step_count(plans)) + 1):
         requests = pa.step_requests(plans, step)
         if not requests:
-            break
+            continue
         out = do_step(requests, step)
         for key, values in out.items():
             log[key].extend(values)

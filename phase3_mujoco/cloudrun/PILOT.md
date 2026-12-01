@@ -89,6 +89,13 @@ Run these with the project set (`gcloud config set project <PROJECT_ID>`) and th
    `leader-p00`, `leader-p20`, `per_robot-p00`, `per_robot-p20`, `mission-p00` and `mission-p20` (the number is the
    failure probability in percent).
 
+   To run other cells, set `PILOT_CELLS` on the job: one `structure:fail_p` per task, in task order. The value has commas,
+   so give it gcloud's alternate delimiter (`gcloud topic escaping`, checked against the local gcloud help only):
+   `--set-env-vars=^@^PILOT_CELLS=leader:0,leader:0,per_robot:0,per_robot:0,mission:0,mission:0` with `--tasks=6`. The
+   list needs one item per task. A cell listed twice gets letter folders (`leader-p00-a`, `leader-p00-b`), so the
+   results do not overwrite each other. `PILOT_CELLS` cannot be combined with `STRUCTURE` or `FAIL_P`. Unset, the six
+   cells above are used.
+
 6. Execute the six tasks and wait for them (about 2 h at most; each task stops itself at 5400 s).
 
    ```

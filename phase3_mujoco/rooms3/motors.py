@@ -17,6 +17,7 @@ from harness.handover_policy import MagnifiedMarkers, Policy
 from rooms3 import board, doors
 from rooms3.camera_rig import CameraRig
 from rooms3.check_camera import absolute
+from rooms3.grasp_retry import GRASP_ATTEMPTS, pick_donor
 from rooms3.maps import ROBOTS
 from rooms3.rules import pad_name
 from rooms3.steps import release_held
@@ -200,6 +201,17 @@ class MovePolicy(Policy):
     def grasp(self, role, attempt):
         self.w.grasping, self.w.tracked = self.trial[role], None
         return super().grasp(role, attempt)
+
+    def pick(self, role):
+        # Replaces Policy.pick, which makes two attempts, with GRASP_ATTEMPTS (rooms3/grasp_retry.py). The stage stays
+        # donor_pick, so move() still maps a failed pick to grasp_failed.
+        if role != "donor":
+            raise ValueError("MovePolicy picks only the donor")
+        rid = self.trial[role]
+        self.stage = "donor_pick"
+        if not pick_donor(self, rid, self.trial["starts"][rid]):
+            raise StopTrial(self.stage, f"all {GRASP_ATTEMPTS} grasp attempts failed")
+        self.w.carrying = rid
 
     def drive(self, rid, target, face=None, reverse=False):
         # Same measured heading, pulse sizes and budgets as Policy.drive, in this room's coordinate frame.

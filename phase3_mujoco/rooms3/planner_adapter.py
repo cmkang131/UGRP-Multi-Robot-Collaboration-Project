@@ -20,6 +20,7 @@ line or on one segment):
                                (single: either neighbour may use the place; a box already on a neighbouring place
                                is picked and passed on, which is the forward move)
                                (double: only the sender may use door[sender,receiver])
+    wait                       the robot does nothing in this step (also written wait()); the step is still counted
 
 Central intents (the MISSION structure's first call; one line per robot):
 
@@ -66,15 +67,15 @@ COLLISION_TEXT = ("[Do remember that each door place can only contain at most on
 LEADER_WRITER = "Write one line for every robot, choosing the actions of all robots."
 LEADER_FORMAT = ("Specify your action plan in this format: one line per robot, starting with its label rN: and followed "
                  "by that robot's actions separated by ';'. Give every robot one line: a robot with no task next gets its "
-                 "label alone, rN:. A robot's actions run one per step from the first step, with no gaps, so a robot "
-                 "with nothing to do in a step has no later actions either.")
-LEADER_LIMIT = "Plan at most {horizon} actions for each robot, in execution order."
-LEADER_EXAMPLE = ("r1: move(red, target); move(blue, door[1,2])", "r2:", "r3: move(red, door[3,2])")
+                 "label alone, rN:. A robot may write wait for a step in which it does nothing, and its later actions "
+                 "keep their steps.")
+LEADER_LIMIT = "Plan at most {horizon} steps for each robot, in execution order; an action or a wait takes one step."
+LEADER_EXAMPLE = ("r1: move(red, target); move(blue, door[1,2])", "r2:", "r3: wait; move(red, door[3,2])")
 ROBOT_WRITER = ("Write an individual line for every step, choosing only the actions of your robot, the one named on the "
                 "ROBOT line below. Do not name other robots or write their actions.")
-ROBOT_FORMAT = ("Each line is one action of that robot, in execution order, using the move syntax above. If the robot "
-                "has nothing to do, reply with its label alone, rN:.")
-ROBOT_LIMIT = "Plan at most {horizon} actions, in execution order."
+ROBOT_FORMAT = ("Each line is one action of that robot, in execution order, using the move syntax above, or wait for a "
+                "step in which the robot does nothing. If the robot has nothing to do, reply with its label alone, rN:.")
+ROBOT_LIMIT = "Plan at most {horizon} steps, in execution order; an action or a wait takes one step."
 ROBOT_EXAMPLE = ("move(red, target)",)
 ASSUME_ALL = "Assume the earlier actions have been executed."
 ASSUME_OWN = "Assume your own earlier actions have been executed."
@@ -93,6 +94,7 @@ BREVITY = "Respond concisely."
 FINAL = "Reply with only these lines."
 BOARD_HEADING = "Current board:"
 ACTION_RE = re.compile(r"move\(\s*(?:box_)?([a-z]+)\s*,\s*(target|door\[\s*(\d+)\s*,\s*(\d+)\s*\])\s*\)")
+WAIT_RE = re.compile(r"wait(?:\(\s*\))?")
 LABEL_RE = re.compile(r"^(r\d+)\s*:\s*(.*)$")
 BULLET_RE = re.compile(r"^(?:[-*]|\d+[.)])\s+")
 INTENT_RE = re.compile(r"^(r\d+)\s*:\s*(?:(deliver|pass)\s+(%s)|(wait))$" % "|".join(COLOURS))
@@ -122,12 +124,14 @@ REASON_TEXT = {
 class Parsed:
     """One planner segment: the request it asks for, or the reason it was not accepted.
 
-    `index` is the 1-based position of the segment in the whole reply.
+    `index` is the 1-based position of the segment in the whole reply. A wait is `wait` True: it takes a step and asks
+    for nothing, so its request and reason are both None.
     """
     index: int
     text: str
     request: dict = None
     reason: str = None
+    wait: bool = False
 
 
 def room_names(scene):
@@ -247,13 +251,19 @@ def _request(scene, robot, segment, colours):
 
 
 def _judge(scene, robot, segments, horizon, colours):
-    """Parsed entries for one robot's segments. Accepted actions past the horizon are rejected as over_horizon."""
-    parsed, accepted = [], 0
+    """Parsed entries for one robot's segments. Each accepted action or wait takes the robot's next step, and a step past
+    the horizon is rejected as over_horizon. A rejected segment takes no step, so the steps after it keep their numbers."""
+    parsed, steps = [], 0
     for index, _, segment in segments:
+        if WAIT_RE.fullmatch(segment):
+            steps += 1
+            reason = "over_horizon" if steps > horizon else None
+            parsed.append(Parsed(index, segment, None, reason, wait=reason is None))
+            continue
         request, reason = _request(scene, robot, segment, colours)
         if request is not None:
-            accepted += 1
-            if accepted > horizon:
+            steps += 1
+            if steps > horizon:
                 request, reason = None, "over_horizon"
         parsed.append(Parsed(index, segment, request, reason))
     return parsed
@@ -287,13 +297,24 @@ def parse_leader(scene, text, *, horizon=HORIZON, colours=COLOURS):
     return {rid: _judge(scene, rid, segs, horizon, colours) for rid, segs in plans.items()}, rejects
 
 
+def _steps(parsed):
+    """A robot's steps in order: each accepted action and each wait. Rejected segments are not steps."""
+    return [p for p in parsed if p.request is not None or p.wait]
+
+
+def step_count(plans):
+    """How many steps the plans use: the largest number of steps (actions and waits) that one robot takes."""
+    return max((len(_steps(parsed)) for parsed in plans.values()), default=0)
+
+
 def step_requests(plans, step):
-    """The request each robot makes in step `step` (1-based): its step-th accepted action, if it has one."""
+    """The request each robot makes in step `step` (1-based): the step-th step of that robot, if that step is an accepted
+    action. A wait is a step that sends nothing, so the robot's later actions keep their own step numbers."""
     out = {}
     for rid, parsed in plans.items():
-        accepted = [p.request for p in parsed if p.request is not None]
-        if len(accepted) >= step:
-            out[rid] = accepted[step - 1]
+        steps = _steps(parsed)
+        if len(steps) >= step and steps[step - 1].request is not None:
+            out[rid] = steps[step - 1].request
     return out
 
 

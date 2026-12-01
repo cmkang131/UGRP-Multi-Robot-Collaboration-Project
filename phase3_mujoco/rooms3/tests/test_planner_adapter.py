@@ -180,6 +180,64 @@ class Actions(unittest.TestCase):
         self.assertEqual(pa.step_requests(plans, 3), {})
 
 
+class Waits(unittest.TestCase):
+    """A wait takes one step and sends nothing; the robot's later actions keep their step numbers."""
+
+    def setUp(self):
+        self.single = scene_map(mode="single")
+
+    def test_a_leader_wait_takes_step_one_and_the_action_after_it_is_step_two(self):
+        plans, rejects = pa.parse_leader(self.single, "r1: wait; move(red, target)")
+        self.assertEqual(rejects, [])
+        self.assertEqual([(p.wait, p.request, p.reason) for p in plans["r1"]],
+                         [(True, None, None), (False, {"colour": "red", "to": "target"}, None)])
+        self.assertEqual(pa.step_requests(plans, 1), {})
+        self.assertEqual(pa.step_requests(plans, 2), {"r1": {"colour": "red", "to": "target"}})
+        self.assertEqual(pa.step_count(plans), 2)
+
+    def test_a_per_robot_reply_takes_bare_and_labelled_waits(self):
+        reply = "wait\nmove(red, target)\nr1: wait()\nmove(blue, target)"
+        parsed = pa.parse_robot(self.single, "r1", reply)
+        self.assertEqual([(p.text, p.wait, p.reason) for p in parsed],
+                         [("wait", True, None), ("move(red, target)", False, None), ("wait()", True, None),
+                          ("move(blue, target)", False, None)])
+        self.assertEqual(pa.step_requests({"r1": parsed}, 1), {})
+        self.assertEqual(pa.step_requests({"r1": parsed}, 2), {"r1": {"colour": "red", "to": "target"}})
+        self.assertEqual(pa.step_requests({"r1": parsed}, 3), {})
+        self.assertEqual(pa.step_requests({"r1": parsed}, 4), {"r1": {"colour": "blue", "to": "target"}})
+
+    def test_a_wait_for_another_robot_is_rejected_in_a_per_robot_reply(self):
+        parsed = pa.parse_robot(self.single, "r1", "move(red, target)\nr2: wait")
+        self.assertEqual([(p.wait, p.reason) for p in parsed], [(False, None), (False, "not_your_robot")])
+
+    def test_wait_needs_the_exact_form(self):
+        for segment in ("waiting", "wait now", "wait(red)", "Wait"):
+            with self.subTest(segment=segment):
+                parsed = pa.parse_robot(self.single, "r1", segment)
+                self.assertEqual((parsed[0].wait, parsed[0].reason), (False, "syntax"))
+
+    def test_a_rejected_segment_takes_no_step_so_the_steps_after_it_keep_their_numbers(self):
+        plans, _ = pa.parse_leader(self.single, "r1: move(nope); wait; move(red, target)")
+        self.assertEqual([p.reason for p in plans["r1"]], ["syntax", None, None])
+        self.assertEqual(pa.step_requests(plans, 1), {})
+        self.assertEqual(pa.step_requests(plans, 2), {"r1": {"colour": "red", "to": "target"}})
+
+    def test_waits_count_toward_the_horizon_and_a_step_past_it_is_over_horizon(self):
+        reply = "\n".join(["wait"] + ["move(red, target)"] * 5)
+        parsed = pa.parse_robot(self.single, "r1", reply)
+        self.assertEqual([p.reason for p in parsed], [None] * 5 + ["over_horizon"])
+        self.assertEqual([p.wait for p in parsed], [True] + [False] * 5)
+        reply = "\n".join(["move(red, target)"] * 5 + ["wait"])
+        self.assertEqual(pa.parse_robot(self.single, "r1", reply)[-1].reason, "over_horizon")
+
+    def test_a_step_in_which_every_robot_waits_has_no_requests_but_the_later_steps_do(self):
+        plans, _ = pa.parse_leader(self.single, "r1: wait; move(red, target)\nr2: wait\nr3: wait")
+        self.assertEqual(pa.step_requests(plans, 1), {})
+        self.assertEqual(pa.step_requests(plans, 2), {"r1": {"colour": "red", "to": "target"}})
+        self.assertEqual(pa.step_count(plans), 2)
+        self.assertEqual(pa.step_count({}), 0)
+
+
 class Intents(unittest.TestCase):
     def test_intent_lines_are_normalised(self):
         intents, rejects = pa.parse_intents("r1: deliver red\nr2: pass blue\n- r3: wait")
@@ -278,15 +336,18 @@ class PromptAlignment(unittest.TestCase):
         prompt = pa.render_prompt("leader", self.block)
         self.assertIn(LABEL_FORMAT_LINE, prompt)
         self.assertIn("one line per robot, starting with its label rN:", prompt)
-        self.assertIn("Plan at most 5 actions for each robot, in execution order.", prompt)
+        self.assertIn("Plan at most 5 steps for each robot, in execution order; an action or a wait takes one step.", prompt)
         self.assertIn("The job may need more than 5 steps", prompt)
-        self.assertIn("with no gaps", prompt)
+        self.assertIn("A robot may write wait for a step in which it does nothing, and its later actions keep their steps.",
+                      prompt)
+        self.assertNotIn("with no gaps", prompt)
         self.assertIn("Give every robot one line: a robot with no task next gets its label alone, rN:.", prompt)
 
-    def test_robot_prompt_gives_the_idle_form_and_the_horizon_limit(self):
+    def test_robot_prompt_gives_the_idle_form_the_wait_and_the_horizon_limit(self):
         prompt = self.prompts()["robot"]
         self.assertIn("If the robot has nothing to do, reply with its label alone, rN:.", prompt)
-        self.assertIn("Plan at most 5 actions, in execution order.", prompt)
+        self.assertIn("or wait for a step in which the robot does nothing.", prompt)
+        self.assertIn("Plan at most 5 steps, in execution order; an action or a wait takes one step.", prompt)
 
     def test_intent_prompt_has_the_intent_forms_and_the_horizon_limit(self):
         prompt = pa.render_prompt("intent", self.block)
@@ -332,6 +393,7 @@ class PromptAlignment(unittest.TestCase):
         plans, rejects = pa.parse_leader(self.scene, "\n".join(pa.LEADER_EXAMPLE))
         self.assertEqual(rejects, [])
         self.assertTrue(all(p.reason is None for rid in plans for p in plans[rid]))
+        self.assertEqual(sum(p.wait for rid in plans for p in plans[rid]), 1)   # the leader example shows one wait
         for line in pa.ROBOT_EXAMPLE:
             self.assertIn(line, prompt["robot"])
         robot = pa.parse_robot(self.scene, "r1", "\n".join(pa.ROBOT_EXAMPLE))

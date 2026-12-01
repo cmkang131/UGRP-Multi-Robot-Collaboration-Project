@@ -30,8 +30,8 @@
 | | LEADER_FORMAT (라벨 줄 형식) | C | `matched_protocol.py:35` (JOINT_FORMAT)의 빈 단계 규칙을 라벨 줄로 바꿈 |
 | | LEADER_EXAMPLE과 "Example reply:" 블록 | C | 형식 참고: `prompt_env1.py:112` (B) |
 | 로봇별 `per_robot` (role `robot`, 2D 개별 작성자 OWN) | ROBOT_WRITER | A (앞부분) / B (마지막 문장) | `matched_protocol.py:28` (OWN_WRITER); "Do not name other robots or write their actions."는 `prompt_env1.py:111` (B) |
-| | ROBOT_FORMAT | A | `matched_protocol.py:36` (OWN_FORMAT) |
-| | ROBOT_LIMIT | A | `matched_protocol.py:157` |
+| | ROBOT_FORMAT | A / C | `matched_protocol.py:36` (OWN_FORMAT)의 앞부분. "or wait for a step in which the robot does nothing."는 C(아래 대기 행) |
+| | ROBOT_LIMIT | A→C | `matched_protocol.py:157`. "actions"를 "steps"로 바꾸고 "an action or a wait takes one step."를 붙였다(아래 대기 행) |
 | | plan_note | A | `matched_protocol.py:163-164` |
 | | ASSUME_OWN | A (기본형) / B ("your own" 변형) | `matched_protocol.py:34`; `prompt_env1.py:107` |
 | | ROBOT_EXAMPLE | C | 형식 참고: `prompt_env1.py:112` (B) |
@@ -54,9 +54,9 @@
 | "Agent[0.5, 0.5]" 등 이름 | "rN" | C | rooms3 라벨 문법(`_segments`, `parse_leader`) |
 | "Write a joint entry for every step, choosing the actions of all robots." (`matched_protocol.py:27`) | "Write one line for every robot, choosing the actions of all robots." | A→C | 관절 JSON 항목 대신 로봇당 한 줄 |
 | "Write an individual entry for every step, choosing only the action of {speaker}." (`matched_protocol.py:28`) | "... choosing only the actions of your robot, the one named on the ROBOT line below." | A→C | 같은 이유. 호출마다 다른 로봇 이름은 고정 문장 뒤의 ROBOT 줄로 옮겼다 |
-| "Return a JSON list for the next {horizon} steps in execution order." (`matched_protocol.py:157`) | "Plan at most {horizon} actions for each robot, in execution order." | A→C | rooms3는 로봇당 HORIZON개 이하만 받는다(`_judge`의 over_horizon). "JSON list" 문구 제거 |
+| "Return a JSON list for the next {horizon} steps in execution order." (`matched_protocol.py:157`) | "Plan at most {horizon} steps for each robot, in execution order; an action or a wait takes one step." | A→C | rooms3는 로봇당 HORIZON 단계 이하만 받는다(`_judge`의 over_horizon). 대기도 한 단계이므로 "actions"가 아니라 "steps"로 쓴다. "JSON list" 문구 제거 |
 | "Use {} for an idle step." (`matched_protocol.py:35`), "or the JSON literal null for a wait." (`:36`) | 할 일 없는 로봇은 라벨만 쓴 줄 `rN:`("If the robot has nothing to do, reply with its label alone, rN:."). 리더는 모든 로봇에 한 줄 | A→C | 2D의 빈 항목(`{}`, `null`)에 대응한다. 빈 응답은 content가 null이면 `_parse`가 LLMError를 낸다(`llm_nim.py:262`). 이 오류는 재시도 없이 `serve`(`llm_nim.py:378-383`)와 `Broker.__call__`(`:345`)을 지나 `episode.py:117`에서 빠져나와 `run_llm_episode.py:279-280`(except 절)에서 status error가 된다. (이전 판은 `episode.py:115`와 `run_llm_episode.py:273-274`를 가리켰다. 115는 이 호출이 있던 줄이었고, 273-274는 모델 설정 줄이어서 빗나갔다.) 설명 문구(예: "(no actions)")는 syntax 거부가 된다. 라벨만 쓴 줄은 segment가 0개라 거부가 없다(`_segments`) |
-| (없음) | "A robot's actions run one per step from the first step, with no gaps, ..." | C | rooms3에는 중간의 빈 단계를 적을 문법이 없다. 로봇의 k번째 허용 행동이 k단계 요청이다(`step_requests`, `planner_adapter.py:290`) |
+| "Use {} for an idle step." (`matched_protocol.py:35`), "or the JSON literal null for a wait." (`:36`) | "A robot may write wait for a step in which it does nothing, and its later actions keep their steps." | C | 2D의 빈 단계(`{}`)와 대기(`null`)에 대응하는 rooms3 문법이 `wait`이다(`wait()`도 받는다, `planner_adapter.WAIT_RE`). `wait`은 한 단계를 차지하고 요청을 보내지 않는다. 로봇의 k번째 단계(허용 행동 또는 wait)가 k단계 요청이다(`step_requests`, `planner_adapter.py:310`). 거부된 구문은 단계를 쓰지 않는다(이전 동작 유지). 대기도 HORIZON 안에 든다(`_judge`). 이전 판은 "no gaps" 문장으로 빈 단계를 막았고, 이 때문에 "wait 후 행동"을 적을 수 없었다. 모든 로봇이 기다리는 단계는 `episode.run_steps`가 건너뛰고 뒤 단계를 계속 실행한다(이전에는 `break`해서 뒤 행동이 버려졌다) |
 | "Include an agent only if it has a task next." (`prompt_env1.py:98`) | "Give every robot one line: a robot with no task next gets its label alone, rN:." | B→C | 검증 실행에 전송되지 않은 문장이다. 라벨 줄 형식에 맞춰 한 로봇당 한 줄로 바꿨다 |
 | "Assume the earlier entries have been executed. Return only the list." (`matched_protocol.py:34`) | "Assume the earlier actions have been executed." 및 "Reply with only these lines." | A→C | 요청된 응답 규칙. 파서는 라벨 없는 줄(leader)과 형식 밖 줄을 거부한다 |
 | "Assume your own earlier entries have been executed." (`prompt_env1.py:107`) | "Assume your own earlier actions have been executed." | B→C | per_robot 호출용 변형. 위 matched 문장과 같은 뜻 |
@@ -66,7 +66,7 @@
 | "Avoid conflicts with these lists." (`prompt_env1.py:106`) | 생략 | B | 전송되지 않았고, 피어 목록이 없으므로 해당 없음 |
 | "Current board and doable actions:" (`matched_protocol.py:17`) | "Current board:" | A→C | rooms3 보드에는 가능 행동 목록이 없다. 보드 텍스트 자체는 바꾸지 않았다 |
 | "Earlier executed state and action pairs:" 이력 블록 (`matched_protocol.py:18`) | 구현 (아래 "실행 이력 블록") | A→C | 처음에는 생략했다. 이후 요청에 따라 넣었다 |
-| "Example#1: {example}" (`prompt_env1.py:112`) | "Example reply:" 블록. 리더 예시는 `r2:`(할 일 없는 로봇) 줄을 포함하고, 로봇 예시는 `move(red, target)` 한 줄 | B→C | 문 예시는 로봇 방마다 다르다. `move(blue, door[1,2])`를 모든 로봇에 보이면 r3에는 `not_your_door`이고, double 보드에서는 r2도 거부된다(`_request`). 그래서 방 번호에 무관한 예시만 남겼다 |
+| "Example#1: {example}" (`prompt_env1.py:112`) | "Example reply:" 블록. 리더 예시는 `r2:`(할 일 없는 로봇) 줄과 `r3: wait; move(red, door[3,2])`(대기 한 번) 줄을 포함하고, 로봇 예시는 `move(red, target)` 한 줄 | B→C | 문 예시는 로봇 방마다 다르다. `move(blue, door[1,2])`를 모든 로봇에 보이면 r3에는 `not_your_door`이고, double 보드에서는 r2도 거부된다(`_request`). 그래서 방 번호에 무관한 예시만 남겼다 |
 | (없음) | INTENT_LIMIT: "Each robot then plans at most {horizon} actions, in execution order." | C | 요청된 "각 프롬프트의 로봇당 HORIZON 상한"을 의도 호출에도 쓴다. 파서의 over_horizon 규칙과 맞춘다 |
 | (없음) | 의도 wait의 응답은 `rN:` 줄 (INTENT_NOTE) | C | 리더·로봇과 같은 라벨 빈 응답 규칙. 의도 호출의 `rN: wait` 줄은 의도 호출에서만 쓴다 |
 | 줄 순서: 이력과 보드 뒤에 작성 지시 (`state_position=after`) | 고정 규칙 뒤에 호출별 줄(ROBOT, INTENT), 보드는 맨 마지막 | A→C | AGENTS.md 캐시 규칙: 바뀌지 않는 부분을 앞에 둔다. `parse_prompt`는 키 줄과 BOARD 헤더로 읽으므로 순서 변화에 영향이 없다 |
@@ -119,11 +119,12 @@
 
 ### 확인
 
-- 단위 테스트 (`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`): 132개 통과, 3개 건너뜀. 이번 변경으로 11개를 추가했다. 건너뜀 3개는 `handover` 패키지가 필요한 명령 줄·물리 테스트다(이 환경에는 `handover`가 없다).
-- `cloudrun/test_cloudrun`: 22개 통과.
+- 단위 테스트 (`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`): 143개 통과, 3개 건너뜀. 대기 변경으로 11개를 추가했다(직전 판 132개). `test_grasp_retry` 7개 통과. 건너뜀 3개는 `handover` 패키지가 필요한 명령 줄·물리 테스트다(이 환경에는 `handover`가 없다).
+- `cloudrun/test_cloudrun`: 29개 통과(PILOT_CELLS 테스트 7개 추가, 직전 판 22개).
 - 돌연변이 5개: 블록 제거, 임무 로봇 호출에서 블록 제거, 루프가 이력을 넘기지 않음, 모든 라운드의 거부를 보냄, 행동 결과를 출력함. 모두 해당 테스트가 실패했다.
-- 1라운드 프롬프트: 시드 0·3·6 × 단일·이중 보드마다 리더, 의도, 로봇 3개, 임무 로봇 3개를 `h1`·`h5`로 렌더링한 96개의 SHA-256이 변경 전과 같다.
+- 1라운드 프롬프트: 시드 0·3·6 × 단일·이중 보드마다 리더, 의도, 로봇 3개, 임무 로봇 3개를 `h1`·`h5`로 렌더링한 96개의 SHA-256이 변경 전과 같다(대기 변경 이전 판의 기록이다. 대기 변경에서 리더·로봇 문구가 바뀌어 다시 세지 않았다. 대기 판의 샘플은 아래 확인 범위 참고).
 - 오프라인 CLI (`python3 -m rooms3.episode --structure {leader,per_robot,mission} --seed 3`): 세 구조 모두 완료, 5라운드, 3개 배달, 종료 코드 0. 행동 로그는 이전과 같고 `prompt_chars`만 늘었다. 리더 13087→16478, 로봇별 36786→47217, 임무 55334→68898(5라운드 합계, 가짜 모델 기준). 가짜 모델은 헤더와 보드만 읽으므로 결정은 바뀌지 않는다.
+- 대기 판, HEAD를 `git archive`로 다시 만든 트리와 비교: 세 구조 모두 완료, 5라운드, 3개 배달, 종료 코드 0. 행동 로그는 HEAD와 같고 `prompt_chars`만 다르다: 리더 16478→16483, 로봇별 47217→48507, 임무 68898→70188(5라운드 합계, 가짜 모델). 샘플 생성기는 HEAD 트리에서 이전 `prompts-sample.txt`와 바이트 단위로 같다. 대기 판 샘플에서 임무 의도 블록은 이전과 같고 나머지 세 블록의 문구가 바뀌었다.
 - 샘플: 1라운드 스크립트 `r1: move(blue, door[1,2]); r2: move(red, target); r3: move(blue, target)`(시드 3, 단일 보드, 실패 주입 0)로 2라운드를 만들었다. 거부 두 가지(`target_not_observed`, `box_not_observed`)가 보인다. 기록은 실제 호출 경로에서 잡았고 렌더링 결과와 바이트 단위로 같다(`scratchpad/prompt-round2-sample.txt`).
 - 이중 보드: 같은 스크립트로 2라운드 프롬프트가 전달되고 파싱되는 것을 확인했다(단위 테스트에는 없다). 행동 표기 `door[a,b]`는 로봇 쪽 방 번호가 먼저 오며, 두 보드 모드 모두에서 문법에 맞는다.
 
@@ -133,12 +134,16 @@
 - 실제 토큰 비용. 위 글자 수는 가짜 모델 기준이며, 이력이 라운드마다 늘어나므로 뒤 라운드일수록 비용이 커진다. 한 라운드 깊이로 줄이는 것은 `_history_pairs`의 입력을 `rounds[-1:]`로 바꾸는 한 줄이다.
 - 물리 경로: `run_llm_episode`의 실제 MuJoCo 실행. 이 환경에는 `handover`가 없어 실행하지 않았다. `play_round`와 `rounds_loop`의 전달은 스텁 테스트로만 확인했다.
 - 계획기 문법 거부를 블록에 넣을지 여부(사용자 결정).
+- 실제 모델이 `wait`을 쓰는지, 대기가 있는 계획이 실행 결과를 어떻게 바꾸는지. 가짜 모델만 돌렸다.
+- 잡기 재시도의 실제 물리 경로: `motors.py`는 이 환경에 mujoco·handover가 없어 가져오지 못했다(`py_compile`만 확인). 실패 한 번의 시간은 측정하지 않았다. 틱 수 계산(확인 안 됨): 시도당 최대 접근 2200틱 + 파지 900틱 + 정착 31틱, 물러나기 최대 932틱(idle 12 + 역방향 drive 최대 230×4). 시도 2회의 최악은 7194틱, 4회는 15320틱(약 2.1배). 상위 `Policy.pick`과 같은 물러나기·재탐색이며, 접근 단계에서 나온 중단은 재시도하지 않는다(이전과 같다).
 
 ## 다른 파일
 
 - `planners.py`, `episode.py`, `run_llm_episode.py`: 이력 블록을 전달하는 인자만 추가했다(`feedback`, `history`, 기본값 `None` 또는 빈 튜플). 1라운드의 호출은 이전과 같다. 세 구조의 모든 호출이 `_ask`에서 `pa.render_prompt`를 쓴다(`planners.py:29-31`).
 - `fake_model.py`: 변경 없음. `parse_prompt`가 헤더와 보드를 그대로 읽는다.
 - 파서, `parse_board_text`, 보드 텍스트(`board_text`): 변경 없음. 보드 텍스트는 2D `boxnet2.board_text`(`boxnet2.py:82-89`)와 다르며, 이 차이는 요청에 따라 그대로 두었다.
+- 대기 행동 판(이번 변경): `planner_adapter.py`(`Parsed.wait`, `WAIT_RE`, `_judge`, `step_count`, `step_requests`), `episode.py`(`run_steps`는 모든 로봇이 기다리는 단계를 건너뛰고, `start_round`는 대기를 `parse_rejections`에 넣지 않는다). 의도 호출(INTENT_*)과 ACTIONS_TEXT는 바꾸지 않았다. 이 판에서 리더·로봇 프롬프트 문구가 바뀌어 위 "1라운드 프롬프트 SHA-256" 확인은 그 이전 판의 기록이다.
+- 잡기 재시도(같은 판): `rooms3/grasp_retry.py`(새 모듈, `GRASP_ATTEMPTS = 4`, `pick_donor`)와 `motors.py`의 `MovePolicy.pick`. 상위 `Policy.pick`(`exec-repo/harness/handover_policy.py`)의 `for attempt in (1, 2)`를 대체한다. 실패 후 복구(물러나기 `idle(12, OPEN_PWM)`, 시작 자세로 역방향 `drive`, 다음 시도의 재탐색)는 상위와 같다. 상위 파일은 고치지 않았다.
 
 ## 확인 범위
 

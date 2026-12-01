@@ -132,6 +132,36 @@ class Failures(unittest.TestCase):
         self.assertFalse(result["completed"])
 
 
+class Waits(unittest.TestCase):
+    def test_a_step_where_every_robot_waits_runs_nothing_and_the_later_step_still_runs(self):
+        scene = episode.load_scene(3, "single")
+        plans, _ = pa.parse_leader(scene, "r1: wait; move(red, target)\nr2: wait\nr3: wait")
+        ran = []
+
+        def do_step(requests, step):
+            ran.append((step, requests))
+            return {}
+
+        episode.run_steps(plans, {"requested": []}, 5, do_step)
+        self.assertEqual(ran, [(2, {"r1": {"colour": "red", "to": "target"}})])
+
+    def test_the_episode_runs_a_robots_action_in_the_step_after_its_wait(self):
+        result, _ = run(3, "single", "leader", p=0.0, llm=lambda prompt: "r1: wait; move(red, target)", max_rounds=1)
+        requested = result["rounds"][0]["requested"]
+        self.assertEqual([(e["step"], e["robot"]) for e in requested], [(2, "r1")])
+
+    def test_a_wait_is_not_a_parse_rejection_and_a_rejected_segment_still_is(self):
+        result, _ = run(3, "single", "leader", p=0.0, llm=lambda prompt: "r1: wait; move(nope)", max_rounds=1)
+        rejected = result["rounds"][0]["parse_rejections"]
+        self.assertEqual([(e["robot"], e["text"], e["reason"]) for e in rejected], [("r1", "move(nope)", "syntax")])
+
+    def test_a_per_robot_reply_with_a_wait_requests_its_action_in_step_two(self):
+        result, _ = run(3, "single", "per_robot", p=0.0, llm=lambda prompt: "wait\nmove(red, target)", max_rounds=1)
+        requested = result["rounds"][0]["requested"]
+        self.assertTrue(requested)
+        self.assertEqual({e["step"] for e in requested}, {2})
+
+
 class Calls(unittest.TestCase):
     def test_calls_per_round_follow_the_structure(self):
         for structure in STRUCTURES:
