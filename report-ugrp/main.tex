@@ -1,18 +1,35 @@
-\documentclass[11pt]{article}
-\usepackage[a4paper,margin=1in]{geometry}
+\documentclass[10pt]{article}
+\usepackage[a4paper,top=25mm,bottom=25mm,left=25mm,right=25mm]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
 \usepackage{booktabs}
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{positioning,arrows.meta}
-\usepackage[labelsep=period,font=small]{caption}
+\usepackage[labelsep=period,font={small,sf},labelfont=bf,skip=4pt]{caption}
 \usepackage[hidelinks]{hyperref}
 \usepackage{cite}
 \usepackage{kotex}
 \renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}\renewcommand{\textfraction}{0.07}\renewcommand{\floatpagefraction}{0.75}\setcounter{totalnumber}{5}\setcounter{topnumber}{3}
 \setmainhangulfont{NanumMyeongjo}[ItalicFont=*, ItalicFeatures={FakeSlant=0.2}, BoldItalicFont=*Bold, BoldItalicFeatures={FakeSlant=0.2}]
 \setmainhanjafont{Noto Serif CJK KR}
+
+\setmainfont{TeX Gyre Termes}
+\setsansfont{NanumGothic}
+\setsanshangulfont{NanumGothic}[BoldFont=NanumGothic Bold]
+\linespread{1.4}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{2pt}
+\usepackage{titlesec}
+\usepackage{enumitem}\setlist{itemsep=1pt,topsep=3pt,parsep=0pt}
+\titleformat{\section}{\sffamily\bfseries\large}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\sffamily\bfseries\normalsize}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+\titlespacing*{\subsection}{0pt}{10pt}{4pt}
+\makeatletter
+\renewcommand{\maketitle}{\begin{center}{\sffamily\bfseries\LARGE\@title\par}\vspace{10pt}{\large\@author\par}\vspace{4pt}{\@date\par}\end{center}\vspace{8pt}}
+\makeatother
+\renewenvironment{abstract}{\small\begin{quote}\noindent{\sffamily\bfseries 요약}\par\smallskip}{\end{quote}\vspace{4pt}}
 \AtBeginDocument{\def\figurename{그림}\def\tablename{표}\def\abstractname{요약}\def\refname{참고문헌}\def\contentsname{목차}}
 
 \definecolor{cLeader}{HTML}{257DE0}
@@ -28,7 +45,7 @@
 \newcommand{\Dmas}{대화형}
 \newcommand{\Intent}{방침형 지휘}
 \newcommand{\TODO}[1]{\textcolor{red}{[결과 대기: #1]}}
-\newcommand{\finding}[1]{\smallskip\noindent\textbf{#1}}
+\newcommand{\finding}[1]{\par\smallskip\noindent{\sffamily\bfseries #1}\ }
 
 
 \title{LLM 로봇 팀은 어떤 구조로 일해야 하는가:\\ 현실 조건별 구조 비교\\[4pt] \large 2026 POSTECH UGRP 최종 보고서}
