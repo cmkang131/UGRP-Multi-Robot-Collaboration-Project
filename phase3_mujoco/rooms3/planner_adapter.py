@@ -36,6 +36,7 @@ import json
 import re
 
 from rooms3 import doors
+from rooms3.rules import REFEREE_ONLY_REASONS
 
 HORIZON = 5
 COLOURS = ("red", "blue")
@@ -386,10 +387,14 @@ def _history_pairs(scene, rounds):
 
 
 def _rejection_lines(scene, log):
-    """The round's rejections with their reasons in plain words. An unknown code is printed, not refused."""
+    """The round's rejections with their reasons in plain words. An unknown code is printed, not refused. A code that
+    comes from the referee (rules.REFEREE_ONLY_REASONS) is left out: the planner gets no measured truth. Such a request then shows
+    in neither the rejection lines nor the executed history (an executed failed grasp does show in the history)."""
     lines = []
     for entry in log["rejections"]:
         robot, reason = entry["robot"], entry["reason"]
+        if reason in REFEREE_ONLY_REASONS:
+            continue
         meaning = REASON_TEXT.get(reason, f"not carried out (reason code {reason})")
         lines.append(f"{robot} {_action_text(scene, robot, entry)} (step {entry['step']}): {meaning}.")
     return lines or [NO_REJECTIONS]

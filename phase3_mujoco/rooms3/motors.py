@@ -14,10 +14,10 @@ from harness import grasp_act_contract as contract, robot_tags_v1 as tags
 from harness.approach_survey_v1 import SurveyApproach
 from harness.approach_survey_v1_parts import approach_core, ground_projection
 from harness.handover_policy import MagnifiedMarkers, Policy
-from rooms3 import board, doors
+from rooms3 import board, doors, judged
 from rooms3.camera_rig import CameraRig
 from rooms3.check_camera import absolute
-from rooms3.grasp_retry import GRASP_ATTEMPTS, pick_donor
+from rooms3.grasp_retry import GRASP_ATTEMPTS, AnnotatedRecord, StandoffNudge, pick_donor
 from rooms3.maps import ROBOTS
 from rooms3.rules import pad_name
 from rooms3.steps import release_held
@@ -65,7 +65,7 @@ class MotionWorld(CameraRig):
         self.base_xy = {r: self.data.qpos[c.base_qadr:c.base_qadr + 2] for r, c in self.controllers.items()}
         self.min_margin = {r: math.inf for r in ROBOTS}
         self.substeps = self.loose_ticks = 0
-        self.carrying = self.grasping = self.tracked = None
+        self.carrying = self.grasping = self.tracked = self.focus = None
         self.check_rooms()
 
     def frame(self, rid=None):
@@ -156,8 +156,10 @@ class MotionWorld(CameraRig):
     def witness(self):
         if self.tracked:
             return self.measure(self.tracked)
-        # Lock identity by actual bilateral lift for the whole witness window. No mapped start is consulted.
-        p = max((self.measure(name) for name in self.cargo), key=lambda p: min(p["finger_n"][self.grasping]))
+        # Lock identity by actual bilateral lift for the whole witness window. No mapped start is consulted. Until a body
+        # is locked, the body read is the one the grasping robot's fingers touch, and with no contact the one nearest the
+        # selected camera track (judged.pick), not the first body of the scene.
+        p = judged.pick([self.measure(name) for name in self.cargo], self.grasping, self.focus)
         if criteria.held(p, self.grasping):
             self.tracked = p["body"]
         return p
@@ -175,7 +177,7 @@ def at_home(pose, home):
 class MovePolicy(Policy):
     def __init__(self, world, actor, rid, track=None):
         # track is None for a homing drive, which selects no box.
-        self.w, self.rec, self.actor = world, world.record, actor
+        self.w, self.rec, self.actor = world, AnnotatedRecord(world.record), actor   # attempt_start gets retry_standoff
         self.scene, self.track = world.scene, track
         self.kind = None if track is None else {"red": "red", "blue": "cyan"}[track["colour"]]
         self.stage, self.zoom_reader, self.seen = "pick", None, False
@@ -187,6 +189,8 @@ class MovePolicy(Policy):
         return room == self.trial["donor"] or place in doors.shared_slots_of(self.scene, self.trial["donor"])
 
     def box_survey(self, origin, role):
+        # The survey, selection and aligner are the frozen ones. StandoffNudge adds, on a retry only, the range offset of
+        # rooms3/grasp_retry.py after the aligner has stopped.
         def select(entries):
             matches = [(math.dist(absolute(origin, e["x"], e["y"]), self.track["xy"]), i)
                        for i, e in enumerate(entries) if e["kind"] == self.kind
@@ -196,10 +200,12 @@ class MovePolicy(Policy):
                 if distance <= approach_core.POS_GATE_M:
                     return i
             return None
-        return SurveyApproach(contract, select, survey_fast=True, align_fast=True, approach_visual=True)
+        inner = SurveyApproach(contract, select, survey_fast=True, align_fast=True, approach_visual=True)
+        return StandoffNudge(inner, getattr(self, "attempt", 1), self.kind, self.rec)
 
     def grasp(self, role, attempt):
-        self.w.grasping, self.w.tracked = self.trial[role], None
+        self.attempt = attempt
+        self.w.grasping, self.w.tracked, self.w.focus = self.trial[role], None, self.track["xy"]
         return super().grasp(role, attempt)
 
     def pick(self, role):
@@ -362,7 +368,7 @@ class NativeBackend:
             p.drive(rid, [x - outward*.70, y], face)
             p.drive(rid, [x - outward*layout.RELEASE_STAND, y], face)
         release_held(p, rid)
-        self.w.tracked = self.w.grasping = None
+        self.w.tracked = self.w.grasping = self.w.focus = None
         # Back away and restore the home survey heading for the next measured board.
         home = self.scene["rooms"][rid]["start"]
         try:
@@ -380,4 +386,4 @@ class NativeBackend:
         # Open in place after a failure. Let gravity and contacts determine the next board.
         self.policy.idle(rid, 12, {**self.w.pwm[rid], "1": 2000})
         self.w.record.event("recovery_open", robot=rid, body=self.w.tracked)
-        self.w.tracked = self.w.grasping = None
+        self.w.tracked = self.w.grasping = self.w.focus = None

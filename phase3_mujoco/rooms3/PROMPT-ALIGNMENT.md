@@ -104,7 +104,7 @@
 | 깊이 | 모든 이전 라운드, 2D와 같은 창(100000 토큰, `prompt_env1.history_tokens` 방식) | A | 사용자 지시는 "이전 라운드만, 단 2D 깊이가 다르면 2D를 따르고 무엇을 골랐는지 말하라"였다. 2D 깊이는 이력 전체이므로 2D를 골랐다 |
 | 로봇 범위 | 모든 로봇의 실행 행동 | A | 2D OWN 호출(`00004.json`)도 모든 로봇의 실행 행동을 보낸다 |
 | 거부 줄 | `Not doable now (rejected in the previous round, not carried out):` 아래 이전 라운드의 `rejections`만. 없으면 `none.` | C | 2D에는 다음 라운드에 거부를 알리는 블록이 없다(위 확인 사실). 사용자 요구에 따라 넣었다. 제목과 문구는 2D 재작성 문구의 "not doable now"를 따랐다 |
-| 거부 이유 문구 | `REASON_TEXT`: 사용자가 준 네 문장(`target_not_observed`, `occupied_pad`, `box_not_observed`, `already_at_destination`), `rules.py`의 나머지 코드(`box_claimed`, `pad_reserved`, `not_a_neighbour`), 기록 없음(`unknown`) | C | `rules.resolve`, `rules.plan_round`, `steps.run_step`이 내는 코드 전체 |
+| 거부 이유 문구 | `REASON_TEXT`: 사용자가 준 네 문장(`target_not_observed`, `occupied_pad`, `box_not_observed`, `already_at_destination`), `rules.py`의 나머지 코드(`box_claimed`, `pad_reserved`, `not_a_neighbour`), 기록 없음(`unknown`) | C | `rules.resolve`, `rules.plan_round`, `steps.run_step`이 내는 코드 전체. 단 하나는 프롬프트에 넣지 않는다: `rules.plan_round`의 `box_unmatched`(카메라 트랙에 맞는 기준 몸체가 없음)는 기준 측정에서 나온 판정이라 `planner_adapter._rejection_lines`가 건너뛴다. 로그와 `rejection_reasons`에는 남는다. 계획기는 이 요청을 거부 줄에서도 실행 이력(`ActionN`)에서도 보지 못한다(실행했다가 실패한 파지는 `ActionN`에 나온다). 이 코드도 보이게 하려면 `rules.REFEREE_ONLY_REASONS`에서 빼고 `REASON_TEXT`에 문구를 넣으면 된다 |
 | 모르는 코드 | "not carried out (reason code <코드>)"로 출력한다. 예외를 내지 않는다 | C | 모르는 코드 때문에 클라우드 에피소드가 오류로 끝나면 안 된다 |
 | 위치 | `Current board:` 바로 앞 | C | AGENTS.md 캐시 순서(바뀌지 않는 규칙 → 바뀌는 부분 → 보드). 보드는 항상 맨 끝이다 |
 | 1라운드 | 블록 없음. 프롬프트 바이트가 이전과 같다 | 편차 | 2D는 1라운드에도 제목만 보낸다. 1라운드 프롬프트를 바꾸지 않으려고 뺐다 |
@@ -119,7 +119,7 @@
 
 ### 확인
 
-- 단위 테스트 (`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`): 143개 통과, 3개 건너뜀. 대기 변경으로 11개를 추가했다(직전 판 132개). `test_grasp_retry` 7개 통과. 건너뜀 3개는 `handover` 패키지가 필요한 명령 줄·물리 테스트다(이 환경에는 `handover`가 없다).
+- 단위 테스트 (`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`): 143개 통과, 3개 건너뜀. 대기 변경으로 11개를 추가했다(직전 판 132개). `test_grasp_retry` 27개 통과. 건너뜀 3개는 `handover` 패키지가 필요한 명령 줄·물리 테스트다(이 환경에는 `handover`가 없다).
 - `cloudrun/test_cloudrun`: 29개 통과(PILOT_CELLS 테스트 7개 추가, 직전 판 22개).
 - 돌연변이 5개: 블록 제거, 임무 로봇 호출에서 블록 제거, 루프가 이력을 넘기지 않음, 모든 라운드의 거부를 보냄, 행동 결과를 출력함. 모두 해당 테스트가 실패했다.
 - 1라운드 프롬프트: 시드 0·3·6 × 단일·이중 보드마다 리더, 의도, 로봇 3개, 임무 로봇 3개를 `h1`·`h5`로 렌더링한 96개의 SHA-256이 변경 전과 같다(대기 변경 이전 판의 기록이다. 대기 변경에서 리더·로봇 문구가 바뀌어 다시 세지 않았다. 대기 판 샘플 확인은 아래 `### 확인` 절의 대기 판 항목 참고).
@@ -147,7 +147,7 @@
 
 ## 확인 범위
 
-- 테스트: `tests/test_planner_adapter.py`의 `PromptAlignment` 15개. 목표·표지판 문장, 라벨 형식 줄, 횟수 상한, 라벨만 쓴 빈 응답, 문 규칙의 모드별 문장, 예시 줄, 샘플 보드의 응답(0개 거부, 1단계 물리 수행 가능)을 확인한다. 함께 돈 모듈(`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`)은 143개 통과, 3개 건너뜀(이력 블록 테스트 11개와 대기 테스트 11개 포함, 아래 "실행 이력 블록"의 확인 참고). `test_grasp_retry` 7개 통과. `test_r1`, `test_r2`, `test_r2_motors`, `test_step_budget`은 `cv2`·`handover` 누락으로 가져오기에 실패하며, 변경 전후 같다.
+- 테스트: `tests/test_planner_adapter.py`의 `PromptAlignment` 15개. 목표·표지판 문장, 라벨 형식 줄, 횟수 상한, 라벨만 쓴 빈 응답, 문 규칙의 모드별 문장, 예시 줄, 샘플 보드의 응답(0개 거부, 1단계 물리 수행 가능)을 확인한다. 함께 돈 모듈(`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`)은 143개 통과, 3개 건너뜀(이력 블록 테스트 11개와 대기 테스트 11개 포함, 아래 "실행 이력 블록"의 확인 참고). `test_grasp_retry` 27개 통과. `test_r1`, `test_r2`, `test_r2_motors`, `test_step_budget`은 `cv2`·`handover` 누락으로 가져오기에 실패하며, 변경 전후 같다.
 - 돌연변이 확인: 목표 문장 삭제, 보드를 가운데로 옮김, 할 일 없는 로봇의 라벨 줄 삭제, 문 모드 고정, 의도 설명 문장을 모든 로봇 프롬프트에 넣기, 횟수 상한 삭제, 예시 줄 오류, 라벨 형식·응답 문장 변경 등 14개 변형은 모두 테스트가 실패했고, 원본은 통과했다.
 - 오프라인 CLI (`python3 -m rooms3.episode`, 가짜 모델, 시드 3): 세 구조 모두 완료(5라운드, 3개 배달, 파싱 거부 0). 같은 명령을 e5bde716 트리에서 돌린 로그와 비교하면 `prompt_chars`만 다르다. 가짜 모델은 프롬프트 문구를 읽지 않으므로 이 확인은 회귀 확인이다.
 - 프롬프트 길이: 리더 호출당 약 2.6k자(이전 약 0.6k자), 로봇 호출도 약 4배로 늘었다. 비용 영향은 실제 토큰으로 확인 안 됨.
