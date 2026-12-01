@@ -114,15 +114,16 @@ class Executor:
         for i, speed in enumerate(speeds):
             motor = self.cal.wheels[_wheel_name(i)].motor
             self.board.write_motor(motor, speed)
+            t_w = self.board.clock()
             self.speeds[i] = speed
             if speed:
                 eff_dur = min(MAX_PULSE_DURATION_S, value['duration_s'][i] * scale)
-                self.deadlines[i] = now + eff_dur
+                self.deadlines[i] = t_w + eff_dur
             else:
                 eff_dur = 0.0
                 self.deadlines[i] = None
             effective_durations.append(eff_dur)
-            written.append({'motor': motor, 'speed': speed, 't_write': self.board.clock()})
+            written.append({'motor': motor, 'speed': speed, 't_write': t_w})
         servos = []
         for servo, target, phys_target, clamped, duration, sim_duration, raised in servo_moves:
             self.board.write_servo(servo, phys_target, duration)

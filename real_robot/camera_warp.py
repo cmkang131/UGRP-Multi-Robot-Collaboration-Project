@@ -146,7 +146,14 @@ class SimCameraWarp:
     def warp_image(self, img: np.ndarray) -> np.ndarray:
         if img is None or img.shape[:2] != (self.height, self.width):
             raise ValueError(f'expected ({self.height}, {self.width}) image, got {None if img is None else img.shape}')
-        return cv2.remap(img, self.map_x, self.map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return cv2.remap(
+            img,
+            self.map_x,
+            self.map_y,
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(128, 128, 128),
+        )
 
     def warp_jpeg(self, jpeg: bytes) -> bytes:
         img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)

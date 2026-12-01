@@ -383,11 +383,13 @@ finally:
 
 
 def _ssh_run_python(host: str, script: str, payload: dict, timeout_s: int = 90) -> dict:
+    import base64
+    b64 = base64.b64encode(script.encode('utf-8')).decode('ascii')
     cmd = [
         'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
         'systemctl --user stop ugrp-camera.service 2>/dev/null || true; '
         'pkill -9 -f "[m]asterpi_robot_server.py" 2>/dev/null || true; '
-        'python3 -c ' + json.dumps(script),
+        f'python3 -c "import base64; exec(base64.b64decode({b64!r}).decode())"',
     ]
     res = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, timeout=timeout_s)
     if res.returncode != 0:
@@ -406,6 +408,7 @@ def cmd_sync_runtime(args) -> int:
     """Copy Pi-side runtime modules + robot calibration JSON to `<host>:~/ugrp_sim2real/`."""
     host = args.host
     files = [
+        ROOT / 'real_robot' / 'boards.py',
         ROOT / 'real_robot' / 'calibration.py',
         ROOT / 'real_robot' / 'executor.py',
         ROOT / 'real_robot' / 'camera.py',
