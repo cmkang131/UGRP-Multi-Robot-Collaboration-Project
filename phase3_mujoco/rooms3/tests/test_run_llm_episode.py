@@ -199,6 +199,24 @@ class PlayRound(unittest.TestCase):
         self.assertEqual(log["board_diff"]["remaining_targets"], {"r1": [["red"], []]})
         self.assertEqual((log["physical"]["moved"], log["physical"]["executed_failed"]), (1, 0))
 
+    def test_play_round_gives_the_planner_the_earlier_rounds(self):
+        scene = scene_for()
+        perceived = LogicalWorld(scene).board()
+        prompts = []
+
+        def llm(prompt):
+            prompts.append(prompt)
+            return "nothing to do"
+
+        stub = Stub(scene, snapshot(scene, perceived=perceived, referee=perceived), Path("."))
+        earlier = {"round": 1, "board_text": pa.board_text(scene, perceived), "executed": [],
+                   "rejections": [{"step": 1, "robot": "r2", "colour": "red", "to": "r1", "reason": "occupied_pad"}]}
+        run_llm_episode.play_round(scene, planners.make("leader", scene, llm=llm), stub, 2, horizon=5,
+                                   history=[earlier])
+        self.assertIn(pa.HISTORY_HEADING, prompts[0])
+        self.assertIn("r2 move(red, door[2,1]) (step 1): that door place already has a box.", prompts[0])
+        self.assertEqual(pa.parse_prompt(prompts[0])["board"], pa.parse_board_text(pa.board_text(scene, perceived)))
+
 
 class RoundsLoop(unittest.TestCase):
     def setUp(self):
@@ -263,6 +281,20 @@ class RoundsLoop(unittest.TestCase):
                                          time.monotonic() - 1000.0)
         self.assertEqual((rc, result["status"], result["rounds_used"]), (1, "incomplete", 0))
         self.assertTrue(result["reason"].startswith("budget"))
+
+    def test_each_round_is_given_the_rounds_before_it(self):
+        seen = []
+        planned = iter([canned_round(), canned_round(box=True), canned_round(box=True)])
+
+        def fake_play_round(*args, **kwargs):
+            seen.append(list(kwargs["history"]))   # a copy: rounds_loop keeps appending to the same list
+            return next(planned)
+
+        stub = Stub(self.scene, snapshot(self.scene), self.out)
+        result = {"status": "error", "stage": "execute_rounds"}
+        with patch.object(run_llm_episode, "play_round", side_effect=fake_play_round):
+            run_llm_episode.rounds_loop(self.args(max_rounds=3), self.scene, None, stub, result, time.monotonic())
+        self.assertEqual([len(history) for history in seen], [0, 1, 2])
 
 
 @unittest.skipUnless(HAVE_HANDOVER, "the command line imports check_step, which needs the hand-over package")

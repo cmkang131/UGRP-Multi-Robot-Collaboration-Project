@@ -65,7 +65,7 @@
 | "Earlier robots' lists in this planning round: {}" (`prompt_env1.py:103`, 사용: `matched_protocol.py:152`) | 생략 | A→C | 전송됐으나 rooms3 `per_robot` 호출은 서로의 목록을 보지 않는다(`planners.PerRobot`) |
 | "Avoid conflicts with these lists." (`prompt_env1.py:106`) | 생략 | B | 전송되지 않았고, 피어 목록이 없으므로 해당 없음 |
 | "Current board and doable actions:" (`matched_protocol.py:17`) | "Current board:" | A→C | rooms3 보드에는 가능 행동 목록이 없다. 보드 텍스트 자체는 바꾸지 않았다 |
-| "Earlier executed state and action pairs:" 이력 블록 (`matched_protocol.py:18`) | 생략 | A→C | 전송됐으나 rooms3에는 이력이 없다. 요청 범위 밖이라 미대응 |
+| "Earlier executed state and action pairs:" 이력 블록 (`matched_protocol.py:18`) | 구현 (아래 "실행 이력 블록") | A→C | 처음에는 생략했다. 이후 요청에 따라 넣었다 |
 | "Example#1: {example}" (`prompt_env1.py:112`) | "Example reply:" 블록. 리더 예시는 `r2:`(할 일 없는 로봇) 줄을 포함하고, 로봇 예시는 `move(red, target)` 한 줄 | B→C | 문 예시는 로봇 방마다 다르다. `move(blue, door[1,2])`를 모든 로봇에 보이면 r3에는 `not_your_door`이고, double 보드에서는 r2도 거부된다(`_request`). 그래서 방 번호에 무관한 예시만 남겼다 |
 | (없음) | INTENT_LIMIT: "Each robot then plans at most {horizon} actions, in execution order." | C | 요청된 "각 프롬프트의 로봇당 HORIZON 상한"을 의도 호출에도 쓴다. 파서의 over_horizon 규칙과 맞춘다 |
 | (없음) | 의도 wait의 응답은 `rN:` 줄 (INTENT_NOTE) | C | 리더·로봇과 같은 라벨 빈 응답 규칙. 의도 호출의 `rN: wait` 줄은 의도 호출에서만 쓴다 |
@@ -73,15 +73,75 @@
 | 2D 호출 기록의 system 메시지 "You are a helpful assistant." | 보내지 않음 | A→C | rooms3 `llm_nim`은 user 메시지 하나만 보낸다(`llm_nim.py:198`, 테스트가 확인). 2D 출처 파일은 확인하지 않았다 |
 | INTENT_WRITER, INTENT_FORMAT, INTENT_NOTE | 새 문장 | C | 2D에 없다. deliver·pass·wait를 move 문법으로 풀어 쓰고, 첫 행동 규칙은 `fake_model.alone()`의 동작에 맞췄다 |
 
+## 실행 이력 블록 (2D `Earlier executed state and action pairs:`)
+
+이전 라운드의 결과를 계획기에 알려 주는 블록이다. 구현은 `planner_adapter.feedback_block`이며, 세 구조가 같은 문자열을 받는다.
+
+### 2D가 실제로 보낸 것 (읽기 전용 폴더 `20261127-colab/run/ugrp-nim/` 기준, 줄 번호)
+
+| 항목 | 2D 위치 | 내용 |
+|---|---|---|
+| 제목 | `matched_protocol.py:18` | `HISTORY_HEADING = "Earlier executed state and action pairs:"` |
+| 이력 조립 | `matched_protocol.py:125-127` | `past = state_action_history(...)`, `history = HISTORY_HEADING + "\n" + past` |
+| 배치 | `matched_protocol.py:153` | `state_position == "after"`이면 이력 다음에 보드 |
+| 쌍과 창 | `prompt_env1.py:7-8`, `:14-25` | 토큰은 `ceil(바이트/4)`. 가장 최근의 연속 구간을 시간 순으로 `StateN:`·`ActionN:` 쌍으로, 창 안에서만 |
+| 실행된 것만 기록 | `horizon.py:654-655` | `responses.append(json.dumps(executed_plan))`, `states.append(state)`. `executed_plan`은 실제로 움직인 로봇의 행동이다(`horizon.py:45`) |
+| 거부는 기록하지 않음 | `horizon.py:623-628` | 불가능한 행동이 있으면 그 단계부터 버리고 `return`한다. 이력에 넣지 않는다 |
+| 거부 문구 (같은 라운드의 재작성 턴에만) | `horizon.py:290-298`, `:227`; `matched_protocol.py:38`; `boxnet2.py:147` | "First-step actions are not doable now. Doable actions now: ..."; "Your assigned task for ... is not in the doable action list;"; "Revise your list using the same board and writer assignment." |
+| 가능 행동 목록 | `boxnet2.py:23-30` | 보드의 각 줄에 "I can do [...]". rooms3 보드에는 없다 |
+| 검증 실행 설정 | `runs/small-super/run.json` | `history_method: authors`, `history: _w_only_state_action_history`, `history_window: 100000`, `failed_writer: idle`, `max_stalled_rounds: 3`, `state_position: after` |
+| 실제 전송 예 | `runs/small-super/episodes/1x3_OWN_static_env0/calls/00004.json`의 `messages` 중 user 항목 | 계획 라운드 2, OWN 호출. 이력에 State1·Action1, State2·Action2가 있고, Action은 로봇들의 실행 행동을 한 dict에 담는다 |
+
+확인된 사실: 2D의 다음 라운드 프롬프트에는 실행된 행동과 그 결과 상태만 있다. 거부된 행동은 다음 라운드에 나타나지 않는다. 2D가 같은 거부를 되풀이하지 않게 하는 주된 장치는 보드의 "I can do" 목록이다. rooms3 보드에는 이 목록이 없으므로(`board_text` 설계), 거부 이유를 따로 알려 준다.
+
+### rooms3 이식
+
+| 부분 | rooms3 | 분류 | 이유 |
+|---|---|---|---|
+| 제목 | `Earlier executed state and action pairs:` 그대로 | A | 2D 문구 그대로 |
+| `StateN:` | 그 라운드 시작 때의 카메라 보드(`log["board_text"]`)를 한 줄로 쓴다. BOARD 머리말과 END BOARD 줄은 뺀다 | A→C | 2D는 단계마다 상태를 보낸다. rooms3 기록은 라운드마다다. 한 줄로 쓰는 이유는 `parse_prompt`가 `BOARD 1x3`을 처음 찾는 방식을 깨지 않기 위해서다 |
+| `ActionN:` | 그 라운드에 실제로 실행된 행동을 단계 순서대로 JSON 목록에 담는다. 예: `[{"r1": "move(blue, door[1,2])", "r3": "move(red, target)"}]`. 행동이 없는 단계는 빼고, 행동이 없는 라운드는 `[]` | A→C | 2D의 JSON 행동 dict 형식을 따른다. 행동 결과(moved·failed)는 뺀다(아래 "빠뜨린 것") |
+| 깊이 | 모든 이전 라운드, 2D와 같은 창(100000 토큰, `prompt_env1.history_tokens` 방식) | A | 사용자 지시는 "이전 라운드만, 단 2D 깊이가 다르면 2D를 따르고 무엇을 골랐는지 말하라"였다. 2D 깊이는 이력 전체이므로 2D를 골랐다 |
+| 로봇 범위 | 모든 로봇의 실행 행동 | A | 2D OWN 호출(`00004.json`)도 모든 로봇의 실행 행동을 보낸다 |
+| 거부 줄 | `Not doable now (rejected in the previous round, not carried out):` 아래 이전 라운드의 `rejections`만. 없으면 `none.` | C | 2D에는 다음 라운드에 거부를 알리는 블록이 없다(위 확인 사실). 사용자 요구에 따라 넣었다. 제목과 문구는 2D 재작성 문구의 "not doable now"를 따랐다 |
+| 거부 이유 문구 | `REASON_TEXT`: 사용자가 준 네 문장(`target_not_observed`, `occupied_pad`, `box_not_observed`, `already_at_destination`), `rules.py`의 나머지 코드(`box_claimed`, `pad_reserved`, `not_a_neighbour`), 기록 없음(`unknown`) | C | `rules.resolve`, `rules.plan_round`, `steps.run_step`이 내는 코드 전체 |
+| 모르는 코드 | "not carried out (reason code <코드>)"로 출력한다. 예외를 내지 않는다 | C | 모르는 코드 때문에 클라우드 에피소드가 오류로 끝나면 안 된다 |
+| 위치 | `Current board:` 바로 앞 | C | AGENTS.md 캐시 순서(바뀌지 않는 규칙 → 바뀌는 부분 → 보드). 보드는 항상 맨 끝이다 |
+| 1라운드 | 블록 없음. 프롬프트 바이트가 이전과 같다 | 편차 | 2D는 1라운드에도 제목만 보낸다. 1라운드 프롬프트를 바꾸지 않으려고 뺐다 |
+| 같은 문자열 | 리더 호출 1회, 로봇별 호출, 임무의 의도 호출과 로봇 호출 모두 같은 블록 | C | 공정 비교 요구. 로봇별 호출도 모든 로봇의 이력을 본다(2D OWN과 같다) |
+
+### 빠뜨린 것과 그 이유
+
+- 행동 결과(`moved`, `executed_failed`와 사유 `missed_landing`, `grasp_identity`, 물리 단계 코드): 기준 측정(referee)에서 나온 판정이라 계획기 입력에 넣지 않는다(AGENTS.md: 접촉·성공 판정과 시뮬레이터 상태 금지). 결과는 다음 라운드의 `StateN`(카메라 보드)에 나타난다.
+- 주입된 실패(`failures`, `injected_failure`): 시뮬레이터가 넣은 사건이다. 블록에 넣지 않는다. 주입된 실패는 실행으로 세지 않으므로 `Action` 줄에도 없다.
+- 계획기 문법 거부(`syntax`, `unknown_colour`, `no_such_door`, `not_your_door`, `over_horizon`, `unlabelled`, `unknown_robot`, `not_your_robot`): 요청된 범위(`rejections`) 밖이다. 같은 계획을 되풀이하는 원인이 될 수 있으므로 넣을지는 사용자 결정이 필요하다(확인 안 됨 참고).
+- 거부 사유 `occupied_pad`는 기준 쪽 문 장소 점유에서 나올 수 있다(`rules.py:89`, `steps.py:63`). 사용자가 요청한 문구이므로 넣었다.
+
+### 확인
+
+- 단위 테스트 (`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`): 132개 통과, 3개 건너뜀. 이번 변경으로 11개를 추가했다. 건너뜀 3개는 `handover` 패키지가 필요한 명령 줄·물리 테스트다(이 환경에는 `handover`가 없다).
+- `cloudrun/test_cloudrun`: 22개 통과.
+- 돌연변이 5개: 블록 제거, 임무 로봇 호출에서 블록 제거, 루프가 이력을 넘기지 않음, 모든 라운드의 거부를 보냄, 행동 결과를 출력함. 모두 해당 테스트가 실패했다.
+- 1라운드 프롬프트: 시드 0·3·6 × 단일·이중 보드마다 리더, 의도, 로봇 3개, 임무 로봇 3개를 `h1`·`h5`로 렌더링한 96개의 SHA-256이 변경 전과 같다.
+- 오프라인 CLI (`python3 -m rooms3.episode --structure {leader,per_robot,mission} --seed 3`): 세 구조 모두 완료, 5라운드, 3개 배달, 종료 코드 0. 행동 로그는 이전과 같고 `prompt_chars`만 늘었다. 리더 13087→16478, 로봇별 36786→47217, 임무 55334→68898(5라운드 합계, 가짜 모델 기준). 가짜 모델은 헤더와 보드만 읽으므로 결정은 바뀌지 않는다.
+- 샘플: 2라운드 리더 프롬프트를 실제 호출 경로에서 기록했다(`scratchpad/prompt-round2-sample.txt`). 렌더링 결과와 바이트 단위로 같다.
+
+확인 안 됨:
+
+- 실제 NIM 모델이 블록을 보고 거부된 계획을 되풀이하지 않는지.
+- 실제 토큰 비용. 위 글자 수는 가짜 모델 기준이며, 이력이 라운드마다 늘어나므로 뒤 라운드일수록 비용이 커진다. 한 라운드 깊이로 줄이는 것은 `_history_pairs`의 입력을 `rounds[-1:]`로 바꾸는 한 줄이다.
+- 물리 경로: `run_llm_episode`의 실제 MuJoCo 실행. 이 환경에는 `handover`가 없어 실행하지 않았다. `play_round`와 `rounds_loop`의 전달은 스텁 테스트로만 확인했다.
+- 계획기 문법 거부를 블록에 넣을지 여부(사용자 결정).
+
 ## 다른 파일
 
-- `planners.py`: 변경 없음. 세 구조의 모든 호출이 `_ask`에서 `pa.render_prompt`를 쓴다(`planners.py:29-31`).
+- `planners.py`, `episode.py`, `run_llm_episode.py`: 이력 블록을 전달하는 인자만 추가했다(`feedback`, `history`, 기본값 `None` 또는 빈 튜플). 1라운드의 호출은 이전과 같다. 세 구조의 모든 호출이 `_ask`에서 `pa.render_prompt`를 쓴다(`planners.py:29-31`).
 - `fake_model.py`: 변경 없음. `parse_prompt`가 헤더와 보드를 그대로 읽는다.
 - 파서, `parse_board_text`, 보드 텍스트(`board_text`): 변경 없음. 보드 텍스트는 2D `boxnet2.board_text`(`boxnet2.py:82-89`)와 다르며, 이 차이는 요청에 따라 그대로 두었다.
 
 ## 확인 범위
 
-- 테스트: `tests/test_planner_adapter.py`의 `PromptAlignment` 15개. 목표·표지판 문장, 라벨 형식 줄, 횟수 상한, 라벨만 쓴 빈 응답, 문 규칙의 모드별 문장, 예시 줄, 샘플 보드의 응답(0개 거부, 1단계 물리 수행 가능)을 확인한다. 함께 돈 모듈(`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`)은 115개 통과, 3개 건너뜀. `test_r1`, `test_r2`, `test_r2_motors`, `test_step_budget`은 `cv2`·`handover` 누락으로 가져오기에 실패하며, 변경 전후 같다.
+- 테스트: `tests/test_planner_adapter.py`의 `PromptAlignment` 15개. 목표·표지판 문장, 라벨 형식 줄, 횟수 상한, 라벨만 쓴 빈 응답, 문 규칙의 모드별 문장, 예시 줄, 샘플 보드의 응답(0개 거부, 1단계 물리 수행 가능)을 확인한다. 함께 돈 모듈(`test_llm_nim`, `test_run_llm_episode`, `test_planner_adapter`, `test_planners`, `test_episode`)은 132개 통과, 3개 건너뜀(이력 블록 테스트 11개 포함, 아래 "실행 이력 블록"의 확인 참고). `test_r1`, `test_r2`, `test_r2_motors`, `test_step_budget`은 `cv2`·`handover` 누락으로 가져오기에 실패하며, 변경 전후 같다.
 - 돌연변이 확인: 목표 문장 삭제, 보드를 가운데로 옮김, 할 일 없는 로봇의 라벨 줄 삭제, 문 모드 고정, 의도 설명 문장을 모든 로봇 프롬프트에 넣기, 횟수 상한 삭제, 예시 줄 오류, 라벨 형식·응답 문장 변경 등 14개 변형은 모두 테스트가 실패했고, 원본은 통과했다.
 - 오프라인 CLI (`python3 -m rooms3.episode`, 가짜 모델, 시드 3): 세 구조 모두 완료(5라운드, 3개 배달, 파싱 거부 0). 같은 명령을 e5bde716 트리에서 돌린 로그와 비교하면 `prompt_chars`만 다르다. 가짜 모델은 프롬프트 문구를 읽지 않으므로 이 확인은 회귀 확인이다.
 - 프롬프트 길이: 리더 호출당 약 2.6k자(이전 약 0.6k자), 로봇 호출도 약 4배로 늘었다. 비용 영향은 실제 토큰으로 확인 안 됨.

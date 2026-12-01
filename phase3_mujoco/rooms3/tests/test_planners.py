@@ -67,6 +67,32 @@ class CallsPerRound(unittest.TestCase):
             self.assertTrue(all(c["prompt_chars"] > len(self.block) for c in calls), name)
 
 
+class EarlierRoundsText(unittest.TestCase):
+    """Every call of a round gets the same earlier-rounds text, whatever the structure (PROMPT-ALIGNMENT.md)."""
+
+    def setUp(self):
+        self.scene = scene_map(3, "single")
+        self.block = start_block(self.scene)
+        earlier = {"round": 1, "board_text": self.block, "executed": [],
+                   "rejections": [{"step": 1, "robot": "r1", "colour": "red", "to": "target",
+                                   "reason": "target_not_observed"}]}
+        self.feedback = pa.feedback_block(self.scene, [earlier])
+
+    def test_each_structure_sends_the_same_block_in_every_call(self):
+        for name in planners.STRUCTURES:
+            recorder = Recorder()
+            _, _, calls = planners.make(name, self.scene, llm=recorder).plan(self.block, feedback=self.feedback)
+            self.assertEqual(len(recorder.prompts), len(calls), name)
+            for prompt in recorder.prompts:
+                self.assertIn(self.feedback, prompt, name)
+
+    def test_without_feedback_no_call_has_the_block(self):
+        for name in planners.STRUCTURES:
+            recorder = Recorder()
+            planners.make(name, self.scene, llm=recorder).plan(self.block)
+            self.assertFalse(any(pa.HISTORY_HEADING in prompt for prompt in recorder.prompts), name)
+
+
 class Prompts(unittest.TestCase):
     def setUp(self):
         self.scene = scene_map(3, "single")

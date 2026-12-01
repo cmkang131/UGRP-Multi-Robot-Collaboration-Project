@@ -31,6 +31,7 @@ Room and door numbers come from the map's room order: room n is the n-th room, r
 The prompt wording (render_prompt) is ported from the 2D BoxNet2 prompts; see PROMPT-ALIGNMENT.md.
 """
 from dataclasses import dataclass
+import json
 import re
 
 from rooms3 import doors
@@ -98,6 +99,23 @@ INTENT_RE = re.compile(r"^(r\d+)\s*:\s*(?:(deliver|pass)\s+(%s)|(wait))$" % "|".
 ROOM_RE = re.compile(r"^ROOM (\d+) \(robot (r\d+)\): floor boxes: (.*) \| sign wants: (.*)$")
 DOOR_RE = re.compile(r"^DOOR door\[(\d+),(\d+)\][^:]*: (.*)$")
 DELIVERED_RE = re.compile(r"^DELIVERED: (.*)$")
+# Earlier rounds, ported from the 2D matched prompt of the verified BoxNet2 run (matched_protocol.HISTORY_HEADING,
+# prompt_env1.state_action_history, run.json history_window 100000). Sources and changes: PROMPT-ALIGNMENT.md.
+HISTORY_HEADING = "Earlier executed state and action pairs:"
+HISTORY_WINDOW = 100000   # tokens, counted as prompt_env1.history_tokens counts them
+REJECTED_HEADING = "Not doable now (rejected in the previous round, not carried out):"
+NO_REJECTIONS = "none."
+# Plain-English meaning of each step-level rejection code (rules.resolve, rules.plan_round, steps.run_step).
+REASON_TEXT = {
+    "target_not_observed": "the sign in that robot's room does not want that colour (or is not seen)",
+    "occupied_pad": "that door place already has a box",
+    "box_not_observed": "no box of that colour is seen where the robot can reach",
+    "already_at_destination": "the box is already there",
+    "box_claimed": "the boxes of that colour in reach are already taken by other robots in this step",
+    "pad_reserved": "another robot sets a box on that door place in this step",
+    "not_a_neighbour": "that door place is not next to this robot's room",
+    "unknown": "the reason was not recorded",
+}
 
 
 @dataclass(frozen=True)
@@ -302,12 +320,78 @@ def plan_note(horizon):
             "another planning round continues from the new state.")
 
 
-def render_prompt(role, board, *, robot=None, horizon=HORIZON, intent=None):
+def history_tokens(text):
+    """prompt_env1.history_tokens: about one token per four bytes."""
+    return (len(text.encode("utf-8")) + 3) // 4
+
+
+def _state_line(board_block):
+    """A round's board on one line. The BOARD header is left out so that parse_prompt still finds the real board."""
+    parts = (line.strip() for line in board_block.splitlines())
+    return "; ".join(p for p in parts if p and not p.startswith(BOARD_HEADER) and p != "END BOARD")
+
+
+def _action_text(scene, robot, entry):
+    """A logged request in the planner's own syntax: move(colour, target), or move(colour, door[a,b]) with the robot's
+    room number first (valid in both door modes). Room numbers follow board_text: the n-th room is number n."""
+    colour, dest = entry["colour"], entry["to"]
+    if dest == "target":
+        return f"move({colour}, target)"
+    names = room_names(scene)
+    return f"move({colour}, door[{names.index(robot) + 1},{names.index(dest) + 1}])"
+
+
+def _executed_steps(scene, log):
+    """The round's executed actions as 2D joint objects: one dict per step that ran an action, in step order. Outcomes
+    are left out: moved or failed comes from the referee's measurement (AGENTS.md), and the next board shows the result."""
+    steps = {}
+    for entry in log["executed"]:
+        steps.setdefault(entry["step"], {})[entry["robot"]] = _action_text(scene, entry["robot"], entry)
+    return [steps[step] for step in sorted(steps)]
+
+
+def _history_pairs(scene, rounds):
+    """prompt_env1.state_action_history over the rounds: the newest contiguous suffix of StateN/ActionN pairs, in order,
+    keeping whole pairs inside HISTORY_WINDOW tokens."""
+    past = ""
+    for log in reversed(rounds):
+        n = log["round"]
+        candidate = (f"State{n}: {_state_line(log['board_text'])}\n"
+                     f"Action{n}: {json.dumps(_executed_steps(scene, log))}\n\n") + past
+        if history_tokens(candidate) >= HISTORY_WINDOW:
+            break
+        past = candidate
+    return past
+
+
+def _rejection_lines(scene, log):
+    """The round's rejections with their reasons in plain words. An unknown code is printed, not refused."""
+    lines = []
+    for entry in log["rejections"]:
+        robot, reason = entry["robot"], entry["reason"]
+        meaning = REASON_TEXT.get(reason, f"not carried out (reason code {reason})")
+        lines.append(f"{robot} {_action_text(scene, robot, entry)} (step {entry['step']}): {meaning}.")
+    return lines or [NO_REJECTIONS]
+
+
+def feedback_block(scene, rounds):
+    """The earlier rounds as text for one planner call, or None before the first round (so round 1's prompt is the same
+    as before). Every call of a round gets this same text: the executed history of all earlier rounds (the 2D depth),
+    then the rejections of the previous round only (2D shows no rejections; see PROMPT-ALIGNMENT.md)."""
+    if not rounds:
+        return None
+    body = [HISTORY_HEADING, *_history_pairs(scene, rounds).rstrip("\n").splitlines(), "", REJECTED_HEADING,
+            *_rejection_lines(scene, rounds[-1])]
+    return "\n".join(body)
+
+
+def render_prompt(role, board, *, robot=None, horizon=HORIZON, intent=None, feedback=None):
     """The text of one planner call, in this order: the ROLE and HORIZON lines, the rules (the same text for every call
-    of a role and horizon), the call's own lines (the ROBOT line, and for a mission robot the INTENT note and line), and
-    the board last. The rules come before the per-call values so the prompt prefix can be cached (AGENTS.md).
+    of a role and horizon), the call's own lines (the ROBOT line, and for a mission robot the INTENT note and line), the
+    earlier rounds (feedback, from feedback_block, when given), and the board last. The rules come before the per-call
+    values so the prompt prefix can be cached (AGENTS.md).
     parse_prompt relies on the ROLE, ROBOT, HORIZON and INTENT keys starting their lines exactly, and on the BOARD
-    header appearing once; no rule line may start with those keys.
+    header appearing once; no rule line or feedback line may start with those keys or contain the BOARD header.
     """
     if role not in ROLES:
         raise ValueError(f"unknown role: {role!r}")
@@ -330,7 +414,10 @@ def render_prompt(role, board, *, robot=None, horizon=HORIZON, intent=None):
         lines.append(f"ROBOT: {robot}")
     if intent is not None:
         lines.append(f"INTENT: {intent}")
-    lines += [BREVITY, FINAL, BOARD_HEADING, board]
+    lines += [BREVITY, FINAL]
+    if feedback:
+        lines.append(feedback)
+    lines += [BOARD_HEADING, board]
     return "\n".join(lines)
 
 

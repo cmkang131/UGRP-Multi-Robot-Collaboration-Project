@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from rooms3 import episode, faults
+from rooms3 import episode, fake_model, faults, planner_adapter as pa
 
 SEEDS = (0, 3, 6)
 MODES = ("single", "double")
@@ -44,6 +44,33 @@ class Completion(unittest.TestCase):
                 for structure in STRUCTURES:
                     result, _ = run(seed, mode, structure)
                     self.assertTrue(result["completed"], (seed, mode, structure))
+
+
+class EarlierRoundsInTheLoop(unittest.TestCase):
+    """Round 1 gets no earlier-rounds block; every later round gets one, the same in each call of the round."""
+
+    def test_each_later_round_carries_the_block_for_every_structure(self):
+        for structure in STRUCTURES:
+            prompts = []
+
+            def llm(prompt):
+                prompts.append(prompt)
+                return fake_model.reply(prompt)
+
+            result, _ = run(3, "single", structure, llm=llm)
+            self.assertGreaterEqual(result["rounds_used"], 2, structure)
+            start = 0
+            for log in result["rounds"]:
+                round_prompts = prompts[start:start + log["calls"]["count"]]
+                start += log["calls"]["count"]
+                self.assertEqual(len(round_prompts), CALLS_PER_ROUND[structure], (structure, log["round"]))
+                texts = {p[p.index(pa.HISTORY_HEADING):p.index("Current board:")] if pa.HISTORY_HEADING in p else None
+                         for p in round_prompts}
+                if log["round"] == 1:
+                    self.assertEqual(texts, {None}, structure)
+                else:
+                    self.assertEqual(len(texts), 1, (structure, log["round"]))
+                    self.assertIsNotNone(next(iter(texts)), (structure, log["round"]))
 
 
 class Invariants(unittest.TestCase):

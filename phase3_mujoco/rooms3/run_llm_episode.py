@@ -147,12 +147,13 @@ class Physical:
         return episode.summarize(pa.room_names(self.scene), requests, result["actions"], step)
 
 
-def play_round(scene, planner, physical, round_no, *, horizon):
-    """One round: the planner reads the camera board, the steps run physically, and the referee board gives the diff."""
+def play_round(scene, planner, physical, round_no, *, horizon, history=()):
+    """One round: the planner reads the camera board (and the earlier rounds in history), the steps run physically, and
+    the referee board gives the diff."""
     physical.round_no, physical.files = round_no, []
     before = physical.snap["referee"]
     sim_start = physical.sim_s()
-    plans, log = episode.start_round(scene, planner, physical.snap["perceived"], round_no)
+    plans, log = episode.start_round(scene, planner, physical.snap["perceived"], round_no, history)
     episode.run_steps(plans, log, horizon, physical.step)
     log["board_diff"] = episode.board_diff(before, physical.snap["referee"])
     log["physical"] = round_outcomes(log, sim_start, physical.sim_s(), physical.files)
@@ -189,7 +190,7 @@ def rounds_loop(args, scene, planner, physical, result, started):
             stop = "budget: the next round may not finish inside the budget"
             break
         began = time.monotonic()
-        log = play_round(scene, planner, physical, round_no, horizon=args.horizon)
+        log = play_round(scene, planner, physical, round_no, horizon=args.horizon, history=rounds)
         last_round_s = time.monotonic() - began
         rounds.append(log)
         write_json(write_dir / f"round-{round_no:02d}.json", log)

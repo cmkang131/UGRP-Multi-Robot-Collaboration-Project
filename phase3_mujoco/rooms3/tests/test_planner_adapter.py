@@ -376,5 +376,102 @@ class PromptAlignment(unittest.TestCase):
         self.assertEqual(plans["r3"], [])
 
 
+class EarlierRounds(unittest.TestCase):
+    """The earlier-rounds block: 2D's executed history ported to rooms3 (PROMPT-ALIGNMENT.md, executed-history section)."""
+
+    def setUp(self):
+        self.scene = scene_map(mode="single")
+        first = board(self.scene, sample_boxes("single"), SAMPLE_REMAINING)
+        second = board(self.scene, [{"id": "b", "colour": "blue", "pad": "door_r1_r2"}], SAMPLE_REMAINING)
+        # Round 1 moved a blue box onto door[1,2] (the outcome must not be printed) and r1's blue was refused.
+        self.first = {"round": 1, "board_text": pa.board_text(self.scene, first),
+                      "executed": [{"step": 1, "robot": "r1", "colour": "blue", "to": "r2", "outcome": "moved",
+                                    "reason": None, "box": "b"}],
+                      "rejections": [{"step": 1, "robot": "r1", "colour": "blue", "to": "target",
+                                      "reason": "target_not_observed"}]}
+        # Round 2 executed nothing; r2's red toward door[2,1] was refused because that place is full.
+        self.second = {"round": 2, "board_text": pa.board_text(self.scene, second), "executed": [],
+                       "rejections": [{"step": 1, "robot": "r2", "colour": "red", "to": "r1",
+                                       "reason": "occupied_pad"}]}
+
+    def test_round_one_has_no_block_and_its_prompt_is_unchanged(self):
+        block = pa.board_text(self.scene, board(self.scene, sample_boxes("single"), SAMPLE_REMAINING))
+        self.assertIsNone(pa.feedback_block(self.scene, []))
+        for role, kwargs in (("leader", {}), ("intent", {}), ("robot", {"robot": "r1"})):
+            prompt = pa.render_prompt(role, block, **kwargs)
+            self.assertNotIn(pa.HISTORY_HEADING, prompt, role)
+            self.assertEqual(prompt, pa.render_prompt(role, block, feedback=None, **kwargs), role)
+
+    def test_the_block_gives_each_earlier_round_and_only_the_previous_rounds_rejections(self):
+        self.assertEqual(pa.feedback_block(self.scene, [self.first]), "\n".join([
+            "Earlier executed state and action pairs:",
+            "State1: ROOM 1 (robot r1): floor boxes: red | sign wants: red; ROOM 2 (robot r2): floor boxes: none | "
+            "sign wants: none; ROOM 3 (robot r3): floor boxes: blue | sign wants: blue, red; DOOR door[1,2]: blue; "
+            "DOOR door[2,3]: empty; DELIVERED: red",
+            'Action1: [{"r1": "move(blue, door[1,2])"}]',
+            "",
+            "Not doable now (rejected in the previous round, not carried out):",
+            "r1 move(blue, target) (step 1): the sign in that robot's room does not want that colour (or is not seen).",
+        ]))
+        self.assertEqual(pa.feedback_block(self.scene, [self.first, self.second]), "\n".join([
+            "Earlier executed state and action pairs:",
+            "State1: ROOM 1 (robot r1): floor boxes: red | sign wants: red; ROOM 2 (robot r2): floor boxes: none | "
+            "sign wants: none; ROOM 3 (robot r3): floor boxes: blue | sign wants: blue, red; DOOR door[1,2]: blue; "
+            "DOOR door[2,3]: empty; DELIVERED: red",
+            'Action1: [{"r1": "move(blue, door[1,2])"}]',
+            "",
+            "State2: ROOM 1 (robot r1): floor boxes: none | sign wants: red; ROOM 2 (robot r2): floor boxes: none | "
+            "sign wants: none; ROOM 3 (robot r3): floor boxes: none | sign wants: blue, red; DOOR door[1,2]: blue; "
+            "DOOR door[2,3]: empty; DELIVERED: none",
+            "Action2: []",
+            "",
+            "Not doable now (rejected in the previous round, not carried out):",
+            "r2 move(red, door[2,1]) (step 1): that door place already has a box.",
+        ]))
+
+    def test_a_round_with_nothing_to_report_still_gets_its_block(self):
+        quiet = dict(self.second, rejections=[])
+        text = pa.feedback_block(self.scene, [quiet])
+        self.assertTrue(text.startswith(pa.HISTORY_HEADING + "\n"))
+        self.assertTrue(text.endswith("Not doable now (rejected in the previous round, not carried out):\nnone."))
+
+    def test_every_rejection_code_of_the_rules_has_its_plain_meaning(self):
+        self.assertEqual(pa.REASON_TEXT["target_not_observed"],
+                         "the sign in that robot's room does not want that colour (or is not seen)")
+        self.assertEqual(pa.REASON_TEXT["occupied_pad"], "that door place already has a box")
+        self.assertEqual(pa.REASON_TEXT["box_not_observed"], "no box of that colour is seen where the robot can reach")
+        self.assertEqual(pa.REASON_TEXT["already_at_destination"], "the box is already there")
+        rules_codes = {"box_not_observed", "box_claimed", "target_not_observed", "not_a_neighbour",
+                       "already_at_destination", "occupied_pad", "pad_reserved"}
+        self.assertLessEqual(rules_codes, set(pa.REASON_TEXT))
+        for code, text in pa.REASON_TEXT.items():
+            log = dict(self.first, rejections=[{"step": 1, "robot": "r1", "colour": "red", "to": "target",
+                                                "reason": code}])
+            self.assertIn(text + ".", pa.feedback_block(self.scene, [log]), code)
+
+    def test_an_unknown_code_is_printed_not_refused(self):
+        log = dict(self.first, rejections=[{"step": 1, "robot": "r1", "colour": "red", "to": "target",
+                                            "reason": "novel_code"}])
+        self.assertIn("r1 move(red, target) (step 1): not carried out (reason code novel_code).",
+                      pa.feedback_block(self.scene, [log]))
+
+    def test_every_prompt_kind_carries_the_block_before_the_board_and_the_real_board_still_parses(self):
+        block = pa.board_text(self.scene, board(self.scene, [], SAMPLE_REMAINING))
+        feedback = pa.feedback_block(self.scene, [self.first, self.second])
+        for line in feedback.splitlines():
+            self.assertFalse(line.startswith(("ROLE: ", "ROBOT: ", "HORIZON: ", "INTENT: ")), line)
+            self.assertNotIn("BOARD 1x3", line)
+        cases = (("leader", {}), ("intent", {}), ("robot", {"robot": "r1"}),
+                 ("robot", {"robot": "r2", "intent": "pass blue"}))
+        for role, kwargs in cases:
+            prompt = pa.render_prompt(role, block, feedback=feedback, **kwargs)
+            self.assertIn(feedback, prompt, role)
+            self.assertLess(prompt.index(feedback), prompt.index("Current board:"), role)
+            self.assertTrue(prompt.endswith(block), role)
+            self.assertEqual(prompt.count("BOARD 1x3"), 1, role)
+            parsed = pa.parse_prompt(prompt)
+            self.assertEqual((parsed["role"], parsed["board"]), (role, pa.parse_board_text(block)), role)
+
+
 if __name__ == "__main__":
     unittest.main()
