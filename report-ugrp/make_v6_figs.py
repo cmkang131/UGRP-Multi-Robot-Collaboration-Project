@@ -98,13 +98,18 @@ V = [("팀장\n16k", CL, 3, 12, 818), ("팀장\n16k 반복", CL, 1, 12, 2532),
      ("팀장\n24k", "#7FB3EE", 12, 12, 180),
      ("팀장\n32k", "#0B4F9C", 12, 12, 151),
      ("나누기\n16k", CT, 12, 12, 736), ("로봇별\n16k", CO, 12, 12, 950), ("방침형\n16k", "#8E44AD", 12, 12, 604)]
+# map-bootstrap 95% CI of tokens per success (per_episode_super12-20261202-0125.csv); None = no per-episode data
+CI = {0: (358, 2780), 2: (116, 182), 3: (174, 220), 5: (121, 181), 6: (597, 875), 7: (834, 1076), 8: (498, 720)}
 fig, axs = plt.subplots(1, 2, figsize=(7.0, 2.4), gridspec_kw={"width_ratios": [1, 1]})
 for i, (lab, c, k, n, t) in enumerate(V):
     p, lo, hi = wil(k, n)
     axs[0].bar(i, p, 0.62, color=c, zorder=2)
     axs[0].errorbar(i, p, yerr=[[p - lo], [hi - p]], color="#333", lw=0.6, capsize=1.2, zorder=3)
     axs[0].text(i, hi + 0.02, f"{k}/{n}", ha="center", fontsize=6)
-    axs[1].bar(i, t, 0.62, color=c, zorder=2); axs[1].text(i, t + 40, f"{t}k", ha="center", fontsize=6)
+    axs[1].bar(i, t, 0.62, color=c, zorder=2)
+    ci = CI.get(i)
+    if ci: axs[1].errorbar(i, t, yerr=[[t - ci[0]], [ci[1] - t]], color="#333", lw=0.6, capsize=1.2, zorder=3)
+    axs[1].text(i, min((ci[1] if ci else t), 2700) + 40, f"{t}k", ha="center", fontsize=6)
 for ax in axs:
     ax.set_xticks(range(len(V))); ax.set_xticklabels([v[0].replace("\n"," ") for v in V], fontsize=7, rotation=35, ha="right")
     ax.grid(axis="y", color="#E3E5E8", lw=0.5, zorder=0)
