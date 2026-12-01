@@ -22,7 +22,7 @@ def bar(ax, x, k, n, color, w):
     p, lo, hi = wil(k, n)
     ax.bar(x, p, w, color=color, zorder=2)
     ax.errorbar(x, p, yerr=[[p - lo], [hi - p]], color="#333", lw=0.6, capsize=1.2, zorder=3)
-    ax.text(x, hi + 0.03, f"{k}/{n}", ha="center", fontsize=5.2, rotation=90, va="bottom")
+    ax.text(x, hi + 0.03, f"{k}/{n}", ha="center", fontsize=6, rotation=90, va="bottom")
 
 
 # ---------- Fig: scale (grouped bars) ----------
@@ -105,7 +105,7 @@ for i, (lab, c, k, n, t) in enumerate(V):
     axs[0].text(i, hi + 0.02, f"{k}/{n}", ha="center", fontsize=6)
     axs[1].bar(i, t, 0.62, color=c, zorder=2); axs[1].text(i, t + 40, f"{t}k", ha="center", fontsize=6)
 for ax in axs:
-    ax.set_xticks(range(len(V))); ax.set_xticklabels([v[0].replace("\n"," ") for v in V], fontsize=6, rotation=35, ha="right")
+    ax.set_xticks(range(len(V))); ax.set_xticklabels([v[0].replace("\n"," ") for v in V], fontsize=7, rotation=35, ha="right")
     ax.grid(axis="y", color="#E3E5E8", lw=0.5, zorder=0)
 axs[0].set_ylim(0, 1.1); axs[0].set_yticks([0, 0.5, 1]); axs[0].set_ylabel("성공률"); axs[0].set_title("(a) 성공 (지도 0–11)", fontsize=8)
 axs[1].set_ylim(0, 2800); axs[1].set_ylabel("성공 판당 출력 토큰 (천)"); axs[1].set_title("(b) 비용", fontsize=8)
