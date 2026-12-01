@@ -96,6 +96,7 @@ fig.savefig(os.path.join(FIG, "fig6_trunc.pdf"), bbox_inches="tight"); plt.close
 V = [("팀장\n16k", CL, 3, 12, 818), ("팀장\n16k 반복", CL, 1, 12, 2532),
      ("팀장 16k\n생각 8k", CL, 12, 12, 149), ("팀장 16k\n한 걸음", CL, 12, 12, 196),
      ("팀장\n24k", "#7FB3EE", 12, 12, 180),
+     ("팀장\n32k", "#0B4F9C", 12, 12, 151),
      ("나누기\n16k", CT, 12, 12, 736), ("로봇별\n16k", CO, 12, 12, 950), ("방침형\n16k", "#8E44AD", 12, 12, 604)]
 fig, axs = plt.subplots(1, 2, figsize=(7.0, 2.4), gridspec_kw={"width_ratios": [1, 1]})
 for i, (lab, c, k, n, t) in enumerate(V):
