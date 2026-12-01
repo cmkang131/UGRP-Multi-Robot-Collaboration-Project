@@ -42,3 +42,92 @@ def test_obstacles_on_the_near_side_veto_the_step():
     opening = door()
     assert blocked(opening, [[.1,.03]], 'right', np.array([.06,0.]))
     assert not blocked(opening, [[.34,.03]], 'right', np.array([.06,0.]))
+
+
+def test_corrects_four_degrees_even_at_the_requested_distance():
+    move = choose_step(door(heading=math.radians(-4.1), distance=.197),
+                       VisibleProjection(), .195)
+    assert move[0] == 'rotate-right'
+
+
+@pytest.mark.parametrize('door_present', [False, True])
+def test_one_run_searches_aligns_and_stops(monkeypatch, tmp_path, door_present):
+    import json
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import run_ras1_door_approach as runner
+
+    pose = {3:740, 4:2320, 5:1320, 6:1500}
+    moves, stops, camera_commands = [], [], []
+    class Camera:
+        def set(self, *_):
+            pass
+
+        def read(self):
+            return True, np.full((480, 640, 3), 120, dtype=np.uint8)
+
+        def release(self):
+            pass
+
+    class Servo:
+        def write_servo(self, joint, value, _duration):
+            pose[joint] = value
+            camera_commands.append((joint, value))
+
+    states = [
+        door(heading=-.47, distance=.45, lateral=-.08),
+        door(heading=math.radians(-4.1), distance=.31, lateral=.05),
+        door(heading=math.radians(-.8), distance=.31, lateral=.05),
+        door(heading=math.radians(-.8), distance=.31, lateral=.014),
+        door(heading=math.radians(-.8), distance=.224, lateral=.014),
+    ]
+
+    def simulate_geometry(_images, _projection):
+        if not door_present or (not moves and pose[6] != 1170):
+            raise ValueError('no visible door')
+        if len(moves) == 4 and pose[3] == 740:
+            raise ValueError('door feet left the frame')
+        return dict(states[len(moves)], width_m=.19)
+
+    driver = SimpleNamespace(
+        ControlError=RuntimeError,
+        MotorTransport=object,
+        ServoTransport=Servo,
+        load_pose_state=lambda: dict(pose),
+        acquire_actuator_lease=lambda **_: nullcontext(),
+        stop_all=lambda _, context: stops.append(context),
+        probe_hardware=lambda: {'battery_mv': 7550},
+        drive_speeds=lambda action, _: action,
+        _run_motion=lambda _, action, __: moves.append((action,pose[6])),
+    )
+    monkeypatch.setitem(sys.modules, 'masterpi_control', driver)
+    monkeypatch.setattr(runner.socket, 'gethostname', lambda: 'ras1')
+    monkeypatch.setattr(runner.cv2, 'VideoCapture', lambda *_: Camera())
+    monkeypatch.setattr(runner, 'CameraProjection', lambda *_: VisibleProjection())
+    monkeypatch.setattr(runner, 'geometry', simulate_geometry)
+    monkeypatch.setattr(runner, 'obstacle_points', lambda *_: [])
+    monkeypatch.setattr(runner.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(runner.signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(runner.signal, 'alarm', lambda *_: None)
+    lens = tmp_path/'lens.json'
+    lens.write_text('{}')
+    args = SimpleNamespace(output=tmp_path/'run', runtime=tmp_path,
+                           lens=lens, stop_distance_cm=22., move=True)
+
+    assert runner.run(args) is not door_present
+    result = json.loads((args.output/'result.json').read_text())
+    assert result['stopped']
+    assert stops[-1] == 'door-approach-final'
+    assert pose[6] == 1500
+    if not door_present:
+        assert not moves
+        assert result['status'] == 'hold'
+        assert not result['observations']
+        return
+    assert moves == [(key,1500) for key in ('rotate-right','rotate-right','forward','right')]
+    assert (3,650) in camera_commands
+    assert abs(result['observations'][-1]['heading_deg']) < 2.
+    assert result['observations'][-1]['label'].startswith('finish-')
+    assert result['status'] == 'in_front_of_door'
