@@ -12,6 +12,11 @@ import math
 
 from rooms3 import doors
 
+# plan_round's rejection for a camera track that no referee body matches. The reason comes from the referee, so it stays
+# in the logs and out of the planner's prompt (planner_adapter._rejection_lines skips these codes).
+UNMATCHED = "box_unmatched"
+REFEREE_ONLY_REASONS = frozenset({UNMATCHED})
+
 
 def pad_name(scene, rid, dest):
     """Place a request sets a box down on, or None for a delivery or a non-neighbour destination."""
@@ -74,6 +79,11 @@ def plan_round(scene, before, requests, identify, robots):
     start its motor stage to the perceived track it selected. `identify(track, truth)` names the body the referee
     associates with that track. Two robots never select the same track in one step, and two never set down on the
     same place in one step (the second is `pad_reserved`; the motor stage re-checks the place as well).
+
+    A track that identify() cannot tie to any body is rejected as `box_unmatched` before any motor stage runs. In the
+    2026-11-30 cloud pilot every such track (17 moves, none moved) lay 5-12 cm from a box the referee had already
+    delivered (16 times r3's red box, 5 cm from the wall) that the camera board still showed undelivered on the floor:
+    the robot drove to that box and made up to four grasp attempts on it.
     """
     rows, assignments, claimed, reserved = {}, {}, set(), set()
     for rid in robots:
@@ -94,7 +104,11 @@ def plan_round(scene, before, requests, identify, robots):
             continue
         # The referee associates body identity only after the own camera has selected a track.
         # The motor backend receives just the observed track. Finger contact identifies the lifted body.
-        row.update(track=track, expected_body=identify(track, before["referee"]))
+        expected = identify(track, before["referee"])
+        row.update(track=track, expected_body=expected)
+        if expected is None:
+            row["reason"] = UNMATCHED   # nothing the referee counts as a free box stands where the camera saw one
+            continue
         assignments[rid] = track
         claimed.add(track["id"])
         if name:

@@ -94,6 +94,42 @@ class Cells(unittest.TestCase):
         self.assertEqual(worker.cell_name("leader", 0.2), "leader-p20")
         self.assertEqual(worker.cell_name("per_robot", 0.0), "per_robot-p00")
 
+    def test_without_pilot_cells_the_folder_names_are_the_pilot_names(self):
+        self.assertEqual([worker.cell_label({}, i, 6) for i in range(6)],
+                         ["leader-p00", "leader-p20", "per_robot-p00", "per_robot-p20", "mission-p00", "mission-p20"])
+
+    def test_pilot_cells_give_each_task_its_listed_cell_in_order(self):
+        env = {"PILOT_CELLS": "leader:0,leader:0,per_robot:0,per_robot:0,mission:0,mission:0"}
+        self.assertEqual([worker.cell_for(env, i, 6) for i in range(6)],
+                         [("leader", 0.0), ("leader", 0.0), ("per_robot", 0.0), ("per_robot", 0.0),
+                          ("mission", 0.0), ("mission", 0.0)])
+
+    def test_a_repeated_pilot_cell_gets_a_letter_so_every_folder_name_is_unique(self):
+        env = {"PILOT_CELLS": "leader:0,leader:0,per_robot:0,per_robot:0,mission:0,mission:0"}
+        names = [worker.cell_label(env, i, 6) for i in range(6)]
+        self.assertEqual(names, ["leader-p00-a", "leader-p00-b", "per_robot-p00-a", "per_robot-p00-b",
+                                 "mission-p00-a", "mission-p00-b"])
+        self.assertEqual(len(set(names)), 6)
+
+    def test_a_cell_listed_once_keeps_the_plain_name_and_spellings_of_one_fail_p_are_one_cell(self):
+        env = {"PILOT_CELLS": "leader:0.20,leader:0.2,mission:0"}
+        self.assertEqual([worker.cell_label(env, i, 3) for i in range(3)], ["leader-p20-a", "leader-p20-b", "mission-p00"])
+
+    def test_two_fail_p_values_that_round_to_one_percent_still_get_different_names(self):
+        env = {"PILOT_CELLS": "leader:0.2,leader:0.204"}
+        self.assertEqual([worker.cell_label(env, i, 2) for i in range(2)], ["leader-p20-a", "leader-p20-b"])
+
+    def test_pilot_cells_refuse_a_bad_list_and_a_clash_with_one_task_settings(self):
+        cases = [({"PILOT_CELLS": "leader:0,leader:0"}, 0, 6),         # two cells for six tasks
+                 ({"PILOT_CELLS": "leader"}, 0, 1),                    # no colon
+                 ({"PILOT_CELLS": "leader:0,,per_robot:0"}, 0, 3),     # an empty item
+                 ({"PILOT_CELLS": "x:0"}, 0, 1),                       # unknown structure
+                 ({"PILOT_CELLS": "leader:2"}, 0, 1),                  # fail_p out of range
+                 ({"PILOT_CELLS": "leader:0", "STRUCTURE": "leader", "FAIL_P": "0"}, 0, 1)]
+        for env, index, count in cases:
+            with self.subTest(env=env, index=index, count=count), self.assertRaises(ValueError):
+                worker.cell_for(env, index, count)
+
 
 class Environment(unittest.TestCase):
     def setUp(self):
@@ -214,6 +250,17 @@ class Task(unittest.TestCase):
             _, parent = self.run_one(env, FakeChild("completed"))
             prefixes.add(parent.uploads[0][1].rsplit("/", 1)[0])
         self.assertEqual(len(prefixes), 6)
+
+    def test_repeated_pilot_cells_still_write_six_different_prefixes(self):
+        cells = "leader:0,leader:0,per_robot:0,per_robot:0,mission:0,mission:0"
+        prefixes = set()
+        for index in range(6):
+            env = base_env(self.key_file, CLOUD_RUN_TASK_INDEX=str(index), PILOT_CELLS=cells)
+            _, parent = self.run_one(env, FakeChild("completed"))
+            prefixes.add(parent.uploads[0][1].rsplit("/", 1)[0])
+        self.assertEqual(prefixes, {f"rooms3-llm/{EXECUTION}/{name}" for name in
+                                    ("leader-p00-a", "leader-p00-b", "per_robot-p00-a", "per_robot-p00-b",
+                                     "mission-p00-a", "mission-p00-b")})
 
 
 class Stage(unittest.TestCase):

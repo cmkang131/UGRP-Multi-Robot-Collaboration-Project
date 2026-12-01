@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from rooms3 import episode, faults
+from rooms3 import episode, fake_model, faults, planner_adapter as pa
 
 SEEDS = (0, 3, 6)
 MODES = ("single", "double")
@@ -44,6 +44,33 @@ class Completion(unittest.TestCase):
                 for structure in STRUCTURES:
                     result, _ = run(seed, mode, structure)
                     self.assertTrue(result["completed"], (seed, mode, structure))
+
+
+class EarlierRoundsInTheLoop(unittest.TestCase):
+    """Round 1 gets no earlier-rounds block; every later round gets one, the same in each call of the round."""
+
+    def test_each_later_round_carries_the_block_for_every_structure(self):
+        for structure in STRUCTURES:
+            prompts = []
+
+            def llm(prompt):
+                prompts.append(prompt)
+                return fake_model.reply(prompt)
+
+            result, _ = run(3, "single", structure, llm=llm)
+            self.assertGreaterEqual(result["rounds_used"], 2, structure)
+            start = 0
+            for log in result["rounds"]:
+                round_prompts = prompts[start:start + log["calls"]["count"]]
+                start += log["calls"]["count"]
+                self.assertEqual(len(round_prompts), CALLS_PER_ROUND[structure], (structure, log["round"]))
+                texts = {p[p.index(pa.HISTORY_HEADING):p.index("Current board:")] if pa.HISTORY_HEADING in p else None
+                         for p in round_prompts}
+                if log["round"] == 1:
+                    self.assertEqual(texts, {None}, structure)
+                else:
+                    self.assertEqual(len(texts), 1, (structure, log["round"]))
+                    self.assertIsNotNone(next(iter(texts)), (structure, log["round"]))
 
 
 class Invariants(unittest.TestCase):
@@ -103,6 +130,36 @@ class Failures(unittest.TestCase):
         self.assertTrue(result["stalled"])
         self.assertEqual(result["rounds_used"], 1)
         self.assertFalse(result["completed"])
+
+
+class Waits(unittest.TestCase):
+    def test_a_step_where_every_robot_waits_runs_nothing_and_the_later_step_still_runs(self):
+        scene = episode.load_scene(3, "single")
+        plans, _ = pa.parse_leader(scene, "r1: wait; move(red, target)\nr2: wait\nr3: wait")
+        ran = []
+
+        def do_step(requests, step):
+            ran.append((step, requests))
+            return {}
+
+        episode.run_steps(plans, {"requested": []}, 5, do_step)
+        self.assertEqual(ran, [(2, {"r1": {"colour": "red", "to": "target"}})])
+
+    def test_the_episode_runs_a_robots_action_in_the_step_after_its_wait(self):
+        result, _ = run(3, "single", "leader", p=0.0, llm=lambda prompt: "r1: wait; move(red, target)", max_rounds=1)
+        requested = result["rounds"][0]["requested"]
+        self.assertEqual([(e["step"], e["robot"]) for e in requested], [(2, "r1")])
+
+    def test_a_wait_is_not_a_parse_rejection_and_a_rejected_segment_still_is(self):
+        result, _ = run(3, "single", "leader", p=0.0, llm=lambda prompt: "r1: wait; move(nope)", max_rounds=1)
+        rejected = result["rounds"][0]["parse_rejections"]
+        self.assertEqual([(e["robot"], e["text"], e["reason"]) for e in rejected], [("r1", "move(nope)", "syntax")])
+
+    def test_a_per_robot_reply_with_a_wait_requests_its_action_in_step_two(self):
+        result, _ = run(3, "single", "per_robot", p=0.0, llm=lambda prompt: "wait\nmove(red, target)", max_rounds=1)
+        requested = result["rounds"][0]["requested"]
+        self.assertTrue(requested)
+        self.assertEqual({e["step"] for e in requested}, {2})
 
 
 class Calls(unittest.TestCase):

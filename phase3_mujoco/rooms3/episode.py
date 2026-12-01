@@ -109,14 +109,16 @@ def _step(scene, world, requests, *, seed, round_no, step, fail_p):
     return summarize(robots, requests, rows, step)
 
 
-def start_round(scene, planner, board, round_no):
-    """Ask the planner for one round's actions. Returns (plans, log): the log holds the board text and the calls."""
+def start_round(scene, planner, board, round_no, history=()):
+    """Ask the planner for one round's actions. history holds the logs of the earlier rounds, oldest first; their text
+    (planner_adapter.feedback_block) goes to every call of this round. Returns (plans, log): the log holds the board
+    text and the calls."""
     block = pa.board_text(scene, board)
-    plans, unowned, calls = planner.plan(block)
+    plans, unowned, calls = planner.plan(block, feedback=pa.feedback_block(scene, history))
     log = {"round": round_no, "board_text": block, "requested": [], "executed": [], "rejections": [],
            "failures": [], "parse_rejections": []}
     rejected_by_planner = [(None, p) for p in unowned] + [(rid, p) for rid, ps in plans.items()
-                                                          for p in ps if p.request is None]
+                                                          for p in ps if p.request is None and not p.wait]
     for robot, parsed in rejected_by_planner:
         log["parse_rejections"].append({"robot": robot, "index": parsed.index, "text": parsed.text,
                                         "reason": parsed.reason})
@@ -126,20 +128,21 @@ def start_round(scene, planner, board, round_no):
 
 
 def run_steps(plans, log, horizon, do_step):
-    """Run the steps of one round into log. do_step(requests, step) executes one synchronous step."""
-    for step in range(1, horizon + 1):
+    """Run the steps of one round into log. do_step(requests, step) executes one synchronous step. A step in which no
+    robot requests anything (every robot waits, or has no step left) is not run, and the steps after it still are."""
+    for step in range(1, min(horizon, pa.step_count(plans)) + 1):
         requests = pa.step_requests(plans, step)
         if not requests:
-            break
+            continue
         out = do_step(requests, step)
         for key, values in out.items():
             log[key].extend(values)
     return log
 
 
-def _round(scene, world, planner, *, seed, round_no, fail_p, horizon):
+def _round(scene, world, planner, *, seed, round_no, fail_p, horizon, history=()):
     before = world.board()
-    plans, log = start_round(scene, planner, before, round_no)
+    plans, log = start_round(scene, planner, before, round_no, history)
     run_steps(plans, log, horizon, lambda requests, step: _step(scene, world, requests, seed=seed,
                                                                 round_no=round_no, step=step, fail_p=fail_p))
     log["board_diff"] = board_diff(before, world.board())
@@ -174,7 +177,8 @@ def simulate(scene, structure, *, seed, fail_p=faults.DEFAULT_P, horizon=pa.HORI
     for round_no in range(1, max_rounds + 1):
         if world.done():
             break
-        log = _round(scene, world, planner, seed=seed, round_no=round_no, fail_p=fail_p, horizon=horizon)
+        log = _round(scene, world, planner, seed=seed, round_no=round_no, fail_p=fail_p, horizon=horizon,
+                     history=rounds)
         rounds.append(log)
         if on_round is not None:
             on_round(log, world)

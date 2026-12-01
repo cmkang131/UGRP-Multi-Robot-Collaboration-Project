@@ -5,7 +5,8 @@ the failure probability of its cell, in a child process with its own wall-clock 
 folder (as full.tar.zst) and a meta.json marker to RESULT_BUCKET under rooms3-llm/<execution>/<cell>/.
 
 The pilot has six cells (three structures x fail_p 0 and 0.2). One execution with --tasks 6 gives each task its cell from
-CLOUD_RUN_TASK_INDEX. A job with one task takes STRUCTURE and FAIL_P from its environment instead.
+CLOUD_RUN_TASK_INDEX. A job with one task takes STRUCTURE and FAIL_P from its environment instead. PILOT_CELLS, when set,
+lists the cells instead: one per task, in task order.
 
 Environment (set on the job; the Cloud Run variables are set by the service):
   CLOUD_RUN_JOB, CLOUD_RUN_EXECUTION, CLOUD_RUN_TASK_INDEX, CLOUD_RUN_TASK_COUNT, CLOUD_RUN_TASK_ATTEMPT
@@ -16,6 +17,10 @@ Environment (set on the job; the Cloud Run variables are set by the service):
   SEED            the scene seed, 0, 3 or 6 (default 3)
   UGRP_NIM_RPM    optional requests per minute for each task (the child's default is 32)
   STRUCTURE, FAIL_P  one cell, with a single task only
+  PILOT_CELLS     optional cell list, structure:fail_p for each task in task order, e.g.
+                  leader:0,leader:0,per_robot:0,per_robot:0,mission:0,mission:0. A cell listed more than once gets a letter
+                  in its folder name (leader-p00-a, leader-p00-b). It replaces the six cells and cannot be combined with
+                  STRUCTURE or FAIL_P.
 
 Nothing here prints, logs or stores the key. The child's output goes to driver.log, which is uploaded with the result.
 """
@@ -25,6 +30,7 @@ import math
 import os
 from pathlib import Path
 import re
+import string
 import subprocess
 import sys
 
@@ -48,14 +54,8 @@ def cell_name(structure, fail_p):
     return f"{structure}-p{round(fail_p * 100):02d}"
 
 
-def cell_for(env, index, count):
-    """(structure, fail_p) of this task: the pilot matrix for six tasks, or STRUCTURE and FAIL_P for one task."""
-    if count == len(PILOT) and 0 <= index < count and "STRUCTURE" not in env:
-        structure, fail_p = PILOT[index]
-    elif count == 1 and "STRUCTURE" in env and "FAIL_P" in env:
-        structure, fail_p = env["STRUCTURE"], env["FAIL_P"]
-    else:
-        raise ValueError(f"no cell for task {index} of {count}: use six tasks, or one task with STRUCTURE and FAIL_P")
+def checked_cell(structure, fail_p):
+    """(structure, fail_p as a float) when the pilot can run that cell, else ValueError."""
     if structure not in STRUCTURES:
         raise ValueError(f"unknown structure {structure!r}")
     try:
@@ -65,6 +65,53 @@ def cell_for(env, index, count):
     if not (math.isfinite(fail_p) and 0.0 <= fail_p <= 1.0):
         raise ValueError("FAIL_P must be in [0, 1]")
     return structure, fail_p
+
+
+def pilot_cells(env):
+    """The cells in PILOT_CELLS, one per task in task order, or None when it is unset."""
+    text = (env.get("PILOT_CELLS") or "").strip()
+    if not text:
+        return None
+    cells = []
+    for item in text.split(","):
+        structure, colon, fail_p = item.strip().partition(":")
+        if not colon:
+            raise ValueError("PILOT_CELLS items look like structure:fail_p, for example leader:0.2")
+        cells.append(checked_cell(structure.strip(), fail_p.strip()))
+    return cells
+
+
+def cell_for(env, index, count):
+    """(structure, fail_p) of this task: its cell in PILOT_CELLS, the pilot matrix for six tasks, or STRUCTURE and FAIL_P
+    for one task."""
+    cells = pilot_cells(env)
+    if cells is not None:
+        if "STRUCTURE" in env or "FAIL_P" in env:
+            raise ValueError("PILOT_CELLS replaces STRUCTURE and FAIL_P: set one or the other")
+        if count != len(cells) or not 0 <= index < count:
+            raise ValueError(f"PILOT_CELLS lists {len(cells)} cells: run {len(cells)} tasks (index 0 to {len(cells) - 1})")
+        return cells[index]
+    if count == len(PILOT) and 0 <= index < count and "STRUCTURE" not in env:
+        return PILOT[index]
+    if count == 1 and "STRUCTURE" in env and "FAIL_P" in env:
+        return checked_cell(env["STRUCTURE"], env["FAIL_P"])
+    raise ValueError(f"no cell for task {index} of {count}: use six tasks, or one task with STRUCTURE and FAIL_P")
+
+
+def cell_label(env, index, count):
+    """The folder and bucket name of this task's cell. A cell that PILOT_CELLS lists more than once gets a letter for each
+    of its tasks, in task order (leader-p00-a, leader-p00-b), so no two tasks write the same prefix."""
+    structure, fail_p = cell_for(env, index, count)
+    name = cell_name(structure, fail_p)
+    cells = pilot_cells(env)
+    if cells is None:
+        return name
+    same = [i for i, (s, p) in enumerate(cells) if cell_name(s, p) == name]
+    if len(same) == 1:
+        return name
+    if len(same) > len(string.ascii_lowercase):
+        raise ValueError(f"{len(same)} tasks share the cell {name}; at most {len(string.ascii_lowercase)} can")
+    return f"{name}-{string.ascii_lowercase[same.index(index)]}"
 
 
 def seed_for(env):
@@ -135,7 +182,7 @@ def run_task(env, parent, *, root=ROOT, scratch=SCRATCH, run=subprocess.run):
     index, count = int(env["CLOUD_RUN_TASK_INDEX"]), int(env["CLOUD_RUN_TASK_COUNT"])
     structure, fail_p = cell_for(env, index, count)
     seed = seed_for(env)
-    cell = cell_name(structure, fail_p)
+    cell = cell_label(env, index, count)
     work = scratch / execution / f"task-{index}"
     work.mkdir(parents=True, exist_ok=False)
     out = work / cell  # run_llm_episode creates this folder itself, so it must not exist yet
