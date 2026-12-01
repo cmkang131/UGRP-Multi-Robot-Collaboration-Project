@@ -16,8 +16,18 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from .calibration import (
+    APPROACH_DIST_TOL_M_DEFAULT,
+    APPROACH_LAT_TOL_M_DEFAULT,
+    BODY_SAT_MIN_DEFAULT,
+    FACE_ALIGN_WIDE_EDGE_M_DEFAULT,
+    FACE_ALIGN_YAW_TOL_DEG_DEFAULT,
+    RED_GLARE_V_MIN_DEFAULT,
     RED_HUE_MAX_DEFAULT,
+    RED_HUE_MIN_HIGH_DEFAULT,
     RED_SAT_MIN_DEFAULT,
+    SEG5_CLEAN_DEFAULT,
+    SKIP_FACE_ALIGN_DEFAULT,
+    SURVEY_EARLY_STOP_DEFAULT,
     Calibration,
     CameraConfig,
     VisionConfig,
@@ -82,8 +92,28 @@ class Sim2RealAdapter:
             env['UGRP_APPROACH_AREA_SCALE'] = str(self.vision.area_scale)
         if self.vision.red_hue_max != RED_HUE_MAX_DEFAULT:
             env['UGRP_RED_HUE_MAX'] = str(self.vision.red_hue_max)
+        if self.vision.red_hue_min_high != RED_HUE_MIN_HIGH_DEFAULT:
+            env['UGRP_RED_HUE_MIN_HIGH'] = str(self.vision.red_hue_min_high)
         if self.vision.red_sat_min != RED_SAT_MIN_DEFAULT:
             env['UGRP_RED_SAT_MIN'] = str(self.vision.red_sat_min)
+        if self.vision.red_glare_v_min != RED_GLARE_V_MIN_DEFAULT:
+            env['UGRP_RED_GLARE_V_MIN'] = str(self.vision.red_glare_v_min)
+        if self.vision.body_sat_min != BODY_SAT_MIN_DEFAULT:
+            env['UGRP_BODY_SAT_MIN'] = str(self.vision.body_sat_min)
+        if self.vision.seg5_clean != SEG5_CLEAN_DEFAULT:
+            env['UGRP_SEG5_CLEAN'] = '1' if self.vision.seg5_clean else '0'
+        if self.vision.survey_early_stop != SURVEY_EARLY_STOP_DEFAULT:
+            env['UGRP_SURVEY_EARLY_STOP'] = '1' if self.vision.survey_early_stop else '0'
+        if self.vision.skip_face_align != SKIP_FACE_ALIGN_DEFAULT:
+            env['UGRP_SKIP_FACE_ALIGN'] = '1' if self.vision.skip_face_align else '0'
+        if self.vision.approach_lat_tol_m != APPROACH_LAT_TOL_M_DEFAULT:
+            env['UGRP_APPROACH_LAT_TOL_M'] = str(self.vision.approach_lat_tol_m)
+        if self.vision.approach_dist_tol_m != APPROACH_DIST_TOL_M_DEFAULT:
+            env['UGRP_APPROACH_DIST_TOL_M'] = str(self.vision.approach_dist_tol_m)
+        if self.vision.face_align_wide_edge_m != FACE_ALIGN_WIDE_EDGE_M_DEFAULT:
+            env['UGRP_FACE_ALIGN_WIDE_EDGE_M'] = str(self.vision.face_align_wide_edge_m)
+        if self.vision.face_align_yaw_tol_deg != FACE_ALIGN_YAW_TOL_DEG_DEFAULT:
+            env['UGRP_FACE_ALIGN_YAW_TOL_DEG'] = str(self.vision.face_align_yaw_tol_deg)
         return env
 
     @contextmanager
@@ -93,7 +123,17 @@ class Sim2RealAdapter:
             'UGRP_CAMERA_PITCH_OFFSET_DEG',
             'UGRP_APPROACH_AREA_SCALE',
             'UGRP_RED_HUE_MAX',
+            'UGRP_RED_HUE_MIN_HIGH',
             'UGRP_RED_SAT_MIN',
+            'UGRP_RED_GLARE_V_MIN',
+            'UGRP_BODY_SAT_MIN',
+            'UGRP_SEG5_CLEAN',
+            'UGRP_SURVEY_EARLY_STOP',
+            'UGRP_SKIP_FACE_ALIGN',
+            'UGRP_APPROACH_LAT_TOL_M',
+            'UGRP_APPROACH_DIST_TOL_M',
+            'UGRP_FACE_ALIGN_WIDE_EDGE_M',
+            'UGRP_FACE_ALIGN_YAW_TOL_DEG',
         )
         prev = {k: os.environ.get(k) for k in keys}
         overrides = self.vision_env()

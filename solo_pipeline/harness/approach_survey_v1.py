@@ -18,6 +18,7 @@ Inputs are JPEG bytes, the caller's command clock and the integer index. No plan
 contact or simulator value is accepted. The component modules live in approach_survey_v1_parts/.
 """
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -98,6 +99,22 @@ class SurveyApproach:
                 self.survey.observe(jpeg, dict(posture))
             self._count += 1
             if self._count >= POSE_SETTLE_TICKS + POSE_FRAMES:
+                if (os.environ.get('UGRP_SURVEY_EARLY_STOP') == '1'
+                        and PAN_SEQUENCE[self._pose] == 1500):
+                    cand = [dict(e) for e in self.survey.entries()]
+                    early_idx = self._select([dict(e) for e in cand])
+                    if type(early_idx) is int and 0 <= early_idx < len(cand):
+                        self.entries = cand
+                        self.index = early_idx
+                        self.servo = self.student.Approach(
+                            self.baseline, self.c, [dict(e) for e in self.entries], early_idx)
+                        self.stage = 'approach'
+                        self.stage_log.append({
+                            'stage': 'select', 'result': 'selected_early',
+                            'index': early_idx, 'entries': len(self.entries),
+                            'pan_pose': self._pose,
+                        })
+                        return self._hold(now, FAR_POSTURE)
                 self._pose, self._count = self._pose + 1, 0
                 if self._pose >= len(PAN_SEQUENCE):
                     self.stage = 'restore'
@@ -133,11 +150,17 @@ class SurveyApproach:
             self.approach_reason = self.reason
             # A near-range handover (box cut off or lost close to the stop point) also goes to the aligner,
             # which first brings the box back into view. Other endings (search exhausted, timeout) do not.
-            if self.reason in ('arrived', 'settled', 'handover_near_clipped', 'handover_near_no_blob'):
+            skip_align = (
+                os.environ.get('UGRP_SKIP_FACE_ALIGN') == '1'
+                and self.reason in ('arrived', 'settled')
+            )
+            if not skip_align and self.reason in ('arrived', 'settled', 'handover_near_clipped', 'handover_near_no_blob'):
                 self.aligner = self.align_mod.FaceAligner(
                     self.baseline, self.c, [dict(e) for e in self.entries], self.index, posture)
                 self.stage = 'align'
             else:
+                if skip_align:
+                    self.align_reason = 'skipped_by_config'
                 self.arrived = True
             return self._hold(now, posture)
         if self.stage == 'align':

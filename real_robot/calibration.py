@@ -28,7 +28,17 @@ SERVO_IDS = (1, 3, 4, 5, 6)
 SERVO_PWM_MIN = 500
 SERVO_PWM_MAX = 2500
 RED_HUE_MAX_DEFAULT = 8
+RED_HUE_MIN_HIGH_DEFAULT = 172
 RED_SAT_MIN_DEFAULT = 150
+RED_GLARE_V_MIN_DEFAULT = 256
+BODY_SAT_MIN_DEFAULT = 140
+SEG5_CLEAN_DEFAULT = False
+SURVEY_EARLY_STOP_DEFAULT = False
+SKIP_FACE_ALIGN_DEFAULT = False
+APPROACH_LAT_TOL_M_DEFAULT = 0.006
+APPROACH_DIST_TOL_M_DEFAULT = 0.004
+FACE_ALIGN_WIDE_EDGE_M_DEFAULT = 0.039
+FACE_ALIGN_YAW_TOL_DEG_DEFAULT = 4.0
 
 
 @dataclass(frozen=True)
@@ -61,7 +71,17 @@ class CameraConfig:
 @dataclass(frozen=True)
 class VisionConfig:
     red_hue_max: int = RED_HUE_MAX_DEFAULT
+    red_hue_min_high: int = RED_HUE_MIN_HIGH_DEFAULT
     red_sat_min: int = RED_SAT_MIN_DEFAULT
+    red_glare_v_min: int = RED_GLARE_V_MIN_DEFAULT
+    body_sat_min: int = BODY_SAT_MIN_DEFAULT
+    seg5_clean: bool = SEG5_CLEAN_DEFAULT
+    survey_early_stop: bool = SURVEY_EARLY_STOP_DEFAULT
+    skip_face_align: bool = SKIP_FACE_ALIGN_DEFAULT
+    approach_lat_tol_m: float = APPROACH_LAT_TOL_M_DEFAULT
+    approach_dist_tol_m: float = APPROACH_DIST_TOL_M_DEFAULT
+    face_align_wide_edge_m: float = FACE_ALIGN_WIDE_EDGE_M_DEFAULT
+    face_align_yaw_tol_deg: float = FACE_ALIGN_YAW_TOL_DEG_DEFAULT
     area_scale: float = 1.0
     camera_pitch_offset_deg: float = 0.0
 
@@ -224,21 +244,63 @@ def _parse_vision(raw) -> VisionConfig:
         return VisionConfig()
     if not isinstance(raw, dict):
         raise ValueError('vision must be an object')
-    allowed = {'red_hue_max', 'red_sat_min', 'area_scale', 'camera_pitch_offset_deg'}
+    allowed = {
+        'red_hue_max', 'red_hue_min_high', 'red_sat_min', 'red_glare_v_min', 'body_sat_min',
+        'seg5_clean', 'survey_early_stop', 'skip_face_align',
+        'approach_lat_tol_m', 'approach_dist_tol_m',
+        'face_align_wide_edge_m', 'face_align_yaw_tol_deg',
+        'area_scale', 'camera_pitch_offset_deg',
+    }
     unknown = set(raw) - allowed
     if unknown:
         raise ValueError(f'vision: unknown keys {sorted(unknown)}')
     rhm = _exact_int('vision.red_hue_max', raw.get('red_hue_max', RED_HUE_MAX_DEFAULT))
     if not 0 <= rhm <= RED_HUE_MAX_DEFAULT:
         raise ValueError(f'vision.red_hue_max must be in 0..{RED_HUE_MAX_DEFAULT}, got {rhm}')
+    rhmh = _exact_int('vision.red_hue_min_high', raw.get('red_hue_min_high', RED_HUE_MIN_HIGH_DEFAULT))
+    if not 150 <= rhmh <= 179:
+        raise ValueError(f'vision.red_hue_min_high must be in 150..179, got {rhmh}')
     rsm = _exact_int('vision.red_sat_min', raw.get('red_sat_min', RED_SAT_MIN_DEFAULT))
     if not 0 <= rsm <= 255:
         raise ValueError(f'vision.red_sat_min must be in 0..255, got {rsm}')
+    rgv = _exact_int('vision.red_glare_v_min', raw.get('red_glare_v_min', RED_GLARE_V_MIN_DEFAULT))
+    if not 180 <= rgv <= 256:
+        raise ValueError(f'vision.red_glare_v_min must be in 180..256, got {rgv}')
+    bsm = _exact_int('vision.body_sat_min', raw.get('body_sat_min', BODY_SAT_MIN_DEFAULT))
+    if not 0 <= bsm <= 256:
+        raise ValueError(f'vision.body_sat_min must be in 0..256, got {bsm}')
+    s5c = raw.get('seg5_clean', SEG5_CLEAN_DEFAULT)
+    if type(s5c) is not bool:
+        raise ValueError(f'vision.seg5_clean must be a boolean, got {s5c!r}')
+    ses = raw.get('survey_early_stop', SURVEY_EARLY_STOP_DEFAULT)
+    if type(ses) is not bool:
+        raise ValueError(f'vision.survey_early_stop must be a boolean, got {ses!r}')
+    sfa = raw.get('skip_face_align', SKIP_FACE_ALIGN_DEFAULT)
+    if type(sfa) is not bool:
+        raise ValueError(f'vision.skip_face_align must be a boolean, got {sfa!r}')
+    alat = _finite('vision.approach_lat_tol_m', raw.get('approach_lat_tol_m', APPROACH_LAT_TOL_M_DEFAULT))
+    if not 0.002 <= alat <= 0.10:
+        raise ValueError(f'vision.approach_lat_tol_m must be in [0.002, 0.10], got {alat}')
+    adist = _finite('vision.approach_dist_tol_m', raw.get('approach_dist_tol_m', APPROACH_DIST_TOL_M_DEFAULT))
+    if not 0.002 <= adist <= 0.05:
+        raise ValueError(f'vision.approach_dist_tol_m must be in [0.002, 0.05], got {adist}')
+    fa_wide = _finite('vision.face_align_wide_edge_m', raw.get('face_align_wide_edge_m', FACE_ALIGN_WIDE_EDGE_M_DEFAULT))
+    if not 0.0 <= fa_wide <= 0.10:
+        raise ValueError(f'vision.face_align_wide_edge_m must be in [0, 0.10], got {fa_wide}')
+    fa_yaw = _finite('vision.face_align_yaw_tol_deg', raw.get('face_align_yaw_tol_deg', FACE_ALIGN_YAW_TOL_DEG_DEFAULT))
+    if not 1.0 <= fa_yaw <= 45.0:
+        raise ValueError(f'vision.face_align_yaw_tol_deg must be in [1, 45], got {fa_yaw}')
     asc = _finite('vision.area_scale', raw.get('area_scale', 1.0))
     if asc <= 0.0:
         raise ValueError(f'vision.area_scale must be > 0, got {asc}')
     cp = _finite('vision.camera_pitch_offset_deg', raw.get('camera_pitch_offset_deg', 0.0))
-    return VisionConfig(red_hue_max=rhm, red_sat_min=rsm, area_scale=asc, camera_pitch_offset_deg=cp)
+    return VisionConfig(
+        red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_glare_v_min=rgv,
+        body_sat_min=bsm, seg5_clean=s5c, survey_early_stop=ses, skip_face_align=sfa,
+        approach_lat_tol_m=alat, approach_dist_tol_m=adist,
+        face_align_wide_edge_m=fa_wide, face_align_yaw_tol_deg=fa_yaw,
+        area_scale=asc, camera_pitch_offset_deg=cp,
+    )
 
 
 def parse(data: dict) -> Calibration:

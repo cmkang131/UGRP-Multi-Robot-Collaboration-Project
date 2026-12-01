@@ -88,11 +88,19 @@ def set_red_sat_min(sat_min: int | None) -> int:
 def masks(hsv):
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     rm = red_hue_max()
+    raw_rmh = os.environ.get('UGRP_RED_HUE_MIN_HIGH')
+    rmh = int(raw_rmh) if raw_rmh else 172
     rs = red_sat_min()
-    red = ((h <= rm) | (h >= 172)) & (s > rs) & (v > 90)
+    raw_gv = os.environ.get('UGRP_RED_GLARE_V_MIN')
+    gv = int(raw_gv) if raw_gv else 256
+    red = ((h <= rm) | (h >= rmh)) & (s > rs) & (v > 90)
+    if gv <= 255:
+        red = red | ((h >= rmh) & (s > 60) & (v >= gv))
     blue = (h >= 110) & (h <= 124) & (s > 170) & (v > 70)
     wall = (h >= 55) & (h <= 85) & (s > 110) & (v < 140)
-    body = (h > rm) & (h <= 24) & (s > 140) & (v > 120)
+    raw_bs = os.environ.get('UGRP_BODY_SAT_MIN')
+    bs = int(raw_bs) if raw_bs else 140
+    body = (h > rm) & (h <= 24) & (s > bs) & (v > 120)
     dark = v < 45
     return red, blue, wall, body, dark
 
@@ -109,6 +117,23 @@ def segment(frame_chw, object_kind):
     hsv = cv2.cvtColor(hwc, cv2.COLOR_RGB2HSV)
     red, blue, wall, body, dark = masks(hsv)
     target, other = (red, blue) if object_kind == 'red' else (blue, red)
+    if os.environ.get('UGRP_SEG5_CLEAN') == '1':
+        # Real-robot opt-in cleanup: drop tiny floor-seam speckles (<40 px at 320x240)
+        # and close/fill internal 1px glare seams inside the target cube so ACT sees a solid sim-like box.
+        tm = target.astype(np.uint8) * 255
+        n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(tm, 8)
+        cleaned = np.zeros_like(tm)
+        for i in range(1, n_cc):
+            if int(stats[i, cv2.CC_STAT_AREA]) >= 40:
+                cleaned[labels == i] = 255
+        if cleaned.any():
+            closed = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+            cnts, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            filled = np.zeros_like(closed)
+            cv2.drawContours(filled, cnts, -1, 255, -1)
+            target = filled > 127
+        else:
+            target = np.zeros_like(target, dtype=bool)
     out = np.empty_like(hwc)
     out[:] = FLOOR
     out[wall] = WALL

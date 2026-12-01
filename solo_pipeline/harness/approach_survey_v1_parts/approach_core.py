@@ -208,9 +208,40 @@ def set_red_sat_min(sat_min: int | None) -> int:
     return _RED_SAT_MIN
 
 
+def _red_hue_min_high() -> int:
+    raw = os.environ.get('UGRP_RED_HUE_MIN_HIGH')
+    if not raw:
+        return 172
+    val = int(raw)
+    if not 150 <= val <= 179:
+        raise ValueError(f'UGRP_RED_HUE_MIN_HIGH must be in 150..179, got {raw!r}')
+    return val
+
+
+def _red_glare_v_min() -> int:
+    raw = os.environ.get('UGRP_RED_GLARE_V_MIN')
+    if not raw:
+        return 256
+    val = int(raw)
+    if not 180 <= val <= 256:
+        raise ValueError(f'UGRP_RED_GLARE_V_MIN must be in 180..256, got {raw!r}')
+    return val
+
+
+def _red_mask(h, s, v):
+    hm = red_hue_max()
+    hmh = _red_hue_min_high()
+    sm = red_sat_min()
+    gv = _red_glare_v_min()
+    base = ((h <= hm) | (h >= hmh)) & (s > sm) & (v > 90)
+    if gv <= 255:
+        base = base | ((h >= hmh) & (s > 60) & (v >= gv))
+    return base
+
+
 _HSV_RANGES = {
     # Same thresholds as harness/seg_frontend_v1.py (OpenCV 8-bit HSV).
-    'red': lambda h, s, v: ((h <= red_hue_max()) | (h >= 172)) & (s > red_sat_min()) & (v > 90),
+    'red': _red_mask,
     'cyan': lambda h, s, v: (h >= 110) & (h <= 124) & (s > 170) & (v > 70),
 }
 
@@ -701,14 +732,16 @@ class ApproachServo:
                 crit = whole and (abs(cx - CX_REF_PX) <= TOL_CX_PX
                                   and A_LO_PX * a_scale <= blob['A'] <= A_HI_PX * a_scale)
                 if not self.rest_next:
+                    lat_tol = float(os.environ.get('UGRP_APPROACH_LAT_TOL_M') or LAT_TOL_M)
+                    dist_tol = float(os.environ.get('UGRP_APPROACH_DIST_TOL_M') or DIST_TOL_M)
                     lat = d_use * math.tan(bearing)  # box offset from the heading line, metres, + = left
-                    if abs(lat) > LAT_TOL_M:          # keep bearing 0 by lateral pulses (heading unchanged)
+                    if abs(lat) > lat_tol:            # keep bearing 0 by lateral pulses (heading unchanged)
                         pulse = ('lat', 1.0 if lat > 0 else -1.0,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, abs(lat) / LAT_M_PER_PULSE)))
-                    elif whole and abs(e_d) > DIST_TOL_M:
+                    elif whole and abs(e_d) > dist_tol:
                         pulse = ('fwd', 1.0 if e_d > 0 else -1.0,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, K_FWD_S_PER_M * abs(e_d))))
-                    elif not whole and d_est > CLIP_CREEP_STOP_M + DIST_TOL_M:
+                    elif not whole and d_est > CLIP_CREEP_STOP_M + dist_tol:
                         pulse = ('fwd', 1.0, PULSE_MAX_S)     # creep toward the box on the drive record
                     elif not whole:
                         self.clip_hold += 1                   # at the creep stop and still clipped

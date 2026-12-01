@@ -5,6 +5,7 @@ step(jpeg, command_time) -> command; done/reason/trace/pulses are public.
 Camera commands must have settled before construction. Call at 10 Hz.
 """
 import math
+import os
 from statistics import median
 
 from survey_observe import _validate_entry
@@ -34,24 +35,31 @@ def estimate(jpeg, kind, posture, previous=None):
     if kind == 'red':
         import os
         raw_rm = os.environ.get('UGRP_RED_HUE_MAX')
+        raw_rmh = os.environ.get('UGRP_RED_HUE_MIN_HIGH')
         raw_rs = os.environ.get('UGRP_RED_SAT_MIN')
+        raw_gv = os.environ.get('UGRP_RED_GLARE_V_MIN')
         rm = 8
         if raw_rm:
             rm = int(raw_rm)
             if not 0 <= rm <= 8:
                 raise ValueError(f'UGRP_RED_HUE_MAX must be in 0..8, got {raw_rm!r}')
+        rmh = int(raw_rmh) if raw_rmh else 172
         rs = None
         if raw_rs:
             rs = int(raw_rs)
             if not 0 <= rs <= 255:
                 raise ValueError(f'UGRP_RED_SAT_MIN must be in 0..255, got {raw_rs!r}')
-        if rm < 8 or (rs is not None and rs > 150):
+        gv = int(raw_gv) if raw_gv else 256
+        if rm < 8 or rmh != 172 or (rs is not None and rs > 150) or gv <= 255:
             hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-            if rm < 8:
-                hh = hsv[..., 0]
-                m = (m & ((hh <= rm) | (hh >= 172))).astype(np.uint8)
+            hh, ss, vv = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+            if rm < 8 or rmh != 172:
+                m = (m & ((hh <= rm) | (hh >= rmh))).astype(np.uint8)
             if rs is not None and rs > 150:
-                m = (m & (hsv[..., 1] > rs)).astype(np.uint8)
+                sat_ok = (ss > rs) | ((hh >= rmh) & (ss > 60) & (vv >= gv)) if gv <= 255 else (ss > rs)
+                m = (m & sat_ok).astype(np.uint8)
+            elif gv <= 255:
+                m = (m | ((hh >= rmh) & (ss > 60) & (vv >= gv))).astype(np.uint8)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(m, 8)
     big = max(range(1, n), key=lambda k: stats[k, 4]) if n > 1 else None
     hint = None
@@ -256,22 +264,24 @@ class FaceAligner:
                             pulse = ('lat', float(self.force), self.duration['lat'])
                     elif abs(cx) > 60:
                         pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
-                    elif abs(mean) > math.radians(4):
+                    elif abs(mean) > math.radians(float(os.environ.get('UGRP_FACE_ALIGN_YAW_TOL_DEG') or 4.0)):
                         pulse = ('lat', -math.copysign(1, mean), self.duration['lat'])
                     elif abs(cx) > 30:
                         pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
                     elif distance < .196 or distance > .210:
                         pulse = ('fwd', math.copysign(1, distance-.203), self.duration['fwd'])
                     else:
+                        raw_wide = os.environ.get('UGRP_FACE_ALIGN_WIDE_EDGE_M')
+                        wide_thresh = float(raw_wide) if raw_wide else .039
                         width = median(self.long_edges) if len(self.long_edges) >= 3 else None
-                        row['face_check'] = {'long_edge_m': width, 'samples': len(self.long_edges)}
-                        if width is not None and width < .039 and not self.quarter_used:
+                        row['face_check'] = {'long_edge_m': width, 'samples': len(self.long_edges), 'wide_thresh_m': wide_thresh}
+                        if wide_thresh > 0.0 and width is not None and width < wide_thresh and not self.quarter_used:
                             self.quarter_used, self.force, self.force_prev = True, 1, mean
                             self.face = 'narrow_seen'
                             pulse = ('lat', 1.0, self.duration['lat'])
                         else:
                             self.face = ('unverified' if width is None else
-                                         'wide' if width >= .039 else 'narrow_after_quarter')
+                                         'wide' if width >= wide_thresh else 'narrow_after_quarter')
                             self.done, self.reason = True, 'aligned_' + self.face + '_face'
                     if pulse:
                         self.last = (pulse[0], measure[pulse[0]], pulse[1])
