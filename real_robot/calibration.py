@@ -30,11 +30,15 @@ SERVO_PWM_MAX = 2500
 RED_HUE_MAX_DEFAULT = 8
 RED_HUE_MIN_HIGH_DEFAULT = 172
 RED_SAT_MIN_DEFAULT = 150
+RED_V_MIN_DEFAULT = 90
 RED_GLARE_V_MIN_DEFAULT = 256
 BODY_SAT_MIN_DEFAULT = 140
 SEG5_CLEAN_DEFAULT = False
 SURVEY_EARLY_STOP_DEFAULT = False
 SKIP_FACE_ALIGN_DEFAULT = False
+ABORT_ON_APPROACH_FAIL_DEFAULT = False
+LOST_STOP_TICKS_DEFAULT = 0
+ACT_MAX_DRIVE_TICKS_DEFAULT = 0
 APPROACH_LAT_TOL_M_DEFAULT = 0.006
 APPROACH_DIST_TOL_M_DEFAULT = 0.004
 FACE_ALIGN_WIDE_EDGE_M_DEFAULT = 0.039
@@ -73,11 +77,15 @@ class VisionConfig:
     red_hue_max: int = RED_HUE_MAX_DEFAULT
     red_hue_min_high: int = RED_HUE_MIN_HIGH_DEFAULT
     red_sat_min: int = RED_SAT_MIN_DEFAULT
+    red_v_min: int = RED_V_MIN_DEFAULT
     red_glare_v_min: int = RED_GLARE_V_MIN_DEFAULT
     body_sat_min: int = BODY_SAT_MIN_DEFAULT
     seg5_clean: bool = SEG5_CLEAN_DEFAULT
     survey_early_stop: bool = SURVEY_EARLY_STOP_DEFAULT
     skip_face_align: bool = SKIP_FACE_ALIGN_DEFAULT
+    abort_on_approach_fail: bool = ABORT_ON_APPROACH_FAIL_DEFAULT
+    lost_stop_ticks: int = LOST_STOP_TICKS_DEFAULT
+    act_max_drive_ticks: int = ACT_MAX_DRIVE_TICKS_DEFAULT
     approach_lat_tol_m: float = APPROACH_LAT_TOL_M_DEFAULT
     approach_dist_tol_m: float = APPROACH_DIST_TOL_M_DEFAULT
     face_align_wide_edge_m: float = FACE_ALIGN_WIDE_EDGE_M_DEFAULT
@@ -245,8 +253,9 @@ def _parse_vision(raw) -> VisionConfig:
     if not isinstance(raw, dict):
         raise ValueError('vision must be an object')
     allowed = {
-        'red_hue_max', 'red_hue_min_high', 'red_sat_min', 'red_glare_v_min', 'body_sat_min',
+        'red_hue_max', 'red_hue_min_high', 'red_sat_min', 'red_v_min', 'red_glare_v_min', 'body_sat_min',
         'seg5_clean', 'survey_early_stop', 'skip_face_align',
+        'abort_on_approach_fail', 'lost_stop_ticks', 'act_max_drive_ticks',
         'approach_lat_tol_m', 'approach_dist_tol_m',
         'face_align_wide_edge_m', 'face_align_yaw_tol_deg',
         'area_scale', 'camera_pitch_offset_deg',
@@ -263,6 +272,9 @@ def _parse_vision(raw) -> VisionConfig:
     rsm = _exact_int('vision.red_sat_min', raw.get('red_sat_min', RED_SAT_MIN_DEFAULT))
     if not 0 <= rsm <= 255:
         raise ValueError(f'vision.red_sat_min must be in 0..255, got {rsm}')
+    rvm = _exact_int('vision.red_v_min', raw.get('red_v_min', RED_V_MIN_DEFAULT))
+    if not 0 <= rvm <= 255:
+        raise ValueError(f'vision.red_v_min must be in 0..255, got {rvm}')
     rgv = _exact_int('vision.red_glare_v_min', raw.get('red_glare_v_min', RED_GLARE_V_MIN_DEFAULT))
     if not 180 <= rgv <= 256:
         raise ValueError(f'vision.red_glare_v_min must be in 180..256, got {rgv}')
@@ -278,6 +290,15 @@ def _parse_vision(raw) -> VisionConfig:
     sfa = raw.get('skip_face_align', SKIP_FACE_ALIGN_DEFAULT)
     if type(sfa) is not bool:
         raise ValueError(f'vision.skip_face_align must be a boolean, got {sfa!r}')
+    aaf = raw.get('abort_on_approach_fail', ABORT_ON_APPROACH_FAIL_DEFAULT)
+    if type(aaf) is not bool:
+        raise ValueError(f'vision.abort_on_approach_fail must be a boolean, got {aaf!r}')
+    lst = _exact_int('vision.lost_stop_ticks', raw.get('lost_stop_ticks', LOST_STOP_TICKS_DEFAULT))
+    if not 0 <= lst <= 200:
+        raise ValueError(f'vision.lost_stop_ticks must be in 0..200, got {lst}')
+    amdt = _exact_int('vision.act_max_drive_ticks', raw.get('act_max_drive_ticks', ACT_MAX_DRIVE_TICKS_DEFAULT))
+    if not 0 <= amdt <= 500:
+        raise ValueError(f'vision.act_max_drive_ticks must be in 0..500, got {amdt}')
     alat = _finite('vision.approach_lat_tol_m', raw.get('approach_lat_tol_m', APPROACH_LAT_TOL_M_DEFAULT))
     if not 0.002 <= alat <= 0.10:
         raise ValueError(f'vision.approach_lat_tol_m must be in [0.002, 0.10], got {alat}')
@@ -295,8 +316,9 @@ def _parse_vision(raw) -> VisionConfig:
         raise ValueError(f'vision.area_scale must be > 0, got {asc}')
     cp = _finite('vision.camera_pitch_offset_deg', raw.get('camera_pitch_offset_deg', 0.0))
     return VisionConfig(
-        red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_glare_v_min=rgv,
+        red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_v_min=rvm, red_glare_v_min=rgv,
         body_sat_min=bsm, seg5_clean=s5c, survey_early_stop=ses, skip_face_align=sfa,
+        abort_on_approach_fail=aaf, lost_stop_ticks=lst, act_max_drive_ticks=amdt,
         approach_lat_tol_m=alat, approach_dist_tol_m=adist,
         face_align_wide_edge_m=fa_wide, face_align_yaw_tol_deg=fa_yaw,
         area_scale=asc, camera_pitch_offset_deg=cp,

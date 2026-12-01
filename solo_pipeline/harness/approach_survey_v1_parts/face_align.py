@@ -140,6 +140,7 @@ class FaceAligner:
         self.wrapped = False
         self.last_lat = 0.0
         self.recover_budget, self.recover_used = 16, 0
+        self._lost_ticks = 0
 
     def step(self, jpeg, now):
         if type(jpeg) is not bytes or type(now) not in (int, float) or not math.isfinite(now):
@@ -156,6 +157,17 @@ class FaceAligner:
         else:
             e = estimate(jpeg, self.kind, self.posture, self.previous)
             row['estimate'] = e
+            lost_limit = int(os.environ.get('UGRP_LOST_STOP_TICKS') or 0)
+            if e['valid'] or e.get('hint'):
+                self._lost_ticks = 0
+            else:
+                self._lost_ticks += 1
+            if lost_limit > 0 and self._lost_ticks >= lost_limit:
+                self.done, self.reason = True, 'lost_target_abort'
+                row['state'] = 'lost_target_abort'
+                row['command'] = cmd
+                self.trace.append(row)
+                return self.contract.command(cmd)
             self.samples.append(e)
             if e['valid']:
                 self.previous = [e['cx'], e['cy']]

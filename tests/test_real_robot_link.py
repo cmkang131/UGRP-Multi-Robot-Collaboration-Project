@@ -1022,3 +1022,109 @@ def test_wheel_trim_diag_and_yaw_plus_fit_camera_from_cube_samples():
     assert 435.0 <= fitted['f_real'] <= 465.0
     assert fitted['pitch_offset_deg'] > 5.0
     assert abs(fitted['yaw_offset_deg']) < 0.5
+
+
+def test_real_robot_safety_guards_red_v_min_lost_target_drive_cap_and_act_only():
+    cv2 = pytest.importorskip('cv2')
+    import numpy as np
+    from real_robot.adapter import Sim2RealAdapter
+    from real_robot.pick_brain import ACT_HANDOVER_PWM, PickBrain
+    from harness import grasp_act_contract as c
+    from harness.seg_frontend_v1 import segment
+    import scripts.real_skill_test as rst
+    import importlib.util
+
+    def make_jpg(bgr_bg=(90, 90, 90), rect=None, rect_bgr=(30, 20, 235)):
+        img = np.full((480, 640, 3), bgr_bg, dtype=np.uint8)
+        if rect is not None:
+            x0, y0, x1, y1 = rect
+            img[y0:y1, x0:x1] = rect_bgr
+        ok, enc = cv2.imencode('.jpg', img)
+        assert ok
+        return enc.tobytes()
+
+    # 1. red_v_min=150 filters dark reddish-brown wood (V~105, S~200, H~175) while keeping bright red cube
+    dark_red_wood = np.full((240, 320, 3), (105, 22, 32), dtype=np.uint8)  # RGB dark red-brown (V=105)
+    dark_chw = np.ascontiguousarray(dark_red_wood.transpose(2, 0, 1))
+    bright_cube = np.full((240, 320, 3), (120, 120, 120), dtype=np.uint8)
+    bright_cube[80:160, 120:200] = (240, 25, 45)
+    cube_chw = np.ascontiguousarray(bright_cube.transpose(2, 0, 1))
+
+    adapter = Sim2RealAdapter.from_file('configs/real_robot/ugrp1.json')
+    assert adapter.vision.red_v_min == 150
+    assert adapter.vision.abort_on_approach_fail is True
+    assert adapter.vision.lost_stop_ticks == 6
+    assert adapter.vision.act_max_drive_ticks == 12
+
+    with adapter.vision_context():
+        seg_wood = segment(dark_chw, 'red').transpose(1, 2, 0)
+        assert int(((seg_wood[:, :, 0] == 255) & (seg_wood[:, :, 1] == 0)).sum()) == 0
+        seg_cube = segment(cube_chw, 'red').transpose(1, 2, 0)
+        assert int(((seg_cube[:, :, 0] == 255) & (seg_cube[:, :, 1] == 0)).sum()) > 5000
+
+    # Helper: dummy ACT predictor returning a constant encoded chunk
+    def make_predict(wheels, pwm):
+        calls = []
+        row = c.command({'t': 0.0, 'wheels': list(wheels), 'duration_s': [0.1 if any(wheels) else 0.0] * 4, 'pwm': dict(pwm)})
+        vec = c.encode_action(row, done=False)
+        def predict(obs, jpegs):
+            calls.append(len(jpegs))
+            return [list(vec) for _ in range(c.CHUNK)]
+        return predict, calls
+
+    empty_jpg = make_jpg(bgr_bg=(32, 22, 105), rect=None)  # dark wood floor BGR
+    cube_jpg = make_jpg(bgr_bg=(90, 90, 90), rect=(240, 200, 340, 300))
+
+    # 2. abort_on_approach_fail blocks ACT entry on handover_near_no_blob / not_found
+    with adapter.vision_context():
+        pred, calls = make_predict([0.35] * 4, ACT_HANDOVER_PWM)
+        brain = PickBrain(pred, kind='red')
+        brain.begin(0.0)
+        brain.approach.arrived = True
+        brain.approach.reason = 'handover_near_no_blob'
+        val, src = brain.step(empty_jpg, 0.1)
+        assert src == 'abort'
+        assert brain.finished is True
+        assert brain.abort_reason == 'approach_failed:handover_near_no_blob'
+        assert val['wheels'] == [0.0, 0.0, 0.0, 0.0]
+        assert len(calls) == 0
+
+    # 3. act_only + lost_stop_ticks stops after 6 empty frames with open gripper, does NOT stop when gripper closed
+    with adapter.vision_context():
+        pred_open, _ = make_predict([0.0] * 4, ACT_HANDOVER_PWM)
+        brain = PickBrain(pred_open, kind='red', act_only=True)
+        assert brain.start() == ACT_HANDOVER_PWM
+        brain.begin(0.0)
+        for tick in range(1, 7):
+            val, src = brain.step(empty_jpg, tick * 0.1)
+        assert src == 'abort' and brain.finished is True and brain.abort_reason == 'act_lost_target'
+
+        closed_pwm = dict(ACT_HANDOVER_PWM, **{'1': 1600, '5': 2100})
+        pred_closed, _ = make_predict([0.0] * 4, closed_pwm)
+        brain2 = PickBrain(pred_closed, kind='red', act_only=True)
+        brain2.begin(0.0)
+        for tick in range(1, 10):
+            val, src = brain2.step(empty_jpg, tick * 0.1)
+        assert src == 'act' and brain2.abort_reason is None
+
+    # 4. act_max_drive_ticks stops ACT after >12 effective drive ticks even when cube is visible
+    with adapter.vision_context():
+        pred_drive, _ = make_predict([0.36, 0.36, 0.36, 0.36], ACT_HANDOVER_PWM)
+        brain3 = PickBrain(pred_drive, kind='red', act_only=True)
+        brain3.begin(0.0)
+        for tick in range(1, 14):
+            val, src = brain3.step(cube_jpg, tick * 0.1)
+        assert src == 'abort' and brain3.finished is True and brain3.abort_reason == 'act_drive_limit'
+        assert val['wheels'] == [0.0, 0.0, 0.0, 0.0]
+
+    # 5. CLI flags: --act-only and static-check
+    parser = rst.build_parser()
+    assert parser.parse_args(['pick', '--side', 'real', '--host', 'ugrp1', '--act-only', '--out', '/tmp/x']).act_only is True
+    spec = importlib.util.spec_from_file_location('cal_helper_sc', 'scripts/calibrate_real_robot.py')
+    ch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ch)
+    sc_args = ch.build_parser().parse_args([
+        'static-check', '--host', 'ugrp1', '--calibration', 'configs/real_robot/ugrp1.json',
+        '--dist-m', '0.20', '--out', '/tmp/sc',
+    ])
+    assert sc_args.cmd == 'static-check' and sc_args.dist_m == pytest.approx(0.20)

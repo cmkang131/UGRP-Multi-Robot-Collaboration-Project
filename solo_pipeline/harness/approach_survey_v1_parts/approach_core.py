@@ -228,12 +228,23 @@ def _red_glare_v_min() -> int:
     return val
 
 
+def _red_v_min() -> int:
+    raw = os.environ.get('UGRP_RED_V_MIN')
+    if not raw:
+        return 90
+    val = int(raw)
+    if not 0 <= val <= 255:
+        raise ValueError(f'UGRP_RED_V_MIN must be in 0..255, got {raw!r}')
+    return val
+
+
 def _red_mask(h, s, v):
     hm = red_hue_max()
     hmh = _red_hue_min_high()
     sm = red_sat_min()
+    vm = _red_v_min()
     gv = _red_glare_v_min()
-    base = ((h <= hm) | (h >= hmh)) & (s > sm) & (v > 90)
+    base = ((h <= hm) | (h >= hmh)) & (s > sm) & (v > vm)
     if gv <= 255:
         base = base | ((h >= hmh) & (s > 60) & (v >= gv))
     return base

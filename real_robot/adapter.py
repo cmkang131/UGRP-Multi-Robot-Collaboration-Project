@@ -16,15 +16,19 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from .calibration import (
+    ABORT_ON_APPROACH_FAIL_DEFAULT,
+    ACT_MAX_DRIVE_TICKS_DEFAULT,
     APPROACH_DIST_TOL_M_DEFAULT,
     APPROACH_LAT_TOL_M_DEFAULT,
     BODY_SAT_MIN_DEFAULT,
     FACE_ALIGN_WIDE_EDGE_M_DEFAULT,
     FACE_ALIGN_YAW_TOL_DEG_DEFAULT,
+    LOST_STOP_TICKS_DEFAULT,
     RED_GLARE_V_MIN_DEFAULT,
     RED_HUE_MAX_DEFAULT,
     RED_HUE_MIN_HIGH_DEFAULT,
     RED_SAT_MIN_DEFAULT,
+    RED_V_MIN_DEFAULT,
     SEG5_CLEAN_DEFAULT,
     SKIP_FACE_ALIGN_DEFAULT,
     SURVEY_EARLY_STOP_DEFAULT,
@@ -96,6 +100,8 @@ class Sim2RealAdapter:
             env['UGRP_RED_HUE_MIN_HIGH'] = str(self.vision.red_hue_min_high)
         if self.vision.red_sat_min != RED_SAT_MIN_DEFAULT:
             env['UGRP_RED_SAT_MIN'] = str(self.vision.red_sat_min)
+        if self.vision.red_v_min != RED_V_MIN_DEFAULT:
+            env['UGRP_RED_V_MIN'] = str(self.vision.red_v_min)
         if self.vision.red_glare_v_min != RED_GLARE_V_MIN_DEFAULT:
             env['UGRP_RED_GLARE_V_MIN'] = str(self.vision.red_glare_v_min)
         if self.vision.body_sat_min != BODY_SAT_MIN_DEFAULT:
@@ -106,6 +112,12 @@ class Sim2RealAdapter:
             env['UGRP_SURVEY_EARLY_STOP'] = '1' if self.vision.survey_early_stop else '0'
         if self.vision.skip_face_align != SKIP_FACE_ALIGN_DEFAULT:
             env['UGRP_SKIP_FACE_ALIGN'] = '1' if self.vision.skip_face_align else '0'
+        if self.vision.abort_on_approach_fail != ABORT_ON_APPROACH_FAIL_DEFAULT:
+            env['UGRP_ABORT_ON_APPROACH_FAIL'] = '1' if self.vision.abort_on_approach_fail else '0'
+        if self.vision.lost_stop_ticks != LOST_STOP_TICKS_DEFAULT:
+            env['UGRP_LOST_STOP_TICKS'] = str(self.vision.lost_stop_ticks)
+        if self.vision.act_max_drive_ticks != ACT_MAX_DRIVE_TICKS_DEFAULT:
+            env['UGRP_ACT_MAX_DRIVE_TICKS'] = str(self.vision.act_max_drive_ticks)
         if self.vision.approach_lat_tol_m != APPROACH_LAT_TOL_M_DEFAULT:
             env['UGRP_APPROACH_LAT_TOL_M'] = str(self.vision.approach_lat_tol_m)
         if self.vision.approach_dist_tol_m != APPROACH_DIST_TOL_M_DEFAULT:
@@ -125,11 +137,15 @@ class Sim2RealAdapter:
             'UGRP_RED_HUE_MAX',
             'UGRP_RED_HUE_MIN_HIGH',
             'UGRP_RED_SAT_MIN',
+            'UGRP_RED_V_MIN',
             'UGRP_RED_GLARE_V_MIN',
             'UGRP_BODY_SAT_MIN',
             'UGRP_SEG5_CLEAN',
             'UGRP_SURVEY_EARLY_STOP',
             'UGRP_SKIP_FACE_ALIGN',
+            'UGRP_ABORT_ON_APPROACH_FAIL',
+            'UGRP_LOST_STOP_TICKS',
+            'UGRP_ACT_MAX_DRIVE_TICKS',
             'UGRP_APPROACH_LAT_TOL_M',
             'UGRP_APPROACH_DIST_TOL_M',
             'UGRP_FACE_ALIGN_WIDE_EDGE_M',

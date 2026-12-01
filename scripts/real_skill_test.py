@@ -237,7 +237,8 @@ def _run_with_adapter(a, adapter):
     worker = Worker(a.actor_python, a.model, threads=a.actor_threads) if needs_pick else None
     objects = {}
     if a.test == 'pick':
-        brain = PickBrain(worker.predict, kind=kind, with_release=a.release)
+        brain = PickBrain(worker.predict, kind=kind, with_release=a.release,
+                          act_only=getattr(a, 'act_only', False))
     elif a.test == 'sign':
         brain = SignBrain(a.sign, zone_close_far=a.zone_close_far)
     elif needs_pick:
@@ -263,7 +264,8 @@ def _run_with_adapter(a, adapter):
 
     def loop(io):
         io.start(brain.start())
-        if a.side == 'real' and getattr(a, 'preflight', False) and kind in ('red', 'cyan'):
+        if (a.side == 'real' and getattr(a, 'preflight', False)
+                and not getattr(a, 'act_only', False) and kind in ('red', 'cyan')):
             pf_jpg = io.frame()
             (out / 'preflight.jpg').write_bytes(pf_jpg)
             pf = adapter.preflight_check(pf_jpg, kind, already_warped=True)
@@ -318,7 +320,7 @@ def _run_with_adapter(a, adapter):
                 held = (sim_lift(truth_rows) or {}).get('box') if needs_pick else None
                 summary['eval_only'] = sim_sign(truth_rows, a.sign, held)
         (out / 'summary.json').write_text(json.dumps(summary, indent=1, default=str))
-    print(json.dumps({k: summary.get(k) for k in ('test', 'finished', 'eval_only', 'wall_s')}, default=str))
+    print(json.dumps({k: summary.get(k) for k in ('test', 'finished', 'abort_reason', 'eval_only', 'wall_s')}, default=str))
 
 
 class _TrackStore(argparse.Action):
@@ -391,6 +393,8 @@ def build_parser():
         k.add_argument('--out', required=True)
         if name == 'pick':
             k.add_argument('--release', action='store_true', help='set the box down again after the lift (release_code_v1)')
+            k.add_argument('--act-only', action='store_true',
+                           help='skip survey/approach/align, start in near look-down posture (s3=500, s4=2500), and run ACT directly')
         else:
             k.add_argument('--sign', type=int, choices=(11, 12, 13), required=True)
             k.add_argument('--zone-close-far', action='store_true',

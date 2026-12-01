@@ -582,6 +582,110 @@ def cmd_set_profile(args) -> int:
     return 0
 
 
+def cmd_static_check(args) -> int:
+    """Zero-wheel static camera & seg5 check at a hand-placed distance (Proposal 4)."""
+    import base64
+    import cv2
+    import numpy as np
+    from real_robot.adapter import Sim2RealAdapter
+    from harness.seg_frontend_v1 import segment
+
+    adapter = Sim2RealAdapter.from_file(args.calibration)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    postures = {
+        'far': {'1': 2000, '3': 740, '4': 2320, '5': 1320, '6': 1500},
+        'near': {'1': 2000, '3': 500, '4': 2500, '5': 1320, '6': 1500},
+    }
+    remote_code = """
+import base64, json, os, sys, time, cv2
+base = os.path.expanduser('~/ugrp_sim2real')
+sys.path.insert(0, base)
+from real_robot.boards import I2CBoard
+from real_robot.calibration import load as load_cal
+cal = load_cal(os.path.join(base, 'configs/real_robot', os.path.basename(sys.argv[1])))
+postures = json.loads(sys.argv[2])
+board = I2CBoard()
+out = {}
+try:
+    for m in (1, 2, 3, 4):
+        board.write_motor(m, 0)
+    cap = cv2.VideoCapture(0)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    try:
+        for name, pwm in postures.items():
+            for sid, val in pwm.items():
+                phys, _ = cal.servo_pwm(int(sid), int(val))
+                board.write_servo(int(sid), phys, 0.5)
+            time.sleep(0.8)
+            frame = None
+            for _ in range(8):
+                ok, frame = cap.read()
+            if not ok or frame is None:
+                raise RuntimeError(f'failed capture for {name}')
+            ok, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            out[name] = base64.b64encode(buf.tobytes()).decode('ascii')
+    finally:
+        cap.release()
+finally:
+    for m in (1, 2, 3, 4):
+        board.write_motor(m, 0)
+    board.close()
+print(json.dumps(out))
+"""
+    raw_out = _ssh_run_python(args.host, remote_code, [str(args.calibration), json.dumps(postures)])
+    captures = json.loads(raw_out.strip().splitlines()[-1])
+
+    import importlib.util
+    ac_path = ROOT / 'solo_pipeline' / 'harness' / 'approach_survey_v1_parts' / 'approach_core.py'
+    spec = importlib.util.spec_from_file_location('ugrp_static_ac', ac_path)
+    ac = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ac)
+
+    report = {'dist_m': args.dist_m, 'calibration': str(args.calibration), 'kind': args.kind, 'postures': {}}
+    with adapter.vision_context():
+        for name, b64 in captures.items():
+            raw_jpg = base64.b64decode(b64)
+            warped_jpg = adapter.transform_frame(raw_jpg)
+            (out / f'{name}_raw.jpg').write_bytes(raw_jpg)
+            (out / f'{name}_warped.jpg').write_bytes(warped_jpg)
+
+            arr = cv2.imdecode(np.frombuffer(warped_jpg, np.uint8), cv2.IMREAD_COLOR)
+            rgb = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
+            rgb320 = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+            seg = segment(np.ascontiguousarray(rgb320.transpose(2, 0, 1)), args.kind).transpose(1, 2, 0)
+            cv2.imwrite(str(out / f'{name}_seg5.png'), cv2.cvtColor(seg, cv2.COLOR_RGB2BGR))
+
+            blobs = ac.components(warped_jpg, args.kind)
+            best = blobs[0] if blobs else None
+            red_m = ((seg[:, :, 0] == 255) & (seg[:, :, 1] == 0) & (seg[:, :, 2] == 0)).astype(np.uint8)
+            wht_px = int(((seg[:, :, 0] == 255) & (seg[:, :, 1] == 255) & (seg[:, :, 2] == 255)).sum())
+            n_cc, _, stats, _ = cv2.connectedComponentsWithStats(red_m, 8)
+            cc_areas = sorted([int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, n_cc)], reverse=True)
+            info = {
+                'n_blobs': len(blobs),
+                'best': {
+                    'A': best['A'], 'cx': round(best['cx'], 1), 'cy': round(best['cy'], 1),
+                    'y0': best['y0'], 'y1': best['y1'], 'whole': ac._is_whole(best),
+                    'd_hat_area_m': round(ac.D_STOP_M * math.sqrt((ac.A_REF_PX * ac.area_scale()) / best['A']), 3),
+                } if best else None,
+                'seg5_red_px_320': int(red_m.sum()),
+                'seg5_cc_areas': cc_areas[:4],
+                'seg5_wht_px_320': wht_px,
+            }
+            if name == 'near' and best:
+                info['sim_handover_delta'] = {
+                    'dcx_px': round(best['cx'] - ac.CX_REF_PX, 1),
+                    'dcy_px': round(best['cy'] - ac.CY_REF_PX, 1),
+                    'area_ratio': round(best['A'] / (ac.A_REF_PX * ac.area_scale()), 3),
+                }
+            report['postures'][name] = info
+    (out / 'static_report.json').write_text(json.dumps(report, indent=2) + '\n')
+    print(json.dumps(report, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -629,6 +733,13 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser('sync-runtime', help='Copy updated real_robot/ runtime and optional calibration JSON to Pi')
     r.add_argument('--host', required=True)
     r.add_argument('--calibration', default=None)
+
+    sc = sub.add_parser('static-check', help='Zero-wheel static camera/seg5 check at hand-placed cube distance')
+    sc.add_argument('--host', required=True)
+    sc.add_argument('--calibration', required=True)
+    sc.add_argument('--dist-m', type=float, required=True, help='Hand-measured distance in metres (e.g. 0.15, 0.20, 0.25)')
+    sc.add_argument('--out', required=True, help='Output directory for raw/warped/seg5 frames and static_report.json')
+    sc.add_argument('--kind', choices=('red', 'cyan'), default='red')
     return p
 
 
@@ -645,6 +756,8 @@ def main(argv=None) -> int:
         return cmd_fit_camera(a)
     if a.cmd == 'sync-runtime':
         return cmd_sync_runtime(a)
+    if a.cmd == 'static-check':
+        return cmd_static_check(a)
     return cmd_set_profile(a)
 
 

@@ -91,9 +91,11 @@ def masks(hsv):
     raw_rmh = os.environ.get('UGRP_RED_HUE_MIN_HIGH')
     rmh = int(raw_rmh) if raw_rmh else 172
     rs = red_sat_min()
+    raw_rv = os.environ.get('UGRP_RED_V_MIN')
+    rv = int(raw_rv) if raw_rv else 90
     raw_gv = os.environ.get('UGRP_RED_GLARE_V_MIN')
     gv = int(raw_gv) if raw_gv else 256
-    red = ((h <= rm) | (h >= rmh)) & (s > rs) & (v > 90)
+    red = ((h <= rm) | (h >= rmh)) & (s > rs) & (v > rv)
     if gv <= 255:
         red = red | ((h >= rmh) & (s > 60) & (v >= gv))
     blue = (h >= 110) & (h <= 124) & (s > 170) & (v > 70)

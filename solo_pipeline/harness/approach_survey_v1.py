@@ -150,17 +150,16 @@ class SurveyApproach:
             self.approach_reason = self.reason
             # A near-range handover (box cut off or lost close to the stop point) also goes to the aligner,
             # which first brings the box back into view. Other endings (search exhausted, timeout) do not.
-            skip_align = (
-                os.environ.get('UGRP_SKIP_FACE_ALIGN') == '1'
-                and self.reason in ('arrived', 'settled')
-            )
-            if not skip_align and self.reason in ('arrived', 'settled', 'handover_near_clipped', 'handover_near_no_blob'):
+            skip_align_cfg = os.environ.get('UGRP_SKIP_FACE_ALIGN') == '1'
+            if not skip_align_cfg and self.reason in ('arrived', 'settled', 'handover_near_clipped', 'handover_near_no_blob'):
                 self.aligner = self.align_mod.FaceAligner(
                     self.baseline, self.c, [dict(e) for e in self.entries], self.index, posture)
                 self.stage = 'align'
             else:
-                if skip_align:
+                if skip_align_cfg and self.reason in ('arrived', 'settled'):
                     self.align_reason = 'skipped_by_config'
+                elif skip_align_cfg and self.reason in ('handover_near_clipped', 'handover_near_no_blob'):
+                    self.align_reason = 'skipped_near_loss'
                 self.arrived = True
             return self._hold(now, posture)
         if self.stage == 'align':
