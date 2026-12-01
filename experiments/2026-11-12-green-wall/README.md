@@ -241,3 +241,26 @@ python3 experiments/2026-11-12-green-wall/run_ras1_door_approach.py door-output 
 검출하지 않았다. 모의 카메라·구동기에서 한 번의 실행으로 탐색, 회전,
 중심선 정렬, 근거리 재관측, 두 번의 완료 확인까지 통과했다.
 통합 코드로 실제 문 앞 2도 정지를 다시 검증하는 것은 남아 있다.
+
+### ras2에서 실행
+
+같은 실행기에 `--rig ras2`를 지정한다. ras2의 기존 red-block 도구에서
+카메라 기하를 읽고, 기존 카메라 스트림과 ras2의 바퀴 방향을 사용한다.
+설치된 제어기는 작업 잠금과 팔 자세 기록을 지원해야 한다. 바퀴 이동
+한 구간은 ras2의 기존 실물 파일럿에 맞춰 100ms로 제한한다.
+
+```sh
+python3 experiments/2026-11-12-green-wall/run_ras1_door_approach.py door-output-ras2 \
+  --rig ras2 --runtime "$HOME/MasterPi/tools/ras2-solo-a873ec8b69dd000e" \
+  --ras2-optics "$HOME/MasterPi/tools/red_block_20261112" --prepare-camera --move
+```
+
+`--prepare-camera`는 기존 탐색 자세로 팔과 카메라를 맞춘다.
+`--move`를 빼면 바퀴를 멈추고 벽 또는 문을 관측한다. 작동 장비의 이름은
+`--rig`와 일치해야 한다.
+
+ras2에서 직전 구동 명령 이름을 차체 방향으로 해석하면 벽 쪽으로
+전진하는 문제가 있었다. 벽 거리와 바닥 특징점으로 짧게 확인한 결과,
+`left`는 벽에서 물러났고 `backward`는 오른쪽 횡이동을 만들었다.
+ras2 설정은 실제 관측에 맞춰 이 명령을 대응시키며, 벽을 찾을 때
+손목을 더 아래로 기울여 가까운 벽과 바닥 접점을 확인한다.

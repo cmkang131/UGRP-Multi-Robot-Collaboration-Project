@@ -157,3 +157,11 @@ def test_wall_search_keeps_a_side_and_rejects_an_obstacle_or_unsupported_end():
     corner = dict(toward=[0.,-1.], wall_plane_m=.14, span_m=[-.24,.42])
     with pytest.raises(ValueError, match='no supported clear step'):
         choose_wall_step([wall, corner], [], direction=-1, previous=wall)
+
+
+def test_ras2_uses_its_own_translation_mapping():
+    from run_ras1_door_approach import RAS2_AXES
+
+    wall = dict(toward=[1., 0.], wall_plane_m=.31, span_m=[-.25,.30])
+    assert choose_wall_step([wall], [], direction=-1, axes=RAS2_AXES)[:2] == ('backward', 35)
+    assert choose_step(door(distance=.31), VisibleProjection(), .22, RAS2_AXES)[:2] == ('right', 35)

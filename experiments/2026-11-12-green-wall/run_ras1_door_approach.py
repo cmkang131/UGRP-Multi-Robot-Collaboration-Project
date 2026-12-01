@@ -1,6 +1,7 @@
-"""Find the doorway, square ras1 to its normal, and stop on the near side."""
+"""Find the doorway, square the chassis to its normal, and stop on the near side."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -24,6 +25,13 @@ AXES = {
     'left': (-1., 0., 65, .55),
     'forward': (0., 1., 35, .30),
     'backward': (0., -1., 35, .30),
+}
+RAS2_AXES = {
+    # Verified on ras2 by comparing wall range and tracked floor features.
+    'right': (1., 0., 35, .42),
+    'left': (-1., 0., 35, .42),
+    'forward': (0., 1., 35, .34),
+    'backward': (0., -1., 35, .34),
 }
 HEADING_TOLERANCE_DEG = 2.0
 LATERAL_TOLERANCE_M = .025
@@ -71,7 +79,7 @@ def in_view(projection, points):
     return bool(np.all(pixels[:, 0] > 15) and np.all(pixels[:, 0] < 626) and np.all(pixels[:, 1] > 8) and np.all(pixels[:, 1] < 474))
 
 
-def choose_step(door, projection, standoff):
+def choose_step(door, projection, standoff, axes=AXES):
     state = approach_fields(door)
     yaw, distance, lateral = state['heading_deg'], state['distance_m'], state['lateral_m']
     normal = np.asarray(door['toward'])
@@ -97,12 +105,12 @@ def choose_step(door, projection, standoff):
     order = ('forward', 'backward', 'right', 'left')
     moves = []
     for action in order:
-        x, y, speed, upper_speed = AXES[action]
+        x, y, speed, upper_speed = axes[action]
         unit = np.array([x, y])
         remaining = float(target @ unit)
         if remaining <= .012:
             continue
-        if action == 'right' and abs(yaw) <= HEADING_TOLERANCE_DEG and abs(lateral) > LATERAL_TOLERANCE_M:
+        if x > 0 and abs(yaw) <= HEADING_TOLERANCE_DEG and abs(lateral) > LATERAL_TOLERANCE_M:
             continue
         if x and distance <= standoff + .010:
             continue
@@ -136,7 +144,7 @@ def blocked(door, obstacles, action, bound):
     return False
 
 
-def choose_wall_step(walls, obstacles, direction=None, previous=None):
+def choose_wall_step(walls, obstacles, direction=None, previous=None, axes=AXES):
     """Choose a bounded step on the same side of a wall, with floor-line support."""
     choices = []
     barriers = list(obstacles)
@@ -164,7 +172,7 @@ def choose_wall_step(walls, obstacles, direction=None, previous=None):
             correction = float(np.clip(distance - WALL_GAP_M, -.055, .055))
             target = ahead * .085 + normal * correction
             footprint = abs(normal[0]) * FRONT_M + abs(normal[1]) * HALF_WIDTH_M
-            for action, (x, y, speed, speed_bound) in AXES.items():
+            for action, (x, y, speed, speed_bound) in axes.items():
                 unit = np.array([x, y])
                 remaining = float(target @ unit)
                 if remaining < .018 or unit @ ahead < -.15:
@@ -190,18 +198,53 @@ def choose_wall_step(walls, obstacles, direction=None, previous=None):
     return action, speed, duration, sign, wall
 
 
+def load_ras2_optics(folder):
+    # Reuse the optics installed for ras2's existing close-range pickup.
+    spec = importlib.util.spec_from_file_location('_ras2_pick_geometry', folder / 'geometry.py')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    lens = dict(model='opencv_fisheye',
+                K=[[module.CAMERA_FX_PX, 0., module.CAMERA_CX_PX],
+                   [0., module.CAMERA_FY_PX, module.CAMERA_CY_PX], [0., 0., 1.]],
+                D=list(module.CAMERA_FISHEYE_D))
+
+    def mounting(pose):
+        origin, _, _ = module._camera_geometry(pose)
+        return np.asarray(origin) / 100., np.asarray(module._camera_rotation(pose)).T
+
+    return lens, mounting
+
+
 def run(args):
-    if socket.gethostname() != 'ras1':
-        raise ValueError('ras1 only')
+    rig = getattr(args, 'rig', 'ras1')
+    if socket.gethostname() != rig:
+        raise ValueError(f'expected {rig} to match the device hostname')
     if not .125 <= args.stop_distance_cm / 100 <= .65:
         raise ValueError('expected a pre-threshold stop distance between 12.5 and 65 cm')
     sys.path.insert(0, str(args.runtime))
     import masterpi_control as control
 
-    profile = json.loads(args.lens.read_text())
+    if rig == 'ras2':
+        if args.ras2_optics is None:
+            raise ValueError('ras2 requires its installed pickup optics')
+        sys.path.insert(0, str(args.ras2_optics))
+        profile, mounting = load_ras2_optics(args.ras2_optics)
+        from poses import servo_steps
+        from camera_source import CameraSource
+        axes = RAS2_AXES
+        scan_pans = (1300, 1700, 1100, 1900)
+        scan_wrist = 650
+    else:
+        if args.lens is None:
+            raise ValueError('ras1 requires its floor profile')
+        profile = json.loads(args.lens.read_text())
+        mounting = None
+        axes, scan_pans = AXES, SEARCH_PANS
+        scan_wrist = 740
     path = args.output
     path.mkdir(parents=True, exist_ok=False)
-    result = dict(status='hold', stopped=False, commands=[], observations=[], walls=[],
+    result = dict(robot=rig, status='hold', stopped=False, commands=[], observations=[], walls=[],
                   metric_accuracy_verified=False)
     started = time.monotonic()
     cap = None
@@ -215,26 +258,37 @@ def run(args):
         if (pose.get(4) != 2320 or pose.get(5) != 1320 or pose.get(3) not in PITCHES
                 or (not scanning and pose.get(6) != 1500)):
             raise ValueError('unexpected fixed-camera posture')
-        if scanning and (pose[3] != 740 or not 945 <= pose.get(6, 0) <= 2055):
+        if scanning and (pose[3] != scan_wrist or not min(scan_pans) <= pose.get(6, 0) <= max(scan_pans)):
             raise ValueError('unexpected survey posture')
-        projection = CameraProjection(profile, pose)
+        projection = CameraProjection(profile, pose) if mounting is None else CameraProjection(profile, pose, mounting)
         blobs, files = [], []
+        if rig == 'ras2':
+            frames = min(frames, 11)
         for idx in range(frames):
-            ok, image = cap.read()
-            if not ok or image.shape != (480,640,3):
-                raise RuntimeError('camera read failed')
+            if rig == 'ras2':
+                data, _ = cap.read()
+                time.sleep(.115)
+                if idx >= frames - 5 and any(hashlib.sha256(data).hexdigest() == old['sha256'] for old in files):
+                    continue
+            else:
+                ok, image = cap.read()
+                if not ok or image.shape != (480,640,3):
+                    raise RuntimeError('camera read failed')
             if idx < frames - 5:
                 continue
-            ok,jpg = cv2.imencode('.jpg',image)
-            if not ok:
-                raise RuntimeError('cannot encode camera JPEG')
-            data = jpg.tobytes()
+            if rig == 'ras1':
+                ok,jpg = cv2.imencode('.jpg',image)
+                if not ok:
+                    raise RuntimeError('cannot encode camera JPEG')
+                data = jpg.tobytes()
             filename = f'{label}-{len(blobs)}.jpg'
             (path / filename).write_bytes(data)
             blobs.append(data)
             files.append(dict(file=filename,sha256=hashlib.sha256(data).hexdigest()))
         if control.load_pose_state() != pose:
             raise RuntimeError('camera posture changed')
+        if len(blobs) < 3:
+            raise RuntimeError('could not read three fresh camera frames')
         return pose, projection, blobs, files
 
     def read_door(label, scan):
@@ -251,6 +305,13 @@ def run(args):
     def observe(label, frames, *, scanning=False):
         return read_door(label, capture(label, frames, scanning=scanning))
 
+    def read_wall(label, scan):
+        pose, projection, blobs, files = scan
+        wall = wall_geometry(blobs, projection)
+        wall.update(label=label, pose=pose, frames=files)
+        result['walls'].append(wall)
+        return wall
+
     def settle(label, frames=13):
         try:
             return observe(label,frames)
@@ -265,6 +326,9 @@ def run(args):
                 time.sleep(.61)
 
     def drive(motors, action, speed, duration, phase):
+        if rig == 'ras2':
+            # ras2's existing physical pilot used 100 ms at this duty.
+            duration = min(duration, .10)
         command = dict(action=action,speed=speed,duration_s=duration,phase=phase,
                        t=time.monotonic()-started)
         result['commands'].append(command)
@@ -284,13 +348,13 @@ def run(args):
                 return read_door(f'front-{attempt}',front)
             except DoorNotObserved:
                 pass
-            set_camera(servo,wrist=740)
+            set_camera(servo,wrist=scan_wrist)
             candidates, walls, nearby = [], [], []
             if previous is None:
-                pans = (1500, *SEARCH_PANS)
+                pans = (1500, *scan_pans)
             else:
                 nx, ny = previous['toward']
-                side = (945, 1170) if direction * nx < 0 else (2055, 1830)
+                side = scan_pans[2::-2] if direction * nx < 0 else scan_pans[3:0:-2]
                 pans = tuple(dict.fromkeys((1500, previous['pose'][6], *side)))
             for pan in pans:
                 set_camera(servo,pan=pan)
@@ -299,15 +363,12 @@ def run(args):
                 try:
                     door, door_projection, obstacles = read_door(label,scan)
                 except DoorNotObserved:
-                    pose, wall_projection, blobs, files = scan
+                    pose, wall_projection, blobs, _ = scan
                     nearby.extend(obstacle_points(blobs[-1],pose,wall_projection))
                     try:
-                        wall = wall_geometry(blobs,wall_projection)
+                        walls.append(read_wall(label,scan))
                     except ValueError:
                         continue
-                    wall.update(label=label,pose=pose,frames=files)
-                    walls.append(wall)
-                    result['walls'].append(wall)
                     continue
                 if pan == 1500:
                     return door, door_projection, obstacles
@@ -330,7 +391,8 @@ def run(args):
                 continue
             if wall_steps >= MAX_WALL_STEPS:
                 raise DoorNotObserved('no doorway within the bounded wall search')
-            action,speed,duration,direction,previous = choose_wall_step(walls,nearby,direction,previous)
+            action,speed,duration,direction,previous = choose_wall_step(walls,nearby,direction,previous,axes)
+            print(f'wall step {wall_steps+1}: {action} at estimated gap {previous["wall_plane_m"]:.3f} m', flush=True)
             drive(motors,action,speed,duration,'follow_green_wall')
             wall_steps += 1
         raise DoorNotObserved('wall and door search budget reached')
@@ -366,12 +428,21 @@ def run(args):
             servo = control.ServoTransport()
             try:
                 control.stop_all(motors,context='door-approach-start')
-                cap = cv2.VideoCapture(0,cv2.CAP_V4L2)
-                cap.set(3,640)
-                cap.set(4,480)
+                if rig == 'ras2':
+                    cap = CameraSource()
+                else:
+                    cap = cv2.VideoCapture(0,cv2.CAP_V4L2)
+                    cap.set(3,640)
+                    cap.set(4,480)
                 pose = control.load_pose_state()
+                if rig == 'ras2' and args.prepare_camera:
+                    target = {3: 740, 4: 2320, 5: 1320, 6: 1500}
+                    for joint, pwm, duration in servo_steps(pose or None, target, lowering=True):
+                        servo.write_servo(joint,pwm,duration)
+                        time.sleep(duration+.12)
+                    pose = control.load_pose_state()
                 if pose.get(4)!=2320 or pose.get(5)!=1320 or pose.get(3) not in PITCHES:
-                    raise ValueError('set the known ras1 search arm posture before running')
+                    raise ValueError('set the known search arm posture before running')
                 if args.move:
                     readings = []
                     for _ in range(10):
@@ -387,13 +458,17 @@ def run(args):
                         raise ValueError('controller battery check did not stabilize')
                     current, projection, obstacles = acquire(servo,motors)
                 else:
-                    current, projection, obstacles = settle('initial',42)
+                    scan = capture('initial',42)
+                    try:
+                        read_door('initial',scan)
+                    except DoorNotObserved:
+                        read_wall('initial',scan)
                 if not args.move:
                     result['status']='observed'
                 else:
                     for step in range(MAX_APPROACH_STEPS):
                         try:
-                            move = choose_step(current,projection,standoff)
+                            move = choose_step(current,projection,standoff,axes)
                         except ViewLimited:
                             current,projection,obstacles=tilt_for_view(servo,current,f'reframe-{step:02d}')
                             continue
@@ -401,7 +476,7 @@ def run(args):
                             # Finish on two independent settled frame groups.
                             following, following_projection, following_obstacles = settle(f'finish-{step:02d}',18)
                             try:
-                                confirmed = choose_step(following,following_projection,standoff) is None
+                                confirmed = choose_step(following,following_projection,standoff,axes) is None
                             except ViewLimited:
                                 confirmed = False
                             if confirmed:
@@ -429,7 +504,10 @@ def run(args):
         result['reason']=str(error)
     finally:
         if cap:
-            cap.release()
+            if rig == 'ras2':
+                cap.close()
+            else:
+                cap.release()
         signal.alarm(0)
         (path/'result.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps({key:value for key,value in result.items() if key not in ('commands','observations','walls')}),flush=True)
@@ -439,7 +517,10 @@ def run(args):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output',type=Path)
-    parser.add_argument('--lens',type=Path,required=True)
+    parser.add_argument('--rig',choices=('ras1','ras2'),default='ras1')
+    parser.add_argument('--lens',type=Path,help='ras1 floor profile')
+    parser.add_argument('--ras2-optics',type=Path,help='ras2 installed red-block tools directory')
+    parser.add_argument('--prepare-camera',action='store_true',help='set the established ras2 search posture')
     parser.add_argument('--runtime',type=Path,required=True)
     parser.add_argument('--stop-distance-cm',type=float,default=22.)
     parser.add_argument('--move',action='store_true',help='search, align and approach the door in one run')

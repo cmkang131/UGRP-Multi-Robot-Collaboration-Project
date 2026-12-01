@@ -8,14 +8,14 @@ from green_wall_mapper import axes_for_floor_normal, camera_geometry, masks
 
 
 class CameraProjection:
-    def __init__(self, lens, pose):
+    def __init__(self, lens, pose, mounting=camera_geometry):
         model = lens.get('model', 'opencv_fisheye')
         self.use_raw = model == 'opencv_fisheye' and pose[3] == 500
         self.K = np.asarray(lens['K'], dtype=float)
         self.D = np.asarray(lens['D'], dtype=float)
         if self.K.shape != (3, 3) or not np.isfinite(self.K).all() or not np.isfinite(self.D).all():
             raise ValueError('invalid lens calibration')
-        self.origin, self.axes = camera_geometry(pose)
+        self.origin, self.axes = mounting(pose)
         if self.origin[2] <= 0:
             raise ValueError('camera height is invalid for this posture')
         if model == 'opencv_fisheye':
@@ -35,13 +35,13 @@ class CameraProjection:
                 raise ValueError('floor profile has no model for this wrist posture')
             reference = dict(pose)
             reference[3] = fitted['3']
-            _, mounting = camera_geometry(reference)
-            yaw = math.atan2(mounting[1, 2], mounting[0, 2])
+            _, reference_axes = mounting(reference)
+            yaw = math.atan2(reference_axes[1, 2], reference_axes[0, 2])
             c, s = math.cos(yaw), math.sin(yaw)
             fitted_axes = np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]]) @ axes_for_floor_normal(
                 lens['floor_normal_camera'],
             )
-            self.axes = fitted_axes @ mounting.T @ self.axes
+            self.axes = fitted_axes @ reference_axes.T @ self.axes
 
     def rectify(self, image):
         return cv2.remap(image, *self.maps, cv2.INTER_LINEAR)
