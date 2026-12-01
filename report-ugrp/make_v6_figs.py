@@ -98,7 +98,7 @@ V = [("팀장\n16k", CL, 3, 12, 818), ("팀장\n16k 반복", CL, 1, 12, 2532),
      ("팀장\n24k", "#7FB3EE", 12, 12, 180),
      ("팀장\n32k", "#0B4F9C", 12, 12, 151),
      ("나누기\n16k", CT, 12, 12, 736), ("로봇별\n16k", CO, 12, 12, 950), ("방침형\n16k", "#8E44AD", 12, 12, 604)]
-# map-bootstrap 95% CI of tokens per success (per_episode_super12-20261202-0125.csv); None = no per-episode data
+# map-bootstrap 95% CI of tokens per success (per_episode_super12-20261202-0157.csv); None = no per-episode data
 CI = {0: (358, 2780), 2: (116, 182), 3: (174, 220), 5: (121, 181), 6: (597, 875), 7: (834, 1076), 8: (498, 720)}
 fig, axs = plt.subplots(1, 2, figsize=(7.0, 2.4), gridspec_kw={"width_ratios": [1, 1]})
 for i, (lab, c, k, n, t) in enumerate(V):
