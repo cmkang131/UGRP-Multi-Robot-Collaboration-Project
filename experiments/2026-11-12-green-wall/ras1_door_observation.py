@@ -4,7 +4,7 @@ import math
 import cv2
 import numpy as np
 
-from green_wall_mapper import axes_for_floor_normal, camera_geometry
+from green_wall_mapper import axes_for_floor_normal, camera_geometry, masks
 
 
 class CameraProjection:
@@ -56,6 +56,58 @@ class CameraProjection:
             return None
         homogeneous = camera @ self.K.T
         return homogeneous[:, :2] / homogeneous[:, 2, None]
+
+    def floor_contacts(self, pixels):
+        rays = np.column_stack((pixels, np.ones(len(pixels)))) @ np.linalg.inv(self.K).T @ self.axes.T
+        visible = rays[:, 2] < -.20
+        points = self.origin[:2] - self.origin[2] * rays[visible, :2] / rays[visible, 2, None]
+        return points, visible
+
+
+def wall_geometry(blobs, projection):
+    """Fit a green wall's floor line with independent support in three views."""
+    frames = []
+    for blob in blobs:
+        rgb = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_COLOR)
+        if rgb is None or rgb.shape != (480, 640, 3):
+            raise ValueError('expected a 640x480 camera image')
+        _, _, contact = masks(projection.rectify(rgb))
+        xy, _ = projection.floor_contacts(contact[::8])
+        xy = xy[np.linalg.norm(xy, axis=1) < 1.1]
+        if len(xy) >= 8:
+            frames.append(xy)
+    if len(frames) < 3:
+        raise ValueError('wall floor contact was not visible in three frames')
+
+    xy = np.concatenate(frames)
+    sample = xy[::max(1, len(xy) // 44)]
+    first, second = np.triu_indices(len(sample), k=1)
+    tangent = sample[second] - sample[first]
+    length = np.linalg.norm(tangent, axis=1)
+    useful = length >= .14
+    if not np.any(useful):
+        raise ValueError('wall floor contact has insufficient span')
+    tangent = tangent[useful] / length[useful, None]
+    normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+    offsets = np.sum(sample[first[useful]] * normal, axis=1)
+    agreement = abs(xy @ normal.T - offsets) <= .018
+    best = agreement[:, int(np.argmax(agreement.sum(axis=0)))]
+    line = xy[best]
+    if len(line) < .55 * len(xy):
+        raise ValueError('no dominant wall line')
+    origin = line.mean(0)
+    _, _, basis = np.linalg.svd(line - origin, full_matrices=False)
+    normal = basis[-1]
+    distance = float(origin @ normal)
+    if distance < 0:
+        normal, distance = -normal, -distance
+    support = sum(np.count_nonzero(abs(frame @ normal - distance) <= .025) >= 8 for frame in frames)
+    axis = np.array([-normal[1], normal[0]])
+    lo, hi = np.percentile(line @ axis, (5, 95))
+    if support < 3 or hi - lo < .16:
+        raise ValueError('wall line lacks stable floor contact')
+    return dict(toward=normal.tolist(), wall_plane_m=distance,
+                span_m=[float(lo), float(hi)], support_frames=int(support))
 
 
 def panel_edges(blob, projection):
@@ -132,10 +184,9 @@ def geometry(blobs, projection):
     rectified = pixels
     if getattr(projection,'use_raw',False):
         rectified = cv2.fisheye.undistortPoints(pixels[:,None,:],projection.K,projection.D,P=projection.K)[:,0]
-    rays = np.column_stack((rectified, np.ones(len(pixels)))) @ np.linalg.inv(projection.K).T @ projection.axes.T
-    if np.any(rays[:, 2] >= -.20):
+    points, visible = projection.floor_contacts(rectified)
+    if not visible.all():
         raise ValueError('door jamb feet are too near the horizon')
-    points = projection.origin[:2] - projection.origin[2] * rays[:, :2] / rays[:, 2, None]
     center = points.mean(0)
     norm = float(np.linalg.norm(points[1] - points[0]))
     if not .06 <= norm <= .75:

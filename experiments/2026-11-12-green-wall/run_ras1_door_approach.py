@@ -12,7 +12,7 @@ import time
 import cv2
 import numpy as np
 
-from ras1_door_observation import CameraProjection, geometry
+from ras1_door_observation import CameraProjection, geometry, wall_geometry
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'harness'))
 from place_memory_v1 import obstacle_points
@@ -35,6 +35,8 @@ SEARCH_PANS = (1170, 1830, 945, 2055)
 PITCHES = (740, 650, 500)
 MAX_APPROACH_STEPS = 42
 MAX_ACQUISITION_TURNS = 4
+MAX_WALL_STEPS = 16
+WALL_GAP_M = .31
 
 
 class DoorNotObserved(ValueError):
@@ -134,6 +136,60 @@ def blocked(door, obstacles, action, bound):
     return False
 
 
+def choose_wall_step(walls, obstacles, direction=None, previous=None):
+    """Choose a bounded step on the same side of a wall, with floor-line support."""
+    choices = []
+    barriers = list(obstacles)
+    for wall in walls:
+        normal = np.asarray(wall['toward'])
+        tangent = np.array([-normal[1], normal[0]])
+        lo, hi = wall['span_m']
+        count = max(2, math.ceil((hi - lo) / .035) + 1)
+        barriers.extend(wall['wall_plane_m'] * normal + along * tangent
+                        for along in np.linspace(lo, hi, count))
+    for wall in walls:
+        normal = np.asarray(wall['toward'])
+        distance = wall['wall_plane_m']
+        if not .18 <= distance <= .65:
+            continue
+        if previous is not None and (normal @ previous['toward'] < .90
+                                     or abs(distance - previous['wall_plane_m']) > .12):
+            continue
+        tangent = np.array([-normal[1], normal[0]])
+        for sign in ((direction,) if direction is not None else (-1, 1)):
+            ahead = tangent * sign
+            lo, hi = sorted(sign * edge for edge in wall['span_m'])
+            if lo > .08 or hi < .14:
+                continue
+            correction = float(np.clip(distance - WALL_GAP_M, -.055, .055))
+            target = ahead * .085 + normal * correction
+            footprint = abs(normal[0]) * FRONT_M + abs(normal[1]) * HALF_WIDTH_M
+            for action, (x, y, speed, speed_bound) in AXES.items():
+                unit = np.array([x, y])
+                remaining = float(target @ unit)
+                if remaining < .018 or unit @ ahead < -.15:
+                    continue
+                advance_rate = speed_bound * float(unit @ ahead)
+                duration = min(.37, remaining / speed_bound)
+                if advance_rate > 0:
+                    duration = min(duration, (hi - .08) / advance_rate)
+                if duration < (.065 if speed == 65 else .08):
+                    continue
+                bound = duration * speed_bound * unit
+                progress = float(bound @ ahead)
+                if distance - normal @ bound < footprint + MARGIN_M + .035:
+                    continue
+                if blocked(wall, barriers, action, bound):
+                    continue
+                # Prefer advancing beside the wall to repeatedly correcting its offset.
+                cost = float(np.linalg.norm(target - bound) - .3 * progress)
+                choices.append((cost, action, speed, duration, sign, wall))
+    if not choices:
+        raise ViewLimited('no supported clear step along the wall')
+    _, action, speed, duration, sign, wall = min(choices, key=lambda item: item[0])
+    return action, speed, duration, sign, wall
+
+
 def run(args):
     if socket.gethostname() != 'ras1':
         raise ValueError('ras1 only')
@@ -145,15 +201,16 @@ def run(args):
     profile = json.loads(args.lens.read_text())
     path = args.output
     path.mkdir(parents=True, exist_ok=False)
-    result = dict(status='hold', stopped=False, commands=[], observations=[], metric_accuracy_verified=False)
+    result = dict(status='hold', stopped=False, commands=[], observations=[], walls=[],
+                  metric_accuracy_verified=False)
     started = time.monotonic()
     cap = None
     standoff = args.stop_distance_cm / 100
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, interrupted)
-    signal.alarm(115)
+    signal.alarm(165)
 
-    def observe(label, frames, *, scanning=False):
+    def capture(label, frames, *, scanning=False):
         pose = control.load_pose_state()
         if (pose.get(4) != 2320 or pose.get(5) != 1320 or pose.get(3) not in PITCHES
                 or (not scanning and pose.get(6) != 1500)):
@@ -178,6 +235,10 @@ def run(args):
             files.append(dict(file=filename,sha256=hashlib.sha256(data).hexdigest()))
         if control.load_pose_state() != pose:
             raise RuntimeError('camera posture changed')
+        return pose, projection, blobs, files
+
+    def read_door(label, scan):
+        pose, projection, blobs, files = scan
         try:
             door = geometry(blobs, projection)
         except ValueError as error:
@@ -186,6 +247,9 @@ def run(args):
         result['observations'].append(entry)
         print(f'{label}: heading={entry["heading_deg"]:+.1f} lateral={entry["lateral_m"]:+.3f} distance={entry["distance_m"]:.3f}',flush=True)
         return entry, projection, obstacle_points(blobs[-1],pose,projection)
+
+    def observe(label, frames, *, scanning=False):
+        return read_door(label, capture(label, frames, scanning=scanning))
 
     def settle(label, frames=13):
         try:
@@ -209,32 +273,67 @@ def run(args):
         time.sleep(.27)
 
     def acquire(servo, motors):
-        for attempt in range(MAX_ACQUISITION_TURNS + 1):
+        direction, previous = None, None
+        wall_steps, turns = 0, 0
+        for attempt in range(MAX_WALL_STEPS + MAX_ACQUISITION_TURNS + 1):
             set_camera(servo, pan=1500)
             try:
-                return settle(f'front-{attempt}',42 if attempt == 0 else 16)
+                if attempt == 0:
+                    return settle('front-0',42)
+                front = capture(f'front-{attempt}',13)
+                return read_door(f'front-{attempt}',front)
             except DoorNotObserved:
-                if attempt == MAX_ACQUISITION_TURNS:
-                    raise DoorNotObserved('door still outside the front view after bounded acquisition')
+                pass
             set_camera(servo,wrist=740)
-            candidates = []
-            for pan in SEARCH_PANS:
+            candidates, walls, nearby = [], [], []
+            if previous is None:
+                pans = (1500, *SEARCH_PANS)
+            else:
+                nx, ny = previous['toward']
+                side = (945, 1170) if direction * nx < 0 else (2055, 1830)
+                pans = tuple(dict.fromkeys((1500, previous['pose'][6], *side)))
+            for pan in pans:
                 set_camera(servo,pan=pan)
+                label = f'survey-{attempt}-{pan}'
+                scan = capture(label,13,scanning=True)
                 try:
-                    door, _, obstacles = observe(f'survey-{attempt}-{pan}',13,scanning=True)
+                    door, door_projection, obstacles = read_door(label,scan)
                 except DoorNotObserved:
+                    pose, wall_projection, blobs, files = scan
+                    nearby.extend(obstacle_points(blobs[-1],pose,wall_projection))
+                    try:
+                        wall = wall_geometry(blobs,wall_projection)
+                    except ValueError:
+                        continue
+                    wall.update(label=label,pose=pose,frames=files)
+                    walls.append(wall)
+                    result['walls'].append(wall)
                     continue
+                if pan == 1500:
+                    return door, door_projection, obstacles
+                nearby.extend(obstacles)
                 bearing=math.degrees(math.atan2(door['center'][1],door['center'][0]))
                 if door['distance_m'] >= .21 and abs(bearing) >= 8:
-                    if not blocked(door,obstacles,'rotate-left',np.zeros(2)):
-                        candidates.append((abs(bearing),bearing))
+                    candidates.append((abs(bearing),bearing,door))
             set_camera(servo,pan=1500)
-            if not candidates:
-                raise ValueError('no visible clear doorway for chassis acquisition')
-            _, bearing = min(candidates)
-            action = 'rotate-left' if bearing > 0 else 'rotate-right'
-            duration = min(.37,max(.09,(abs(bearing)-5.)/TURN_RATE_BOUND_DEG_S))
-            drive(motors,action,35,duration,'bring_door_into_front_view')
+            if candidates:
+                if turns >= MAX_ACQUISITION_TURNS:
+                    raise DoorNotObserved('door still outside the front view after bounded acquisition')
+                _, bearing, door = min(candidates, key=lambda item: item[0])
+                action = 'rotate-left' if bearing > 0 else 'rotate-right'
+                if blocked(door,nearby,action,np.zeros(2)):
+                    raise ViewLimited('obstacle beside the doorway acquisition turn')
+                duration = min(.37,max(.09,(abs(bearing)-5.)/TURN_RATE_BOUND_DEG_S))
+                drive(motors,action,35,duration,'bring_door_into_front_view')
+                turns += 1
+                direction, previous = None, None
+                continue
+            if wall_steps >= MAX_WALL_STEPS:
+                raise DoorNotObserved('no doorway within the bounded wall search')
+            action,speed,duration,direction,previous = choose_wall_step(walls,nearby,direction,previous)
+            drive(motors,action,speed,duration,'follow_green_wall')
+            wall_steps += 1
+        raise DoorNotObserved('wall and door search budget reached')
 
     def tilt_for_view(servo, previous, label, max_range_change=.045):
         if previous['distance_m'] > .50:
@@ -333,7 +432,7 @@ def run(args):
             cap.release()
         signal.alarm(0)
         (path/'result.json').write_text(json.dumps(result,indent=2)+'\n')
-    print(json.dumps({key:value for key,value in result.items() if key not in ('commands','observations')}),flush=True)
+    print(json.dumps({key:value for key,value in result.items() if key not in ('commands','observations','walls')}),flush=True)
     return result['status']=='hold'
 
 

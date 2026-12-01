@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from run_ras1_door_approach import blocked, choose_step
+from run_ras1_door_approach import blocked, choose_step, choose_wall_step
 
 
 class VisibleProjection:
@@ -50,8 +50,8 @@ def test_corrects_four_degrees_even_at_the_requested_distance():
     assert move[0] == 'rotate-right'
 
 
-@pytest.mark.parametrize('door_present', [False, True])
-def test_one_run_searches_aligns_and_stops(monkeypatch, tmp_path, door_present):
+@pytest.mark.parametrize('scenario', ['no_wall', 'visible_door', 'follow_wall'])
+def test_one_run_searches_aligns_and_stops(monkeypatch, tmp_path, scenario):
     import json
     import sys
     from contextlib import nullcontext
@@ -85,11 +85,17 @@ def test_one_run_searches_aligns_and_stops(monkeypatch, tmp_path, door_present):
     ]
 
     def simulate_geometry(_images, _projection):
-        if not door_present or (not moves and pose[6] != 1170):
+        completed = len(moves) - (2 if scenario == 'follow_wall' else 0)
+        if scenario == 'no_wall' or completed < 0 or (completed == 0 and pose[6] != 1170):
             raise ValueError('no visible door')
-        if len(moves) == 4 and pose[3] == 740:
+        if completed == 4 and pose[3] == 740:
             raise ValueError('door feet left the frame')
-        return dict(states[len(moves)], width_m=.19)
+        return dict(states[completed], width_m=.19)
+
+    def simulate_wall(_images, _projection):
+        if scenario == 'follow_wall' and len(moves) < 2 and pose[6] == 1500:
+            return dict(toward=[1.,0.], wall_plane_m=.31, span_m=[-.20,.30])
+        raise ValueError('no visible wall')
 
     driver = SimpleNamespace(
         ControlError=RuntimeError,
@@ -107,6 +113,7 @@ def test_one_run_searches_aligns_and_stops(monkeypatch, tmp_path, door_present):
     monkeypatch.setattr(runner.cv2, 'VideoCapture', lambda *_: Camera())
     monkeypatch.setattr(runner, 'CameraProjection', lambda *_: VisibleProjection())
     monkeypatch.setattr(runner, 'geometry', simulate_geometry)
+    monkeypatch.setattr(runner, 'wall_geometry', simulate_wall)
     monkeypatch.setattr(runner, 'obstacle_points', lambda *_: [])
     monkeypatch.setattr(runner.time, 'sleep', lambda _: None)
     monkeypatch.setattr(runner.signal, 'signal', lambda *_: None)
@@ -116,18 +123,37 @@ def test_one_run_searches_aligns_and_stops(monkeypatch, tmp_path, door_present):
     args = SimpleNamespace(output=tmp_path/'run', runtime=tmp_path,
                            lens=lens, stop_distance_cm=22., move=True)
 
-    assert runner.run(args) is not door_present
+    assert runner.run(args) == (scenario == 'no_wall')
     result = json.loads((args.output/'result.json').read_text())
     assert result['stopped']
     assert stops[-1] == 'door-approach-final'
     assert pose[6] == 1500
-    if not door_present:
+    if scenario == 'no_wall':
         assert not moves
         assert result['status'] == 'hold'
         assert not result['observations']
         return
-    assert moves == [(key,1500) for key in ('rotate-right','rotate-right','forward','right')]
+    actions = ['rotate-right', 'rotate-right', 'forward', 'right']
+    if scenario == 'follow_wall':
+        actions = ['backward', 'backward', *actions]
+        assert [item['phase'] for item in result['commands'][:2]] == ['follow_green_wall'] * 2
+    assert moves == [(action,1500) for action in actions]
     assert (3,650) in camera_commands
     assert abs(result['observations'][-1]['heading_deg']) < 2.
     assert result['observations'][-1]['label'].startswith('finish-')
     assert result['status'] == 'in_front_of_door'
+
+
+
+def test_wall_search_keeps_a_side_and_rejects_an_obstacle_or_unsupported_end():
+    wall = dict(toward=[1.,0.], wall_plane_m=.31, span_m=[-.25,.30])
+    command = choose_wall_step([wall], [], direction=-1, previous=wall)
+    assert command[0] == 'backward'
+    assert command[3] == -1
+    with pytest.raises(ValueError, match='no supported clear step'):
+        choose_wall_step([wall], [[.04,-.07]], direction=-1, previous=wall)
+    with pytest.raises(ValueError, match='no supported clear step'):
+        choose_wall_step([dict(wall, span_m=[-.085,.30])], [], direction=-1, previous=wall)
+    corner = dict(toward=[0.,-1.], wall_plane_m=.14, span_m=[-.24,.42])
+    with pytest.raises(ValueError, match='no supported clear step'):
+        choose_wall_step([wall, corner], [], direction=-1, previous=wall)
