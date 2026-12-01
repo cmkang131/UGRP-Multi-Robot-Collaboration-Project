@@ -55,8 +55,8 @@
 | "Write a joint entry for every step, choosing the actions of all robots." (`matched_protocol.py:27`) | "Write one line for every robot, choosing the actions of all robots." | A→C | 관절 JSON 항목 대신 로봇당 한 줄 |
 | "Write an individual entry for every step, choosing only the action of {speaker}." (`matched_protocol.py:28`) | "... choosing only the actions of your robot, the one named on the ROBOT line below." | A→C | 같은 이유. 호출마다 다른 로봇 이름은 고정 문장 뒤의 ROBOT 줄로 옮겼다 |
 | "Return a JSON list for the next {horizon} steps in execution order." (`matched_protocol.py:157`) | "Plan at most {horizon} actions for each robot, in execution order." | A→C | rooms3는 로봇당 HORIZON개 이하만 받는다(`_judge`의 over_horizon). "JSON list" 문구 제거 |
-| "Use {} for an idle step." (`matched_protocol.py:35`), "or the JSON literal null for a wait." (`:36`) | 할 일 없는 로봇은 라벨만 쓴 줄 `rN:`("If the robot has nothing to do, reply with its label alone, rN:."). 리더는 모든 로봇에 한 줄 | A→C | 2D의 빈 항목(`{}`, `null`)에 대응한다. 빈 응답은 content가 null이면 `_parse`가 LLMError를 낸다(`llm_nim.py:262`). 이 오류는 재시도 없이 `serve`(`llm_nim.py:378-383`)와 `Broker.__call__`(`:345`)을 지나 `episode.py:115`에서 빠져나와 `run_llm_episode.py:273-274`에서 status error가 된다. 설명 문구(예: "(no actions)")는 syntax 거부가 된다. 라벨만 쓴 줄은 segment가 0개라 거부가 없다(`_segments`) |
-| (없음) | "A robot's actions run one per step from the first step, with no gaps, ..." | C | rooms3에는 중간의 빈 단계를 적을 문법이 없다. 로봇의 k번째 허용 행동이 k단계 요청이다(`step_requests`, `planner_adapter.py:271`) |
+| "Use {} for an idle step." (`matched_protocol.py:35`), "or the JSON literal null for a wait." (`:36`) | 할 일 없는 로봇은 라벨만 쓴 줄 `rN:`("If the robot has nothing to do, reply with its label alone, rN:."). 리더는 모든 로봇에 한 줄 | A→C | 2D의 빈 항목(`{}`, `null`)에 대응한다. 빈 응답은 content가 null이면 `_parse`가 LLMError를 낸다(`llm_nim.py:262`). 이 오류는 재시도 없이 `serve`(`llm_nim.py:378-383`)와 `Broker.__call__`(`:345`)을 지나 `episode.py:117`에서 빠져나와 `run_llm_episode.py:279-280`(except 절)에서 status error가 된다. (이전 판은 `episode.py:115`와 `run_llm_episode.py:273-274`를 가리켰다. 115는 이 호출이 있던 줄이었고, 273-274는 모델 설정 줄이어서 빗나갔다.) 설명 문구(예: "(no actions)")는 syntax 거부가 된다. 라벨만 쓴 줄은 segment가 0개라 거부가 없다(`_segments`) |
+| (없음) | "A robot's actions run one per step from the first step, with no gaps, ..." | C | rooms3에는 중간의 빈 단계를 적을 문법이 없다. 로봇의 k번째 허용 행동이 k단계 요청이다(`step_requests`, `planner_adapter.py:290`) |
 | "Include an agent only if it has a task next." (`prompt_env1.py:98`) | "Give every robot one line: a robot with no task next gets its label alone, rN:." | B→C | 검증 실행에 전송되지 않은 문장이다. 라벨 줄 형식에 맞춰 한 로봇당 한 줄로 바꿨다 |
 | "Assume the earlier entries have been executed. Return only the list." (`matched_protocol.py:34`) | "Assume the earlier actions have been executed." 및 "Reply with only these lines." | A→C | 요청된 응답 규칙. 파서는 라벨 없는 줄(leader)과 형식 밖 줄을 거부한다 |
 | "Assume your own earlier entries have been executed." (`prompt_env1.py:107`) | "Assume your own earlier actions have been executed." | B→C | per_robot 호출용 변형. 위 matched 문장과 같은 뜻 |
@@ -85,10 +85,10 @@
 | 이력 조립 | `matched_protocol.py:125-127` | `past = state_action_history(...)`, `history = HISTORY_HEADING + "\n" + past` |
 | 배치 | `matched_protocol.py:153` | `state_position == "after"`이면 이력 다음에 보드 |
 | 쌍과 창 | `prompt_env1.py:7-8`, `:14-25` | 토큰은 `ceil(바이트/4)`. 가장 최근의 연속 구간을 시간 순으로 `StateN:`·`ActionN:` 쌍으로, 창 안에서만 |
-| 실행된 것만 기록 | `horizon.py:654-655` | `responses.append(json.dumps(executed_plan))`, `states.append(state)`. `executed_plan`은 실제로 움직인 로봇의 행동이다(`horizon.py:45`) |
+| 실행된 것만 기록 | `horizon.py:654-655` | `responses.append(json.dumps(executed_plan))`, `states.append(state)`. `executed_plan`은 실제로 움직인 로봇의 행동이다(`horizon.py:644`) |
 | 거부는 기록하지 않음 | `horizon.py:623-628` | 불가능한 행동이 있으면 그 단계부터 버리고 `return`한다. 이력에 넣지 않는다 |
 | 거부 문구 (같은 라운드의 재작성 턴에만) | `horizon.py:290-298`, `:227`; `matched_protocol.py:38`; `boxnet2.py:147` | "First-step actions are not doable now. Doable actions now: ..."; "Your assigned task for ... is not in the doable action list;"; "Revise your list using the same board and writer assignment." |
-| 가능 행동 목록 | `boxnet2.py:23-30` | 보드의 각 줄에 "I can do [...]". rooms3 보드에는 없다 |
+| 가능 행동 목록 | `boxnet2.py:82-89` | 보드의 각 줄에 "I can do [...]". rooms3 보드에는 없다 |
 | 검증 실행 설정 | `runs/small-super/run.json` | `history_method: authors`, `history: _w_only_state_action_history`, `history_window: 100000`, `failed_writer: idle`, `max_stalled_rounds: 3`, `state_position: after` |
 | 실제 전송 예 | `runs/small-super/episodes/1x3_OWN_static_env0/calls/00004.json`의 `messages` 중 user 항목 | 계획 라운드 2, OWN 호출. 이력에 State1·Action1, State2·Action2가 있고, Action은 로봇들의 실행 행동을 한 dict에 담는다 |
 
@@ -124,7 +124,8 @@
 - 돌연변이 5개: 블록 제거, 임무 로봇 호출에서 블록 제거, 루프가 이력을 넘기지 않음, 모든 라운드의 거부를 보냄, 행동 결과를 출력함. 모두 해당 테스트가 실패했다.
 - 1라운드 프롬프트: 시드 0·3·6 × 단일·이중 보드마다 리더, 의도, 로봇 3개, 임무 로봇 3개를 `h1`·`h5`로 렌더링한 96개의 SHA-256이 변경 전과 같다.
 - 오프라인 CLI (`python3 -m rooms3.episode --structure {leader,per_robot,mission} --seed 3`): 세 구조 모두 완료, 5라운드, 3개 배달, 종료 코드 0. 행동 로그는 이전과 같고 `prompt_chars`만 늘었다. 리더 13087→16478, 로봇별 36786→47217, 임무 55334→68898(5라운드 합계, 가짜 모델 기준). 가짜 모델은 헤더와 보드만 읽으므로 결정은 바뀌지 않는다.
-- 샘플: 2라운드 리더 프롬프트를 실제 호출 경로에서 기록했다(`scratchpad/prompt-round2-sample.txt`). 렌더링 결과와 바이트 단위로 같다.
+- 샘플: 1라운드 스크립트 `r1: move(blue, door[1,2]); r2: move(red, target); r3: move(blue, target)`(시드 3, 단일 보드, 실패 주입 0)로 2라운드를 만들었다. 거부 두 가지(`target_not_observed`, `box_not_observed`)가 보인다. 기록은 실제 호출 경로에서 잡았고 렌더링 결과와 바이트 단위로 같다(`scratchpad/prompt-round2-sample.txt`).
+- 이중 보드: 같은 스크립트로 2라운드 프롬프트가 전달되고 파싱되는 것을 확인했다(단위 테스트에는 없다). 행동 표기 `door[a,b]`는 로봇 쪽 방 번호가 먼저 오며, 두 보드 모드 모두에서 문법에 맞는다.
 
 확인 안 됨:
 
