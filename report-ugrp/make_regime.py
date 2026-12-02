@@ -47,7 +47,12 @@ def regime(E):
                 lab = "fail"
             else:
                 cand = [s for s in ss if s == best or pv(best, s) >= 0.05]
-                lab = [s for s in NAME if s in cand][0] + ("" if len(cand) == 1 else "~")
+                ch = [s for s in NAME if s in cand][0]
+                mm = set(E[(N, best)]) & set(E[(N, ch)])
+                gap = sum(ok(best, m, C) for m in mm) - sum(ok(ch, m, C) for m in mm)
+                # hold: the tie-break would pick a structure that trails the best by 3+ paired maps,
+                # a gap that 12 paired maps cannot resolve (McNemar needs 6+ one-sided discordant maps)
+                lab = "hold" if ch != best and gap >= 3 else ch + ("" if len(cand) == 1 else "~")
             rows.append((N, C, lab, npair, {s: f"{n_ok[s]}/{len(E[(N, s)])}" for s in ss}))
     return Ns, rows
 
@@ -61,9 +66,9 @@ for ax, (S, title) in zip(axs, SETS):
         for N, C, lab, n, d in rows: w.writerow([N, "inf" if C == INF else C, lab, n, " ".join(f"{k}={v}" for k, v in d.items())])
     for N, C, lab, n, d in rows:
         x, y = Ns.index(N), Cs.index(C)
-        fc = {"none": "white", "fail": "#EEEEEE"}.get(lab) or (LIGHT[lab[:-1]] if lab.endswith("~") else COL[lab])
+        fc = {"none": "white", "fail": "#EEEEEE", "hold": "#BBBBBB"}.get(lab) or (LIGHT[lab[:-1]] if lab.endswith("~") else COL[lab])
         ax.add_patch(plt.Rectangle((x - 0.5, y - 0.5), 1, 1, facecolor=fc, edgecolor="white", lw=0.3,
-                                   hatch="////" if 0 < n < 8 and lab not in ("none", "fail") else None))
+                                   hatch="////" if 0 < n < 8 and lab not in ("none", "fail", "hold") else None))
     ax.set_xlim(-0.5, len(Ns) - 0.5); ax.set_ylim(-0.5, len(Cs) - 0.5)
     ax.set_xticks(range(len(Ns))); ax.set_xticklabels([f"{N}대" for N in Ns])
     ax.set_xlabel("로봇 수"); ax.set_title(title, fontsize=8, loc="left")
@@ -71,7 +76,7 @@ yt = [i for i, C in enumerate(Cs) if C in (20, 50, 100, 150, 200) or C == INF]
 axs[0].set_yticks(yt); axs[0].set_yticklabels(["무제한" if Cs[i] == INF else str(Cs[i]) for i in yt]); axs[0].set_ylabel("판당 호출 상한 C")
 h = [Patch(color=COL[s], label=f"{NAME[s]}: 성공이 유의하게 높음") for s in NAME]
 h += [Patch(color=LIGHT[s], label=f"{NAME[s]}: 성공 차이 없어 호출 적은 쪽") for s in NAME]
-h += [Patch(color="#EEEEEE", label="모두 실패"), Patch(facecolor="white", edgecolor="#999", label="비교할 구조 없음"),
+h += [Patch(color="#BBBBBB", label="판정 보류(지도 수 부족)"), Patch(color="#EEEEEE", label="모두 실패"), Patch(facecolor="white", edgecolor="#999", label="비교할 구조 없음"),
       Patch(facecolor="white", edgecolor="#999", hatch="////", label="짝 지도 8개 미만(예비)")]
 fig.legend(handles=h, fontsize=6.3, frameon=False, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.2))
 fig.tight_layout(w_pad=0.8)
