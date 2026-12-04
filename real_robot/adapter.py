@@ -99,6 +99,8 @@ class Sim2RealAdapter:
             env['UGRP_CAMERA_PITCH_OFFSET_DEG'] = str(self.vision.camera_pitch_offset_deg)
         if self.vision.area_scale != 1.0:
             env['UGRP_APPROACH_AREA_SCALE'] = str(self.vision.area_scale)
+        if self.vision.survey_size_ratio_min > 0.0:
+            env['UGRP_SURVEY_SIZE_RATIO_MIN'] = str(self.vision.survey_size_ratio_min)
         if self.vision.red_hue_max != RED_HUE_MAX_DEFAULT:
             env['UGRP_RED_HUE_MAX'] = str(self.vision.red_hue_max)
         if self.vision.red_hue_min_high != RED_HUE_MIN_HIGH_DEFAULT:
@@ -168,6 +170,7 @@ class Sim2RealAdapter:
             'UGRP_APPROACH_DIST_TOL_M',
             'UGRP_APPROACH_POS_GATE_M',
             'UGRP_APPROACH_VISUAL_CLOSED_LOOP',
+            'UGRP_SURVEY_SIZE_RATIO_MIN',
             'UGRP_FACE_ALIGN_WIDE_EDGE_M',
             'UGRP_FACE_ALIGN_YAW_TOL_DEG',
         )

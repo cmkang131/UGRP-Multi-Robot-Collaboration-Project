@@ -18,6 +18,25 @@ MIN_RANGE_M = .10
 MAX_RANGE_M = 4.0
 CENTER_CORRECTION_M = .0185
 MERGE_RADIUS_M = .10
+# Opt-in size-consistency gate (default off; env UGRP_SURVEY_SIZE_RATIO_MIN, e.g. "0.5").
+# Rejects a blob whose floor-projected range disagrees with the range implied by its
+# pixel area for a box of the known size (baseline D_STOP_M * sqrt(A_REF * area_scale / A)).
+# Basis (real ugrp1 runs 2026-12-04, survey frames at pan 1500, area_scale 1.44):
+#   real red cube   e2e-05 0.94-1.00, e2e-06 0.71-0.73, e2e-07 0.86-0.98 (projected/area range)
+#   floor glare     e2e-06 0.11-0.28, e2e-07 0.16-0.24
+# 0.5 sits between the groups (geometric mean of 0.28 and 0.71 is 0.45); the upper bound is 1/min.
+SIZE_RATIO_MIN_ENV = "UGRP_SURVEY_SIZE_RATIO_MIN"
+
+
+def _size_ratio_min():
+    import os
+    raw = os.environ.get(SIZE_RATIO_MIN_ENV)
+    if not raw:
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or not 0.0 < val < 1.0:
+        raise ValueError(f"{SIZE_RATIO_MIN_ENV} must be in (0, 1), got {raw!r}")
+    return val
 
 
 def _number(value):
@@ -126,6 +145,14 @@ class Survey:
                 if radial <= 0 or not MIN_RANGE_M <= distance <= MAX_RANGE_M:
                     self.evidence["range_rejected"] += 1
                     continue
+                ratio_min = _size_ratio_min()
+                if ratio_min is not None:
+                    a_ref = base.A_REF_PX * (base.area_scale() if hasattr(base, "area_scale") else 1.0)
+                    d_area = base.D_STOP_M * math.sqrt(a_ref / area)
+                    ratio = distance / d_area
+                    if not ratio_min <= ratio <= 1.0 / ratio_min:
+                        self.evidence["size_rejected"] = self.evidence.get("size_rejected", 0) + 1
+                        continue
                 scale = distance / radial
                 detections.append({"kind": kind, "x": cx*scale, "y": cy*scale})
         self._merge(detections)
