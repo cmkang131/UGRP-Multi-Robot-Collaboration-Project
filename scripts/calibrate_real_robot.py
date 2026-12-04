@@ -603,8 +603,9 @@ base = os.path.expanduser('~/ugrp_sim2real')
 sys.path.insert(0, base)
 from real_robot.boards import I2CBoard
 from real_robot.calibration import load as load_cal
-cal = load_cal(os.path.join(base, 'configs/real_robot', os.path.basename(sys.argv[1])))
-postures = json.loads(sys.argv[2])
+cfg = json.loads(sys.stdin.read())
+cal = load_cal(os.path.join(base, 'configs/real_robot', os.path.basename(cfg['cal_name'])))
+postures = cfg['postures']
 board = I2CBoard()
 out = {}
 try:
@@ -634,8 +635,11 @@ finally:
     board.close()
 print(json.dumps(out))
 """
-    raw_out = _ssh_run_python(args.host, remote_code, [str(args.calibration), json.dumps(postures)])
-    captures = json.loads(raw_out.strip().splitlines()[-1])
+    captures = _ssh_run_python(
+        args.host,
+        remote_code,
+        {'cal_name': Path(args.calibration).name, 'postures': postures},
+    )
 
     import importlib.util
     ac_path = ROOT / 'solo_pipeline' / 'harness' / 'approach_survey_v1_parts' / 'approach_core.py'

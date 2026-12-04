@@ -1128,3 +1128,59 @@ def test_real_robot_safety_guards_red_v_min_lost_target_drive_cap_and_act_only()
         '--dist-m', '0.20', '--out', '/tmp/sc',
     ])
     assert sc_args.cmd == 'static-check' and sc_args.dist_m == pytest.approx(0.20)
+
+
+def test_ras2_seg5_glare_dark_blue_boards_gap_and_stationary_reach_guard():
+    cv2 = pytest.importorskip('cv2')
+    import numpy as np
+    from real_robot import boards
+    from real_robot.adapter import Sim2RealAdapter
+    from real_robot.pick_brain import ACT_HANDOVER_PWM, PickBrain
+    from harness import grasp_act_contract as c
+    from harness.seg_frontend_v1 import segment
+
+    # 1. Default STM32 inter-servo write gap is 30 ms to prevent multi-servo I2C drops.
+    assert boards.I2CBoard.__init__.__defaults__ is not None
+    import inspect
+    assert inspect.signature(boards.I2CBoard.__init__).parameters['servo_gap_s'].default == pytest.approx(0.03)
+
+    # 2. Sim defaults unchanged when env unset: dark (V<45) -> BLACK, dark blue (V=85) -> OTHER, pink glare (S=35) -> FLOOR.
+    synth = np.full((240, 320, 3), (120, 120, 120), dtype=np.uint8)
+    synth[10:60, 10:60] = (20, 15, 10)       # dark wood shadow (V=20 < 45)
+    synth[10:60, 70:120] = (15, 25, 95)      # dark bluish shadow (H~116, S~215, V=95)
+    synth[80:140, 80:140] = (250, 210, 220)  # pink specular glare on red cube top (H~172, S~41, V=250)
+    synth_chw = np.ascontiguousarray(synth.transpose(2, 0, 1))
+
+    seg_default = segment(synth_chw, 'red').transpose(1, 2, 0)
+    assert int(((seg_default[10:60, 10:60] == (0, 0, 0)).all(axis=-1)).sum()) == 2500
+    assert int(((seg_default[10:60, 70:120] == (0, 0, 255)).all(axis=-1)).sum()) == 2500
+    assert int(((seg_default[80:140, 80:140] == (255, 0, 0)).all(axis=-1)).sum()) == 0
+
+    # 3. ras2.json opt-in thresholds (red_glare_sat_min=24, blue_v_min=140, dark_v_max=0) clean all three.
+    adapter = Sim2RealAdapter.from_file('configs/real_robot/ras2.json')
+    assert adapter.vision.red_glare_sat_min == 24
+    assert adapter.vision.blue_v_min == 140
+    assert adapter.vision.dark_v_max == 0
+    with adapter.vision_context():
+        seg_ras2 = segment(synth_chw, 'red').transpose(1, 2, 0)
+        assert int(((seg_ras2[10:60, 10:60] == (0, 0, 0)).all(axis=-1)).sum()) == 0
+        assert int(((seg_ras2[10:60, 70:120] == (0, 0, 255)).all(axis=-1)).sum()) == 0
+        assert int(((seg_ras2[80:140, 80:140] == (255, 0, 0)).all(axis=-1)).sum()) == 3600
+
+    # 4. Stationary arm reach-down (wheels=0, s4<2440/s5>1360) must NOT trigger act_lost_target even with open gripper.
+    empty = np.full((480, 640, 3), (32, 22, 105), dtype=np.uint8)
+    ok, enc = cv2.imencode('.jpg', empty)
+    assert ok
+    empty_jpg = enc.tobytes()
+
+    reach_pwm = {'1': 2000, '3': 700, '4': 2100, '5': 1750, '6': 1500}
+    row = c.command({'t': 0.0, 'wheels': [0.0] * 4, 'duration_s': [0.0] * 4, 'pwm': reach_pwm})
+    vec = c.encode_action(row, done=False)
+    with adapter.vision_context():
+        brain = PickBrain(lambda obs, jpegs: [list(vec) for _ in range(c.CHUNK)], kind='red', act_only=True)
+        brain.begin(0.0)
+        for tick in range(1, 12):
+            val, src = brain.step(empty_jpg, tick * 0.1)
+        assert src == 'act' and brain.finished is False and brain.abort_reason is None
+        assert len(brain.history.frames) >= 16  # prewarmed settled handover history
+

@@ -21,10 +21,13 @@ from .calibration import (
     APPROACH_DIST_TOL_M_DEFAULT,
     APPROACH_LAT_TOL_M_DEFAULT,
     APPROACH_POS_GATE_M_DEFAULT,
+    BLUE_V_MIN_DEFAULT,
     BODY_SAT_MIN_DEFAULT,
+    DARK_V_MAX_DEFAULT,
     FACE_ALIGN_WIDE_EDGE_M_DEFAULT,
     FACE_ALIGN_YAW_TOL_DEG_DEFAULT,
     LOST_STOP_TICKS_DEFAULT,
+    RED_GLARE_SAT_MIN_DEFAULT,
     RED_GLARE_V_MIN_DEFAULT,
     RED_HUE_MAX_DEFAULT,
     RED_HUE_MIN_HIGH_DEFAULT,
@@ -105,6 +108,12 @@ class Sim2RealAdapter:
             env['UGRP_RED_V_MIN'] = str(self.vision.red_v_min)
         if self.vision.red_glare_v_min != RED_GLARE_V_MIN_DEFAULT:
             env['UGRP_RED_GLARE_V_MIN'] = str(self.vision.red_glare_v_min)
+        if self.vision.red_glare_sat_min != RED_GLARE_SAT_MIN_DEFAULT:
+            env['UGRP_RED_GLARE_SAT_MIN'] = str(self.vision.red_glare_sat_min)
+        if self.vision.blue_v_min != BLUE_V_MIN_DEFAULT:
+            env['UGRP_BLUE_V_MIN'] = str(self.vision.blue_v_min)
+        if self.vision.dark_v_max != DARK_V_MAX_DEFAULT:
+            env['UGRP_DARK_V_MAX'] = str(self.vision.dark_v_max)
         if self.vision.body_sat_min != BODY_SAT_MIN_DEFAULT:
             env['UGRP_BODY_SAT_MIN'] = str(self.vision.body_sat_min)
         if self.vision.seg5_clean != SEG5_CLEAN_DEFAULT:
@@ -142,6 +151,9 @@ class Sim2RealAdapter:
             'UGRP_RED_SAT_MIN',
             'UGRP_RED_V_MIN',
             'UGRP_RED_GLARE_V_MIN',
+            'UGRP_RED_GLARE_SAT_MIN',
+            'UGRP_BLUE_V_MIN',
+            'UGRP_DARK_V_MAX',
             'UGRP_BODY_SAT_MIN',
             'UGRP_SEG5_CLEAN',
             'UGRP_SURVEY_EARLY_STOP',

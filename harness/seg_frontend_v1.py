@@ -95,15 +95,21 @@ def masks(hsv):
     rv = int(raw_rv) if raw_rv else 90
     raw_gv = os.environ.get('UGRP_RED_GLARE_V_MIN')
     gv = int(raw_gv) if raw_gv else 256
+    raw_gs = os.environ.get('UGRP_RED_GLARE_SAT_MIN')
+    gs = int(raw_gs) if raw_gs else 60
     red = ((h <= rm) | (h >= rmh)) & (s > rs) & (v > rv)
     if gv <= 255:
-        red = red | ((h >= rmh) & (s > 60) & (v >= gv))
-    blue = (h >= 110) & (h <= 124) & (s > 170) & (v > 70)
+        red = red | ((h >= rmh) & (s > gs) & (v >= gv))
+    raw_bv = os.environ.get('UGRP_BLUE_V_MIN')
+    bv = int(raw_bv) if raw_bv not in (None, '') else 70
+    blue = (h >= 110) & (h <= 124) & (s > 170) & (v > bv)
     wall = (h >= 55) & (h <= 85) & (s > 110) & (v < 140)
     raw_bs = os.environ.get('UGRP_BODY_SAT_MIN')
-    bs = int(raw_bs) if raw_bs else 140
+    bs = int(raw_bs) if raw_bs not in (None, '') else 140
     body = (h > rm) & (h <= 24) & (s > bs) & (v > 120)
-    dark = v < 45
+    raw_dv = os.environ.get('UGRP_DARK_V_MAX')
+    dv = int(raw_dv) if raw_dv not in (None, '') else 45
+    dark = v < dv
     return red, blue, wall, body, dark
 
 

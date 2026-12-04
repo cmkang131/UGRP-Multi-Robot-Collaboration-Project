@@ -38,6 +38,7 @@ def estimate(jpeg, kind, posture, previous=None):
         raw_rmh = os.environ.get('UGRP_RED_HUE_MIN_HIGH')
         raw_rs = os.environ.get('UGRP_RED_SAT_MIN')
         raw_gv = os.environ.get('UGRP_RED_GLARE_V_MIN')
+        raw_gs = os.environ.get('UGRP_RED_GLARE_SAT_MIN')
         rm = 8
         if raw_rm:
             rm = int(raw_rm)
@@ -50,13 +51,14 @@ def estimate(jpeg, kind, posture, previous=None):
             if not 0 <= rs <= 255:
                 raise ValueError(f'UGRP_RED_SAT_MIN must be in 0..255, got {raw_rs!r}')
         gv = int(raw_gv) if raw_gv else 256
+        gs = int(raw_gs) if raw_gs else 60
         if rm < 8 or rmh != 172 or (rs is not None and rs > 150) or gv <= 255:
             hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
             hh, ss, vv = hsv[..., 0], hsv[..., 1], hsv[..., 2]
             if rm < 8 or rmh != 172:
                 m = (m & ((hh <= rm) | (hh >= rmh))).astype(np.uint8)
             if rs is not None and rs > 150:
-                sat_ok = (ss > rs) | ((hh >= rmh) & (ss > 60) & (vv >= gv)) if gv <= 255 else (ss > rs)
+                sat_ok = (ss > rs) | ((hh >= rmh) & (ss > gs) & (vv >= gv)) if gv <= 255 else (ss > rs)
                 m = (m & sat_ok).astype(np.uint8)
             elif gv <= 255:
                 m = (m | ((hh >= rmh) & (ss > 60) & (vv >= gv))).astype(np.uint8)

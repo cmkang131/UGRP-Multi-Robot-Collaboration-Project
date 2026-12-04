@@ -32,6 +32,9 @@ RED_HUE_MIN_HIGH_DEFAULT = 172
 RED_SAT_MIN_DEFAULT = 150
 RED_V_MIN_DEFAULT = 90
 RED_GLARE_V_MIN_DEFAULT = 256
+RED_GLARE_SAT_MIN_DEFAULT = 60
+BLUE_V_MIN_DEFAULT = 70
+DARK_V_MAX_DEFAULT = 45
 BODY_SAT_MIN_DEFAULT = 140
 SEG5_CLEAN_DEFAULT = False
 SURVEY_EARLY_STOP_DEFAULT = False
@@ -80,6 +83,9 @@ class VisionConfig:
     red_sat_min: int = RED_SAT_MIN_DEFAULT
     red_v_min: int = RED_V_MIN_DEFAULT
     red_glare_v_min: int = RED_GLARE_V_MIN_DEFAULT
+    red_glare_sat_min: int = RED_GLARE_SAT_MIN_DEFAULT
+    blue_v_min: int = BLUE_V_MIN_DEFAULT
+    dark_v_max: int = DARK_V_MAX_DEFAULT
     body_sat_min: int = BODY_SAT_MIN_DEFAULT
     seg5_clean: bool = SEG5_CLEAN_DEFAULT
     survey_early_stop: bool = SURVEY_EARLY_STOP_DEFAULT
@@ -255,7 +261,8 @@ def _parse_vision(raw) -> VisionConfig:
     if not isinstance(raw, dict):
         raise ValueError('vision must be an object')
     allowed = {
-        'red_hue_max', 'red_hue_min_high', 'red_sat_min', 'red_v_min', 'red_glare_v_min', 'body_sat_min',
+        'red_hue_max', 'red_hue_min_high', 'red_sat_min', 'red_v_min',
+        'red_glare_v_min', 'red_glare_sat_min', 'blue_v_min', 'dark_v_max', 'body_sat_min',
         'seg5_clean', 'survey_early_stop', 'skip_face_align',
         'abort_on_approach_fail', 'lost_stop_ticks', 'act_max_drive_ticks',
         'approach_lat_tol_m', 'approach_dist_tol_m', 'approach_pos_gate_m',
@@ -280,6 +287,15 @@ def _parse_vision(raw) -> VisionConfig:
     rgv = _exact_int('vision.red_glare_v_min', raw.get('red_glare_v_min', RED_GLARE_V_MIN_DEFAULT))
     if not 180 <= rgv <= 256:
         raise ValueError(f'vision.red_glare_v_min must be in 180..256, got {rgv}')
+    rgs = _exact_int('vision.red_glare_sat_min', raw.get('red_glare_sat_min', RED_GLARE_SAT_MIN_DEFAULT))
+    if not 0 <= rgs <= 255:
+        raise ValueError(f'vision.red_glare_sat_min must be in 0..255, got {rgs}')
+    bvm = _exact_int('vision.blue_v_min', raw.get('blue_v_min', BLUE_V_MIN_DEFAULT))
+    if not 0 <= bvm <= 256:
+        raise ValueError(f'vision.blue_v_min must be in 0..256, got {bvm}')
+    dvm = _exact_int('vision.dark_v_max', raw.get('dark_v_max', DARK_V_MAX_DEFAULT))
+    if not 0 <= dvm <= 100:
+        raise ValueError(f'vision.dark_v_max must be in 0..100, got {dvm}')
     bsm = _exact_int('vision.body_sat_min', raw.get('body_sat_min', BODY_SAT_MIN_DEFAULT))
     if not 0 <= bsm <= 256:
         raise ValueError(f'vision.body_sat_min must be in 0..256, got {bsm}')
@@ -321,7 +337,8 @@ def _parse_vision(raw) -> VisionConfig:
         raise ValueError(f'vision.area_scale must be > 0, got {asc}')
     cp = _finite('vision.camera_pitch_offset_deg', raw.get('camera_pitch_offset_deg', 0.0))
     return VisionConfig(
-        red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_v_min=rvm, red_glare_v_min=rgv,
+        red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_v_min=rvm,
+        red_glare_v_min=rgv, red_glare_sat_min=rgs, blue_v_min=bvm, dark_v_max=dvm,
         body_sat_min=bsm, seg5_clean=s5c, survey_early_stop=ses, skip_face_align=sfa,
         abort_on_approach_fail=aaf, lost_stop_ticks=lst, act_max_drive_ticks=amdt,
         approach_lat_tol_m=alat, approach_dist_tol_m=adist, approach_pos_gate_m=apg,

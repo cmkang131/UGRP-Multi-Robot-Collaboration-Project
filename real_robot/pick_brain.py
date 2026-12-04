@@ -147,8 +147,10 @@ class PickBrain:
 
     def begin(self, now):
         init_pwm = dict(ACT_HANDOVER_PWM if self.act_only else INITIAL_PWM)
-        self.previous = {'t': now, 'wheels': [0.] * 4, 'duration_s': [0.] * 4, 'pwm': init_pwm}
+        t0 = round(now - 1.6, 4) if self.act_only else now
+        self.previous = {'t': t0, 'wheels': [0.] * 4, 'duration_s': [0.] * 4, 'pwm': init_pwm}
         self.history = self._OwnHistory('r1', 'skill-test', self.previous)
+        self._act_only_warmed = not self.act_only
 
     @property
     def stage(self):
@@ -163,6 +165,21 @@ class PickBrain:
     def step(self, jpeg, now):
         """One 0.1 s tick. Returns (command row, source) or None once the sequence has finished."""
         c, seq, approach = self.c, self.sequence, self.approach
+        if self.act_only and not self._act_only_warmed:
+            # Populate settled handover history (16 ticks at ACT_HANDOVER_PWM + realistic approach elapsed time)
+            # so ACT sees the same temporal/clock distribution as after real approach/align handover.
+            for k in range(16):
+                tk = round(now - 1.6 + 0.1 * k, 4)
+                self.history.observe(tk, jpeg, skill=seq.skill, object_kind=self.kind, role=self.role,
+                                     destination_zone='pickup_site' if seq.skill == 'release' else 'none')
+                self.history.issue({'t': tk, 'wheels': [0.0] * 4, 'duration_s': [0.0] * 4,
+                                    'pwm': dict(ACT_HANDOVER_PWM)})
+            clock = c.IssuedClock()
+            clock.skill = (seq.skill, self.kind, self.role, 'none')
+            clock.started = now - 15.0
+            self.history.clock = clock
+            self.rule_state['act_clock'] = {'rebased_at_s': now, 'approach_s': 15.0}
+            self._act_only_warmed = True
         obs, jpegs, _rel = self.history.observe(now, jpeg, skill=seq.skill, object_kind=self.kind, role=self.role,
                                                 destination_zone='pickup_site' if seq.skill == 'release' else 'none')
         c.validate_observation(obs)
@@ -206,13 +223,24 @@ class PickBrain:
             # Opt-in real-robot ACT safety guards: stop on lost target (while gripper open) or excessive drive.
             lost_limit = int(os.environ.get('UGRP_LOST_STOP_TICKS') or 0)
             drive_limit = int(os.environ.get('UGRP_ACT_MAX_DRIVE_TICKS') or 0)
-            if drive_limit > 0 and any(abs(w) > ACT_EFFECTIVE_WHEEL_THRESHOLD for w in value['wheels']):
+            driving = any(abs(w) > ACT_EFFECTIVE_WHEEL_THRESHOLD for w in value['wheels'])
+            if drive_limit > 0 and driving:
                 self._act_drive_ticks += 1
                 if self._act_drive_ticks > drive_limit:
                     self.abort_reason = 'act_drive_limit'
             if self.abort_reason is None and lost_limit > 0:
                 gripper_open = int(value['pwm']['1']) >= ACT_GRIPPER_OPEN_PWM
-                if gripper_open and not _target_visible(jpeg, self.kind):
+                # During stationary arm reach-down (s3 raises from 500 -> ~680, tilting the wrist camera up
+                # off the cube while wheels stay 0), temporary disappearance is expected occlusion, not runaway.
+                stationary_reach = (
+                    not driving
+                    and (
+                        int(value['pwm']['3']) > 560
+                        or int(value['pwm']['4']) < 2440
+                        or int(value['pwm']['5']) > 1360
+                    )
+                )
+                if gripper_open and not stationary_reach and not _target_visible(jpeg, self.kind):
                     self._act_lost_ticks += 1
                     if self._act_lost_ticks >= lost_limit:
                         self.abort_reason = 'act_lost_target'

@@ -41,7 +41,7 @@ class I2CBoard:
     """Real MasterPi expansion board over a persistent smbus2 handle (Pi only)."""
 
     def __init__(self, bus: int | None = None, clock=time.monotonic,
-                 servo_gap_s: float = 0.01, motor_gap_s: float = 0.005):
+                 servo_gap_s: float = 0.03, motor_gap_s: float = 0.005):
         import smbus2  # only on the Pi
         self.mc = _load_control()
         self.clock = clock
