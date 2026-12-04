@@ -1,7 +1,7 @@
 param(
     [string]$User = '',
-    [string]$RobotAddress = '192.168.137.11',
-    [ValidateSet('ras2', 'ugrp1')][string]$RobotName = 'ras2',
+    [string]$RobotAddress = '',
+    [ValidateSet('ras1', 'ras2', 'ugrp1')][string]$RobotName = 'ras2',
     [ValidateSet('red', 'cyan')][string]$Target = 'red',
     [switch]$Execute,
     [switch]$Calibrate,
@@ -11,6 +11,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($Execute -and $Calibrate) { throw 'Choose Execute or Calibrate, not both' }
+if (-not $RobotAddress) {
+    $RobotAddress = if ($RobotName -eq 'ras1') { 'ras1.local' } else { '192.168.137.11' }
+}
 $project = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $priorAssetRoot = $env:UGRP_SOLO_ROOT
 try {

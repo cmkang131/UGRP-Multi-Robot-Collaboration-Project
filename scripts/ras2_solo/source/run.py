@@ -68,7 +68,7 @@ def board_command(value, minimum):
 
 class Link:
     def __init__(self, host, user, output, execute, seconds, expected_host='ras2'):
-        if expected_host not in ('ras2', 'ugrp1'):
+        if expected_host not in ('ras1', 'ras2', 'ugrp1'):
             raise ValueError('Unsupported expected robot hostname')
         self.process = None
         self.stderr = (output / 'ssh-stderr.log').open('w', encoding='utf-8')
@@ -168,7 +168,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', default='192.168.137.11')
     parser.add_argument('--user', required=True)
-    parser.add_argument('--expected-host', choices=('ras2', 'ugrp1'), default='ras2')
+    parser.add_argument('--expected-host', choices=('ras1', 'ras2', 'ugrp1'), default='ras2')
     parser.add_argument('--target', choices=('red', 'cyan'), default='red')
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--seconds', type=float, default=240.)
@@ -189,7 +189,7 @@ def main():
               'expected_host': args.expected_host, 'address': args.host,
               'object_shape': args.object_shape, 'cube_edge_mm': args.cube_edge_mm,
               'model': 'solo-act-model-gseg-step4000', 'image_frontend': 'seg5_v1',
-              'camera_geometry': 'published SIM reference; ras2 calibration pending',
+              'camera_geometry': f'published SIM reference; {args.expected_host} calibration pending',
               'wheel_projection': 'experimental nonzero floor 35, original pulse widths, inverse motor permutation',
               'timing': '10 Hz target; motors expire locally; inference pauses logged, no time compression',
               'physical_grasp_success': None, 'status': 'starting'}
@@ -216,7 +216,7 @@ def main():
         initial = {'t': frame['t'], 'wheels': [0.] * 4, 'duration_s': [0.] * 4,
                    'pwm': {str(k): v for k, v in FAR_POSTURE.items()}}
         if not args.execute:
-            history = OwnHistory('r1', 'ras2-check', initial)
+            history = OwnHistory('r1', f'{args.expected_host}-check', initial)
             obs, pixels, _ = history.observe(frame['t'], jpeg, skill='grasp', object_kind=args.target, role='west')
             started = time.monotonic()
             chunk = actor.predict(obs, pixels)
@@ -228,7 +228,7 @@ def main():
         hardware, _ = board_command(initial, args.wheel_floor)
         accepted = link.request(hardware)
         initial['t'] = accepted['accepted_at']
-        history = OwnHistory('r1', 'ras2-live', initial)
+        history = OwnHistory('r1', f'{args.expected_host}-live', initial)
         approach = SurveyApproach(contract, lambda entries: select_target(entries, args.target))
         if args.object_shape == 'cube':
             from cube_alignment import configure_cube

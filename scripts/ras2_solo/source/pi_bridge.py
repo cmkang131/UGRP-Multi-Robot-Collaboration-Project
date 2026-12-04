@@ -99,7 +99,7 @@ def main():
     parser.add_argument('--control', type=Path, required=True)
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--seconds', type=float, default=300)
-    parser.add_argument('--expected-host', choices=('ras2', 'ugrp1'), default='ras2')
+    parser.add_argument('--expected-host', choices=('ras1', 'ras2', 'ugrp1'), default='ras2')
     args = parser.parse_args()
     if socket.gethostname().split('.')[0].lower() != args.expected_host:
         raise RuntimeError(f'Connected hardware is not {args.expected_host}')
