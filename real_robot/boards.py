@@ -40,17 +40,31 @@ class FakeBoard:
 class I2CBoard:
     """Real MasterPi expansion board over a persistent smbus2 handle (Pi only)."""
 
-    def __init__(self, bus: int | None = None, clock=time.monotonic):
+    def __init__(self, bus: int | None = None, clock=time.monotonic,
+                 servo_gap_s: float = 0.03, motor_gap_s: float = 0.005):
         import smbus2  # only on the Pi
         self.mc = _load_control()
         self.clock = clock
+        self.servo_gap_s = float(servo_gap_s)
+        self.motor_gap_s = float(motor_gap_s)
+        self._last_write_t: float | None = None
         self.bus = smbus2.SMBus(self.mc.I2C_BUS if bus is None else bus)
+
+    def _pace(self, gap_s: float) -> None:
+        # MasterPi STM32 expansion board (0x7a) silently drops back-to-back I2C frames
+        # sent too closely together (both motor and servo registers).
+        if gap_s > 0.0 and self._last_write_t is not None:
+            wait = self._last_write_t + gap_s - time.monotonic()
+            if wait > 0.0:
+                time.sleep(wait)
 
     def write_motor(self, motor: int, speed: int) -> None:
         if speed and abs(speed) < self.mc.MIN_EFFECTIVE_WHEEL_SPEED:
             raise ValueError('values below 35 are forbidden on this chassis')
         value = self.mc.board_signed_speed(motor, speed) & 0xFF
+        self._pace(self.motor_gap_s)
         self.bus.write_byte_data(self.mc.I2C_ADDRESS, self.mc.motor_register(motor), value)
+        self._last_write_t = time.monotonic()
 
     def write_servo(self, servo: int, pwm: int, duration_s: float) -> None:
         if servo not in self.mc.SERVO_IDS or not self.mc.SERVO_PULSE_MIN <= pwm <= self.mc.SERVO_PULSE_MAX:
@@ -58,8 +72,10 @@ class I2CBoard:
         ms = int(round(duration_s * 1000))
         if not 0 < ms <= 0xFFFF:
             raise ValueError('bad servo duration')
+        self._pace(self.servo_gap_s)
         self.bus.write_i2c_block_data(self.mc.I2C_ADDRESS, self.mc.SERVO_REGISTER,
                                       [1, ms & 0xFF, ms >> 8, servo, pwm & 0xFF, pwm >> 8])
+        self._last_write_t = time.monotonic()
 
     def close(self) -> None:
         for motor in (1, 2, 3, 4):
