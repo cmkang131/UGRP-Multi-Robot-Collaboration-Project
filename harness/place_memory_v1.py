@@ -46,6 +46,8 @@ def true_range(points, origin):
 
 
 def _undistort(bgr, projection):
+    if hasattr(projection, 'rectify'):
+        return projection.rectify(bgr)
     key = id(projection)
     if key not in _MAPS:
         _MAPS[key] = cv2.fisheye.initUndistortRectifyMap(

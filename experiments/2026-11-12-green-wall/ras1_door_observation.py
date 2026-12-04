@@ -4,26 +4,29 @@ import math
 import cv2
 import numpy as np
 
-from green_wall_mapper import axes_for_floor_normal, camera_geometry, masks
+from green_wall_mapper import axes_for_floor_normal, camera_geometry
 
 
 class CameraProjection:
-    def __init__(self, lens, pose, mounting=camera_geometry):
+    def __init__(self, lens, pose, mounting=camera_geometry, *, rectified_scale=1.):
         model = lens.get('model', 'opencv_fisheye')
-        self.use_raw = model == 'opencv_fisheye' and pose[3] == 500
+        self.use_raw = model == 'opencv_fisheye' and pose[3] == 500 and rectified_scale == 1.
         self.K = np.asarray(lens['K'], dtype=float)
         self.D = np.asarray(lens['D'], dtype=float)
         if self.K.shape != (3, 3) or not np.isfinite(self.K).all() or not np.isfinite(self.D).all():
             raise ValueError('invalid lens calibration')
+        raw_intrinsics = self.K.copy()
+        self.K[0, 0] *= rectified_scale
+        self.K[1, 1] *= rectified_scale
         self.origin, self.axes = mounting(pose)
         if self.origin[2] <= 0:
             raise ValueError('camera height is invalid for this posture')
         if model == 'opencv_fisheye':
             self.maps = cv2.fisheye.initUndistortRectifyMap(
-                self.K, self.D, np.eye(3), self.K, (640, 480), cv2.CV_32FC1,
+                raw_intrinsics, self.D, np.eye(3), self.K, (640, 480), cv2.CV_32FC1,
             )
         elif model == 'opencv_pinhole':
-            self.maps = cv2.initUndistortRectifyMap(self.K, self.D, None, self.K, (640, 480), cv2.CV_32FC1)
+            self.maps = cv2.initUndistortRectifyMap(raw_intrinsics, self.D, None, self.K, (640, 480), cv2.CV_32FC1)
         else:
             raise ValueError('unknown lens model')
         if 'floor_normal_camera' in lens:
@@ -64,50 +67,121 @@ class CameraProjection:
         return points, visible
 
 
-def wall_geometry(blobs, projection):
-    """Fit a green wall's floor line with independent support in three views."""
+def wall_contacts(image, coverage=None):
+    """Find green-to-floor transitions without assuming a gray floor."""
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (32, 45, 15), (95, 255, 255)) > 0
+    closed = cv2.morphologyEx(np.uint8(green), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contacts = []
+    for x in range(16, 624, 5):
+        rows = np.flatnonzero(closed[:, x])
+        if len(rows) < 18:
+            continue
+        y = int(rows[-1])
+        if (25 < y < 442 and green[y-17:y-2, x].mean() >= .75
+                and green[y+3:y+15, x].mean() <= .15
+                and (coverage is None or coverage[y+3:y+15, x].all())):
+            contacts.append((x, y))
+    return np.asarray(contacts, dtype=float).reshape(-1, 2)
+
+
+def wall_lines(blobs, projection, limit=1):
+    """Fit one or more green wall floor lines with support in three frames."""
     frames = []
+    maps = getattr(projection, 'maps', None)
+    coverage = None if maps is None else ((maps[0] >= 0) & (maps[0] < 639) & (maps[1] >= 0) & (maps[1] < 479))
     for blob in blobs:
         rgb = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_COLOR)
         if rgb is None or rgb.shape != (480, 640, 3):
             raise ValueError('expected a 640x480 camera image')
-        _, _, contact = masks(projection.rectify(rgb))
-        xy, _ = projection.floor_contacts(contact[::8])
+        rectified = projection.rectify(rgb)
+        contact = wall_contacts(rectified, coverage)
+        xy, _ = projection.floor_contacts(contact)
         xy = xy[np.linalg.norm(xy, axis=1) < 1.1]
         if len(xy) >= 8:
             frames.append(xy)
     if len(frames) < 3:
         raise ValueError('wall floor contact was not visible in three frames')
 
-    xy = np.concatenate(frames)
-    sample = xy[::max(1, len(xy) // 44)]
-    first, second = np.triu_indices(len(sample), k=1)
-    tangent = sample[second] - sample[first]
-    length = np.linalg.norm(tangent, axis=1)
-    useful = length >= .14
-    if not np.any(useful):
-        raise ValueError('wall floor contact has insufficient span')
-    tangent = tangent[useful] / length[useful, None]
-    normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
-    offsets = np.sum(sample[first[useful]] * normal, axis=1)
-    agreement = abs(xy @ normal.T - offsets) <= .018
-    best = agreement[:, int(np.argmax(agreement.sum(axis=0)))]
-    line = xy[best]
-    if len(line) < .55 * len(xy):
-        raise ValueError('no dominant wall line')
-    origin = line.mean(0)
-    _, _, basis = np.linalg.svd(line - origin, full_matrices=False)
-    normal = basis[-1]
-    distance = float(origin @ normal)
-    if distance < 0:
-        normal, distance = -normal, -distance
-    support = sum(np.count_nonzero(abs(frame @ normal - distance) <= .025) >= 8 for frame in frames)
-    axis = np.array([-normal[1], normal[0]])
-    lo, hi = np.percentile(line @ axis, (5, 95))
-    if support < 3 or hi - lo < .16:
+    lines = []
+    for _ in range(limit):
+        xy = np.concatenate(frames)
+        sample = xy[::max(1, len(xy) // 44)]
+        first, second = np.triu_indices(len(sample), k=1)
+        tangent = sample[second] - sample[first]
+        length = np.linalg.norm(tangent, axis=1)
+        useful = length >= (.11 if limit > 1 else .14)
+        if not np.any(useful):
+            break
+        tangent = tangent[useful] / length[useful, None]
+        normals = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+        offsets = np.sum(sample[first[useful]] * normals, axis=1)
+        agreement = abs(xy @ normals.T - offsets) <= .018
+        best = agreement[:, int(np.argmax(agreement.sum(axis=0)))]
+        line = xy[best]
+        if len(line) < (.20 if limit > 1 else .55) * len(xy):
+            break
+        origin = line.mean(0)
+        _, _, basis = np.linalg.svd(line - origin, full_matrices=False)
+        normal = basis[-1]
+        distance = float(origin @ normal)
+        if distance < 0:
+            normal, distance = -normal, -distance
+        inliers = [abs(frame @ normal - distance) <= .024 for frame in frames]
+        support = sum(np.count_nonzero(group) >= (6 if limit > 1 else 8) for group in inliers)
+        axis = np.array([-normal[1], normal[0]])
+        lo, hi = np.percentile(line @ axis, (5, 95))
+        if support < 3 or hi - lo < (.115 if limit > 1 else .16):
+            break
+        lines.append(dict(toward=normal.tolist(), wall_plane_m=distance,
+                          span_m=[float(lo), float(hi)], support_frames=int(support)))
+        frames = [frame[~group] for frame, group in zip(frames, inliers)]
+    if not lines:
         raise ValueError('wall line lacks stable floor contact')
-    return dict(toward=normal.tolist(), wall_plane_m=distance,
-                span_m=[float(lo), float(hi)], support_frames=int(support))
+    return lines
+
+
+def wall_geometry(blobs, projection):
+    return wall_lines(blobs, projection)[0]
+
+
+def project_feet(pixels, projection):
+    pixels = np.asarray(pixels, dtype=float)
+    if getattr(projection, 'use_raw', False):
+        pixels = cv2.fisheye.undistortPoints(pixels[:, None, :], projection.K, projection.D, P=projection.K)[:, 0]
+    return projection.floor_contacts(pixels)
+
+
+def opening_on_wall(feet, panels, projection):
+    """Require the opening and the wall on either side to share a ground line."""
+    ground, visible = project_feet(feet, projection)
+    if not visible.all():
+        return False
+    span = ground[1] - ground[0]
+    width = np.linalg.norm(span)
+    if not .06 <= width <= .75:
+        return False
+    tangent = span / width
+    normal = np.array([-tangent[1], tangent[0]])
+    for panel, foot, direction in zip(panels, feet, (-1., 1.)):
+        outward = (panel[:, 0] - foot[0]) * direction
+        candidates = panel[(outward >= 10) & (outward <= 100)]
+        base = []
+        for lo in range(10, 100, 8):
+            strip = candidates[(candidates[:, 0] - foot[0]) * direction >= lo]
+            strip = strip[(strip[:, 0] - foot[0]) * direction < lo + 8]
+            if len(strip):
+                base.append(strip[np.argmax(strip[:, 1])])
+        if len(base) < 5:
+            return False
+        points, _ = project_feet(base, projection)
+        if len(points) < 5 or np.median(abs((points - ground[0]) @ normal)) > .032:
+            return False
+        direction_ground = (-tangent if direction < 0 else tangent)
+        edge = ground[0 if direction < 0 else 1]
+        if np.percentile((points - edge) @ direction_ground, 70) < .025:
+            return False
+    return True
 
 
 def panel_edges(blob, projection):
@@ -118,12 +192,22 @@ def panel_edges(blob, projection):
     if not near:
         rgb = projection.rectify(rgb)
     hsv = cv2.cvtColor(rgb, cv2.COLOR_BGR2HSV)
-    seed = cv2.inRange(hsv, (55, 103, 4), (102 if near else 90, 255, 170))
     shadow = cv2.inRange(hsv, (86, 85, 3), (122 if near else 115, 255, 55))
+    limits = (((55, 103, 4), (102 if near else 90, 255, 170)),
+              ((32, 45, 15), (102 if near else 95, 255, 255)))
+    for lower, upper in limits:
+        seed = cv2.inRange(hsv, lower, upper)
+        picks = green_panel_openings(seed, shadow, projection, near)
+        if picks:
+            return rgb, picks
+    return rgb, []
+
+
+def green_panel_openings(seed, shadow, projection, near):
     mask = cv2.bitwise_or(seed, shadow)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     panels = []
     for contour in contours:
         if cv2.contourArea(contour) < (650 if near else 4500):
@@ -158,15 +242,9 @@ def panel_edges(blob, projection):
         gap = r[0] - l[0]
         if gap < 40 or l[0] < 12 or r[0] > 627:
             continue
-        columns = np.linspace(l[0] + gap*.25, r[0] - gap*.25, 13).astype(int)
-        base = np.interp(columns, [l[0], r[0]], [l[1], r[1]]).astype(int)
-        sample = [hsv[y - 12:y - 2, x] for x, y in zip(columns, base) if 12 <= y < rgb.shape[0]]
-        if len(sample) != len(columns):
-            continue
-        sample = np.array(sample)
-        if np.mean((sample[..., 1] < 100) & (sample[..., 2] > 45)) >= .60:
+        if opening_on_wall((l, r), (left[:, 0], right[:, 0]), projection):
             picks.append([l.tolist(), r.tolist()])
-    return rgb, picks
+    return picks
 
 
 def geometry(blobs, projection):
@@ -181,10 +259,7 @@ def geometry(blobs, projection):
     if np.count_nonzero(group) < minimum:
         raise ValueError('door edges moved between settled frames')
     pixels = np.median(samples[group], axis=0)
-    rectified = pixels
-    if getattr(projection,'use_raw',False):
-        rectified = cv2.fisheye.undistortPoints(pixels[:,None,:],projection.K,projection.D,P=projection.K)[:,0]
-    points, visible = projection.floor_contacts(rectified)
+    points, visible = project_feet(pixels, projection)
     if not visible.all():
         raise ValueError('door jamb feet are too near the horizon')
     center = points.mean(0)

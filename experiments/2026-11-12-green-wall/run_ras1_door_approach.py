@@ -13,7 +13,8 @@ import time
 import cv2
 import numpy as np
 
-from ras1_door_observation import CameraProjection, geometry, wall_geometry
+from ras1_door_observation import CameraProjection, geometry, wall_geometry, wall_lines
+from green_wall_mapper import camera_geometry
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'harness'))
 from place_memory_v1 import obstacle_points
@@ -33,6 +34,14 @@ RAS2_AXES = {
     'forward': (0., 1., 35, .34),
     'backward': (0., -1., 35, .34),
 }
+UGRP1_AXES = {
+    # PR #733 verified the six legacy directions on this chassis.
+    'forward': (1., 0., 35, .30),
+    'backward': (-1., 0., 35, .30),
+    'left': (0., 1., 35, .30),
+    'right': (0., -1., 35, .30),
+}
+UGRP1_WRIST = 536
 HEADING_TOLERANCE_DEG = 2.0
 LATERAL_TOLERANCE_M = .025
 FRONT_M = .095   # axle midpoint to front plate in MasterPi drawing
@@ -77,6 +86,21 @@ def in_view(projection, points):
         rays = (np.column_stack((pixels, np.ones(len(pixels)))) @ np.linalg.inv(projection.K).T)[:, :2]
         pixels = cv2.fisheye.distortPoints(rays[:, None, :], projection.K, projection.D)[:, 0]
     return bool(np.all(pixels[:, 0] > 15) and np.all(pixels[:, 0] < 626) and np.all(pixels[:, 1] > 8) and np.all(pixels[:, 1] < 474))
+
+
+def visible_ground_samples(projection, points):
+    """Find ground samples inside both the rectified and actual sensor image."""
+    mask = []
+    for point in points:
+        projected = projection.ground_pixels(point[None, :])
+        if projected is None:
+            mask.append(False)
+            continue
+        x, y = np.rint(projected[0]).astype(int)
+        mx, my = projection.maps
+        mask.append(bool(15 <= x < 625 and 9 <= y < 472 and
+                         9 <= mx[y, x] < 631 and 9 <= my[y, x] < 471))
+    return np.array(mask)
 
 
 def choose_step(door, projection, standoff, axes=AXES):
@@ -218,23 +242,43 @@ def load_ras2_optics(folder):
 
 def run(args):
     rig = getattr(args, 'rig', 'ras1')
+    perimeter = getattr(args, 'perimeter', False)
     if socket.gethostname() != rig:
         raise ValueError(f'expected {rig} to match the device hostname')
+    if perimeter and rig == 'ras1':
+        raise ValueError('perimeter mode requires ras2 or ugrp1 drive calibration')
     if not .125 <= args.stop_distance_cm / 100 <= .65:
         raise ValueError('expected a pre-threshold stop distance between 12.5 and 65 cm')
     sys.path.insert(0, str(args.runtime))
     import masterpi_control as control
 
+    jpeg_camera = rig in ('ras2', 'ugrp1')
+    if jpeg_camera:
+        from camera_source import CameraSource
+    allowed_wrists = PITCHES
     if rig == 'ras2':
         if args.ras2_optics is None:
             raise ValueError('ras2 requires its installed pickup optics')
         sys.path.insert(0, str(args.ras2_optics))
         profile, mounting = load_ras2_optics(args.ras2_optics)
         from poses import servo_steps
-        from camera_source import CameraSource
         axes = RAS2_AXES
         scan_pans = (1300, 1700, 1100, 1900)
         scan_wrist = 650
+    elif rig == 'ugrp1':
+        if args.lens is None:
+            raise ValueError('ugrp1 requires its installed camera lens profile')
+        profile = json.loads(args.lens.read_text())
+        if profile.get('model') != 'opencv_pinhole':
+            raise ValueError('expected the installed ugrp1 pinhole lens profile')
+        mounting = camera_geometry
+        axes, scan_pans = UGRP1_AXES, (1256, 1744, 1100, 1900)
+        scan_wrist = UGRP1_WRIST
+        allowed_wrists = (UGRP1_WRIST,)
+        if args.prepare_camera:
+            pickup = Path.home() / 'MasterPi/tools/red_block'
+            sys.path.insert(0, str(pickup))
+            from poses import POSE_SEARCH, servo_steps
     else:
         if args.lens is None:
             raise ValueError('ras1 requires its floor profile')
@@ -251,21 +295,27 @@ def run(args):
     standoff = args.stop_distance_cm / 100
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, interrupted)
-    signal.alarm(165)
+    signal.alarm(720 if perimeter else 165)
 
     def capture(label, frames, *, scanning=False):
         pose = control.load_pose_state()
-        if (pose.get(4) != 2320 or pose.get(5) != 1320 or pose.get(3) not in PITCHES
+        if (pose.get(4) != 2320 or pose.get(5) != 1320 or pose.get(3) not in allowed_wrists
                 or (not scanning and pose.get(6) != 1500)):
             raise ValueError('unexpected fixed-camera posture')
-        if scanning and (pose[3] != scan_wrist or not min(scan_pans) <= pose.get(6, 0) <= max(scan_pans)):
+        low, high = (950, 2050) if perimeter else (min(scan_pans), max(scan_pans))
+        survey_wrists = (scan_wrist, 500) if perimeter and rig == 'ras2' else (scan_wrist,)
+        if scanning and (pose[3] not in survey_wrists or not low <= pose.get(6, 0) <= high):
             raise ValueError('unexpected survey posture')
-        projection = CameraProjection(profile, pose) if mounting is None else CameraProjection(profile, pose, mounting)
+        if mounting is None:
+            projection = CameraProjection(profile, pose)
+        else:
+            scale = {'ras2': .55, 'ugrp1': .9}[rig] if perimeter else 1.
+            projection = CameraProjection(profile, pose, mounting, rectified_scale=scale)
         blobs, files = [], []
-        if rig == 'ras2':
+        if jpeg_camera:
             frames = min(frames, 11)
         for idx in range(frames):
-            if rig == 'ras2':
+            if jpeg_camera:
                 data, _ = cap.read()
                 time.sleep(.115)
                 if idx >= frames - 5 and any(hashlib.sha256(data).hexdigest() == old['sha256'] for old in files):
@@ -276,7 +326,7 @@ def run(args):
                     raise RuntimeError('camera read failed')
             if idx < frames - 5:
                 continue
-            if rig == 'ras1':
+            if not jpeg_camera:
                 ok,jpg = cv2.imencode('.jpg',image)
                 if not ok:
                     raise RuntimeError('cannot encode camera JPEG')
@@ -326,8 +376,7 @@ def run(args):
                 time.sleep(.61)
 
     def drive(motors, action, speed, duration, phase):
-        if rig == 'ras2':
-            # ras2's existing physical pilot used 100 ms at this duty.
+        if rig == 'ugrp1' or (rig == 'ras2' and not perimeter):
             duration = min(duration, .10)
         command = dict(action=action,speed=speed,duration_s=duration,phase=phase,
                        t=time.monotonic()-started)
@@ -335,6 +384,195 @@ def run(args):
         control._run_motion(motors,control.drive_speeds(action,speed),duration)
         command['t_stopped']=time.monotonic()-started
         time.sleep(.27)
+
+    def follow_perimeter(servo, motors):
+        from ras2_wall_perimeter import Perimeter, bearing_turn, ground_pose, tracking_support, wall_turn
+
+        forward_action = next(action for action, (x, _, _, _) in axes.items() if x == 1.)
+        tracker = Perimeter(forward_action=forward_action)
+        if rig == 'ugrp1':
+            right_views = ((1256, scan_wrist), (1100, scan_wrist))
+            front_views = ((1500, scan_wrist), (1350, scan_wrist), (1650, scan_wrist))
+            corridor = np.array([(x, y) for x in (.30, .37) for y in (-.08, 0., .08)])
+        else:
+            right_views = ((1100, 650), (950, 650), (950, 500), (1100, 500))
+            front_views = ((1500, 500), (1500, 650), (1900, 650))
+            corridor = np.array([[.23, -.08], [.23, .08], [.29, 0.]])
+        result.update(mode='perimeter', route=[], corners=0, lap_completed=False)
+        set_camera(servo, pan=1500, wrist=scan_wrist)
+
+        def survey(label, scan):
+            pose, projection, blobs, files = scan
+            try:
+                walls = wall_lines(blobs, projection, limit=2)
+            except ValueError:
+                walls = []
+            result['walls'].extend(dict(wall, label=label, pose=pose, frames=files) for wall in walls)
+            try:
+                doorway = geometry(blobs, projection)
+            except ValueError:
+                pass
+            else:
+                result['observations'].append(dict(label=label, pose=pose, frames=files, **doorway))
+            obstacles = obstacle_points(blobs[-1], pose, projection)
+            if rig == 'ugrp1':
+                visible = visible_ground_samples(projection, corridor)
+            else:
+                visible = np.array([in_view(projection, corridor)])
+            return walls, obstacles, visible
+
+        if motors is None:
+            covered = np.zeros(len(corridor) if rig == 'ugrp1' else 1, dtype=bool)
+            for pan, wrist in (*right_views, *front_views):
+                set_camera(servo, pan=pan, wrist=wrist)
+                label = f'perimeter-inspect-{pan}-{wrist}'
+                walls, obstacles, visible = survey(label, capture(label, 6, scanning=True))
+                covered |= visible
+                print(json.dumps(dict(pan=pan, walls=len(walls), obstacles=len(obstacles),
+                                      forward_visible=bool(covered.all()))),
+                      flush=True)
+            set_camera(servo, pan=1500, wrist=scan_wrist)
+            result['forward_corridor_visible'] = bool(covered.all())
+            return
+
+        previous = None
+        started_forward = False
+        for step in range(420):
+            label = f'perimeter-{step:03d}'
+            if previous is None:
+                previous = capture(label, 6, scanning=True)
+            walls, obstacles, visible = survey(label, previous)
+            local_walls = walls.copy()
+            scans = [previous]
+            if step == 0:
+                initial_views = (front_views[-1], right_views[1], right_views[0])
+                for pan, wrist in initial_views:
+                    set_camera(servo, pan=pan, wrist=wrist)
+                    previous = capture(f'{label}-pan-{pan}-{wrist}', 6, scanning=True)
+                    scans.append(previous)
+                    local_walls, more_obstacles, more_visible = survey(f'{label}-pan-{pan}-{wrist}', previous)
+                    walls.extend(local_walls)
+                    obstacles.extend(more_obstacles)
+                    visible |= more_visible
+            try:
+                plan = tracker.plan(walls, obstacles, visible.all())
+            except ValueError:
+                # The front and wall-side views overlap. Revisit both only
+                # when the fixed travel view lacks geometry for the next move.
+                for pan, wrist in (*right_views, *front_views):
+                    if any((scan[0][6], scan[0][3]) == (pan, wrist) for scan in scans):
+                        continue
+                    set_camera(servo, pan=pan, wrist=wrist)
+                    previous = capture(f'{label}-pan-{pan}-{wrist}', 6, scanning=True)
+                    scans.append(previous)
+                    more_walls, more_obstacles, more_visible = survey(f'{label}-pan-{pan}-{wrist}', previous)
+                    local_walls = more_walls
+                    walls.extend(more_walls)
+                    obstacles.extend(more_obstacles)
+                    visible |= more_visible
+                    try:
+                        plan = tracker.plan(walls, obstacles, visible.all())
+                    except ValueError:
+                        continue
+                    break
+                else:
+                    tracker.plan(walls, obstacles, visible.all())
+                    raise RuntimeError('perimeter survey did not produce a motion plan')
+
+            result['corners'] = tracker.corners
+            if plan is None:
+                result.update(status='perimeter_complete', lap_completed=True)
+                return
+            action, duration, phase = plan
+            if phase != 'perimeter_forward' and len(scans) > 1:
+                best = max(scans, key=lambda scan: tracking_support(scan[2][-1], scan[1]))
+                if best[0] != previous[0]:
+                    set_camera(servo, pan=best[0][6], wrist=best[0][3])
+                    previous = capture(f'{label}-tracking-pose', 6, scanning=True)
+                    local_walls, _, _ = survey(f'{label}-tracking-pose', previous)
+            if phase == 'perimeter_forward' and not started_forward:
+                # Establish physical forward progress before longer segments.
+                duration = min(duration, .10)
+            if phase == 'perimeter_forward':
+                def facing_tracked_wall():
+                    tracked = tracker.side_wall
+                    return ((previous[0][6], previous[0][3]) in right_views and
+                            any(np.dot(wall['toward'], tracked['toward']) > .93
+                                and abs(wall['wall_plane_m'] - tracked['wall_plane_m']) < .09
+                                for wall in local_walls))
+
+                if not facing_tracked_wall():
+                    for pan, wrist in right_views:
+                        set_camera(servo, pan=pan, wrist=wrist)
+                        name = f'{label}-track-right-{pan}-{wrist}'
+                        previous = capture(name, 6, scanning=True)
+                        local_walls, side_obstacles, seen_front = survey(name, previous)
+                        if facing_tracked_wall():
+                            checked = tracker.plan(local_walls + walls, side_obstacles + obstacles,
+                                                   (visible | seen_front).all())
+                            if checked is None or checked[2] != 'perimeter_forward':
+                                raise ViewLimited('the right-looking view did not confirm the forward segment')
+                            duration = min(duration, checked[1])
+                            break
+                    else:
+                        raise ViewLimited('the right-facing camera cannot see the tracked wall')
+            if control.load_pose_state() != previous[0]:
+                raise RuntimeError('camera posture changed before perimeter movement')
+            drive(motors, action, 35, duration, phase)
+            result['commands'][-1]['camera_pan'] = previous[0][6]
+            result['commands'][-1]['camera_wrist'] = previous[0][3]
+            current = capture(f'{label}-after', 6, scanning=True)
+            def consistent(motion):
+                if motion is None:
+                    return False
+                delta, yaw = motion
+                if phase == 'perimeter_forward':
+                    return delta[0] >= .003 and abs(delta[1]) <= max(.013, delta[0] * .55)
+                sign = 1 if action == 'rotate-left' else -1
+                return yaw * sign >= .5 and np.linalg.norm(delta) <= .025
+
+            motion, evidence = ground_pose(previous[2][-1], current[2][-1], current[1])
+            for scale in (.75, .90, 1.):
+                if consistent(motion):
+                    break
+                view = CameraProjection(profile, current[0], mounting, rectified_scale=scale)
+                motion, evidence = ground_pose(previous[2][-1], current[2][-1], view)
+            if not consistent(motion):
+                if motion is not None:
+                    evidence = dict(reason='estimated_motion_disagrees_with_the_command')
+                motion = None
+            if motion is None and phase != 'perimeter_forward':
+                new_walls, _, _ = survey(f'{label}-turn-check', current)
+                motion, turn_evidence = wall_turn(local_walls, new_walls, 1 if action == 'rotate-left' else -1,
+                                                  allow_single=phase == 'perimeter_align')
+                if motion is not None:
+                    evidence = turn_evidence
+                else:
+                    bearing = bearing_turn(previous[2][-1], current[2][-1], current[1],
+                                           1 if action == 'rotate-left' else -1)
+                    if bearing is not None:
+                        motion, evidence = bearing
+                        tracker.bearing_only_turns += int(tracker.anchor is not None)
+            if motion is None:
+                raise ViewLimited(f'floor features could not verify {phase}: {evidence["reason"]}')
+            delta, yaw = motion
+            if phase == 'perimeter_forward':
+                if delta[0] < .003 or abs(delta[1]) > max(.013, delta[0] * .55):
+                    raise ViewLimited('front drive did not produce verified forward progress')
+                started_forward = True
+            elif yaw * (1 if action == 'rotate-left' else -1) < .5:
+                raise ViewLimited('turn did not produce verified yaw in the commanded direction')
+            tracker.update(delta, yaw)
+            entry = dict(step=step + 1, phase=phase, x_m=float(tracker.xy[0]), y_m=float(tracker.xy[1]),
+                         yaw_deg=tracker.yaw, corners=tracker.corners, travel_m=tracker.travel, floor=evidence)
+            if phase == 'perimeter_forward':
+                entry['side_wall'] = tracker.side_wall
+            result['route'].append(entry)
+            result['bearing_only_turns'] = tracker.bearing_only_turns
+            print(f'{label}: {phase} x={entry["x_m"]:.3f} y={entry["y_m"]:.3f} '
+                  f'yaw={tracker.yaw:+.1f} corners={tracker.corners}', flush=True)
+            previous = current
+        raise ViewLimited('perimeter movement limit reached before returning to the start')
 
     def acquire(servo, motors):
         direction, previous = None, None
@@ -400,8 +638,8 @@ def run(args):
     def tilt_for_view(servo, previous, label, max_range_change=.045):
         if previous['distance_m'] > .50:
             raise ViewLimited('door is too far to reframe using the near wrist poses')
-        original = PITCHES.index(previous['pose'][3])
-        for pitch in PITCHES[original+1:]:
+        original = allowed_wrists.index(previous['pose'][3])
+        for pitch in allowed_wrists[original+1:]:
             set_camera(servo, wrist=pitch)
             try:
                 observed, projection, obstacles = settle(f'{label}-tilt-{pitch}')
@@ -428,7 +666,7 @@ def run(args):
             servo = control.ServoTransport()
             try:
                 control.stop_all(motors,context='door-approach-start')
-                if rig == 'ras2':
+                if jpeg_camera:
                     cap = CameraSource()
                 else:
                     cap = cv2.VideoCapture(0,cv2.CAP_V4L2)
@@ -441,8 +679,19 @@ def run(args):
                         servo.write_servo(joint,pwm,duration)
                         time.sleep(duration+.12)
                     pose = control.load_pose_state()
-                if pose.get(4)!=2320 or pose.get(5)!=1320 or pose.get(3) not in PITCHES:
+                if rig == 'ugrp1' and args.prepare_camera:
+                    if pose.get(4) != 2320 or pose.get(5) != 1320:
+                        target = dict(POSE_SEARCH)
+                        target[6] = 1500
+                        for joint, pwm, duration in servo_steps(pose or None, target, lowering=True):
+                            servo.write_servo(joint, pwm, duration)
+                            time.sleep(duration + .12)
+                    set_camera(servo, wrist=scan_wrist, pan=1500)
+                    pose = control.load_pose_state()
+                if pose.get(4)!=2320 or pose.get(5)!=1320 or pose.get(3) not in allowed_wrists:
                     raise ValueError('set the known search arm posture before running')
+                if rig == 'ugrp1' and not perimeter and pose.get(6) != 1500:
+                    set_camera(servo, pan=1500)
                 if args.move:
                     readings = []
                     for _ in range(10):
@@ -456,16 +705,22 @@ def run(args):
                         readings.append(voltage)
                     if 'battery_mv' not in result:
                         raise ValueError('controller battery check did not stabilize')
-                    current, projection, obstacles = acquire(servo,motors)
+                    if perimeter:
+                        follow_perimeter(servo,motors)
+                    else:
+                        current, projection, obstacles = acquire(servo,motors)
                 else:
-                    scan = capture('initial',42)
-                    try:
-                        read_door('initial',scan)
-                    except DoorNotObserved:
-                        read_wall('initial',scan)
+                    if perimeter:
+                        follow_perimeter(servo, None)
+                    else:
+                        scan = capture('initial',42)
+                        try:
+                            read_door('initial',scan)
+                        except DoorNotObserved:
+                            read_wall('initial',scan)
                 if not args.move:
                     result['status']='observed'
-                else:
+                elif not perimeter:
                     for step in range(MAX_APPROACH_STEPS):
                         try:
                             move = choose_step(current,projection,standoff,axes)
@@ -504,26 +759,27 @@ def run(args):
         result['reason']=str(error)
     finally:
         if cap:
-            if rig == 'ras2':
+            if jpeg_camera:
                 cap.close()
             else:
                 cap.release()
         signal.alarm(0)
         (path/'result.json').write_text(json.dumps(result,indent=2)+'\n')
-    print(json.dumps({key:value for key,value in result.items() if key not in ('commands','observations','walls')}),flush=True)
+    print(json.dumps({key:value for key,value in result.items() if key not in ('commands','observations','walls','route')}),flush=True)
     return result['status']=='hold'
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output',type=Path)
-    parser.add_argument('--rig',choices=('ras1','ras2'),default='ras1')
-    parser.add_argument('--lens',type=Path,help='ras1 floor profile')
+    parser.add_argument('--rig',choices=('ras1','ras2','ugrp1'),default='ras1')
+    parser.add_argument('--lens',type=Path,help='ras1 floor profile or ugrp1 installed lens profile')
     parser.add_argument('--ras2-optics',type=Path,help='ras2 installed red-block tools directory')
-    parser.add_argument('--prepare-camera',action='store_true',help='set the established ras2 search posture')
+    parser.add_argument('--prepare-camera',action='store_true',help='set the established search camera posture')
     parser.add_argument('--runtime',type=Path,required=True)
     parser.add_argument('--stop-distance-cm',type=float,default=22.)
     parser.add_argument('--move',action='store_true',help='search, align and approach the door in one run')
+    parser.add_argument('--perimeter', action='store_true', help='drive one wall-parallel lap on ras2 or ugrp1 with --move')
     return run(parser.parse_args())
 
 

@@ -108,7 +108,7 @@ def masks(image):
     return green,floor,contact
 
 
-def floor_tracks(a,b,mask_a,mask_b):
+def floor_tracks(a,b,mask_a,mask_b,*,min_tracks=24,min_hull=3000):
     p=cv2.goodFeaturesToTrack(a,600,.01,7,mask=mask_a,blockSize=7)
     if p is None:return None,dict(reason='no_floor_corners',tracks=0)
     q,s,_=cv2.calcOpticalFlowPyrLK(a,b,p,None,winSize=(25,25),maxLevel=4)
@@ -125,13 +125,13 @@ def floor_tracks(a,b,mask_a,mask_b):
     lk_count=len(p)
     def fit(p,q,method):
         info=dict(tracks=len(p),lk_tracks=lk_count,method=method,reason='few_floor_tracks')
-        if len(p)<24:return None,info
+        if len(p)<min_tracks:return None,info
         h,inliers=cv2.findHomography(p,q,cv2.RANSAC,2.45,maxIters=3000,confidence=.995)
         if h is None or inliers is None:return None,dict(info,reason='homography_failed')
         ok=inliers[:,0]>0;p,q=p[ok],q[ok]
-        if len(p)<24:return None,dict(info,reason='few_floor_inliers',inliers=len(p))
+        if len(p)<min_tracks:return None,dict(info,reason='few_floor_inliers',inliers=len(p))
         hull=cv2.contourArea(cv2.convexHull(p))
-        if hull<3000:return None,dict(info,reason='floor_support_not_spread',hull_px2=hull)
+        if hull<min_hull:return None,dict(info,reason='floor_support_not_spread',hull_px2=hull)
         flow=float(np.median(np.linalg.norm(q-p,axis=1)))
         error=np.linalg.norm(cv2.perspectiveTransform(p[:,None],h)[:,0]-q,axis=1)
         return (h,p,q),dict(info,inliers=len(p),hull_px2=hull,

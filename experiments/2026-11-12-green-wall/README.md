@@ -246,14 +246,63 @@ python3 experiments/2026-11-12-green-wall/run_ras1_door_approach.py door-output 
 
 같은 실행기에 `--rig ras2`를 지정한다. ras2의 기존 red-block 도구에서
 카메라 기하를 읽고, 기존 카메라 스트림과 ras2의 바퀴 방향을 사용한다.
-설치된 제어기는 작업 잠금과 팔 자세 기록을 지원해야 한다. 바퀴 이동
-한 구간은 ras2의 기존 실물 파일럿에 맞춰 100ms로 제한한다.
+설치된 제어기는 작업 잠금과 팔 자세 기록을 지원해야 한다.
+출입구 탐색 모드의 바퀴 구동은 ras2 실물 검증에 맞춰 한 구간을 100ms로 제한한다.
 
 ```sh
 python3 experiments/2026-11-12-green-wall/run_ras1_door_approach.py door-output-ras2 \
   --rig ras2 --runtime "$HOME/MasterPi/tools/ras2-solo-a873ec8b69dd000e" \
   --ras2-optics "$HOME/MasterPi/tools/red_block_20261112" --prepare-camera --move
 ```
+
+### 벽을 따라 한 바퀴 주행
+
+같은 실행기에 `--perimeter`를 지정한다. 먼저 차체를 벽과 평행하게
+회전한 뒤, 벽을 오른쪽에 두고 전진한다. 두 초록 벽의 바닥선이 연결된
+모서리를 확인하면 다음 벽 방향으로 차체를 돌린다. 전방 경로, 회전 여유,
+또는 실제 이동을 확인하지 못하면 바퀴를 정지한다.
+
+문은 같은 벽선 위에서 끝나는 초록 벽 두 구간 사이의 개구부로 정의한다.
+양쪽 벽의 바닥선과 문설주를 여러 프레임에서 함께 확인한다. 바닥이나
+문 너머의 색은 문을 분류하는 조건에 넣지 않는다. 한 바퀴 주행 모드에서는
+확인한 개구부를 주행 기록에 남긴다.
+
+전진 중에는 카메라를 오른쪽에 고정해 현재 따라가는 벽을 계속 본다.
+전방 시야가 따로 필요하면 차체가 멈춘 상태에서 확인한 뒤 카메라를
+오른쪽으로 되돌린다. 각 구동의 카메라 자세도 기록에 남긴다.
+
+```bash
+python3 experiments/2026-11-12-green-wall/run_ras1_door_approach.py perimeter-output-ras2 \
+  --rig ras2 --runtime "$HOME/MasterPi/tools/ras2-solo-a873ec8b69dd000e" \
+  --ras2-optics "$HOME/MasterPi/tools/red_block_20261112" --prepare-camera --perimeter --move
+```
+
+`--move`를 빼면 여러 카메라 방향의 벽 관측만 저장한다. `result.json`에는
+주행과 정지 기록, 모서리 수, 바닥 특징점으로 추정한 경로가 남는다.
+시작 위치와 방향으로 돌아온 경우에만 `perimeter_complete`를 기록한다.
+
+### ugrp1에서 벽을 따라 주행
+
+`--rig ugrp1`에는 ugrp1의 설치 렌즈 보정 JSON과 `masterpi_control.py`,
+`camera_source.py`가 있는 런타임 경로를 지정한다. 아래 예시는 실물 재생 검증에
+사용한 렌즈 프로파일을 쓴다. 카메라를 교체하거나 다시 보정했다면 해당 기기의
+최신 프로파일을 지정한다. 전진에는 실물 바퀴 검증 결과에 맞춰 `forward`를 쓴다.
+제어기와 카메라 읽기 코드는 [PR #733](https://github.com/cmkang131/UGRP-Multi-Robot-Collaboration-Project/pull/733)과 [PR #732](https://github.com/cmkang131/UGRP-Multi-Robot-Collaboration-Project/pull/732)의 런타임을 사용했다.
+
+```bash
+python3 experiments/2026-11-12-green-wall/run_ras1_door_approach.py perimeter-output-ugrp1 \
+  --rig ugrp1 --runtime /path/to/runtime \
+  --lens experiments/2026-11-12-green-wall/ugrp1-lens.json \
+  --prepare-camera --perimeter --move
+```
+
+`--move` 없이 실행하면 차체를 멈춘 상태에서 벽 검출과 전방 시야를 확인한다.
+`--prepare-camera`는 기기에 설치된 `MasterPi/tools/red_block/poses.py`의
+자세 설정 순서를 사용한다.
+
+2026-12-04 ugrp1 실물에서는 카메라와 바퀴 제어기가 응답했다. 다섯 방향의
+정지 관측에서 주행에 필요한 초록 벽의 바닥선이 검출되지 않아 전진 명령 없이
+정지했다. 이전 ugrp1 영상 재생에서 벽 검출과 전후 이동 방향을 확인했다.
 
 `--prepare-camera`는 기존 탐색 자세로 팔과 카메라를 맞춘다.
 `--move`를 빼면 바퀴를 멈추고 벽 또는 문을 관측한다. 작동 장비의 이름은

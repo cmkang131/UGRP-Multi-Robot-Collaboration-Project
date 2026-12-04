@@ -15,7 +15,8 @@ def ground_points(pixels, intrinsics, camera_axes):
     return points
 
 
-def fixed_floor_pose(anchor_pixels, current_pixels, intrinsics, camera_axes, camera_offset):
+def fixed_floor_pose(anchor_pixels, current_pixels, intrinsics, camera_axes, camera_offset, *,
+                     error_limit=.012, scale_tolerance=.06, min_tracks=24, min_hull=.015):
     """Fit current-to-anchor SE(2) and return it only with distributed support.
 
     Limits are development gates in camera-height units. The fit assumes a
@@ -25,18 +26,17 @@ def fixed_floor_pose(anchor_pixels, current_pixels, intrinsics, camera_axes, cam
     current = ground_points(current_pixels, intrinsics, camera_axes)
     valid = (np.linalg.norm(anchor, axis=1) < 8) & (np.linalg.norm(current, axis=1) < 8)
     anchor, current = anchor[valid], current[valid]
-    min_support = max(24, math.ceil(.6 * len(anchor)))
+    min_support = max(min_tracks, math.ceil(.6 * len(anchor)))
     if len(anchor) < min_support:
         return None, dict(reason='few_ground_tracks')
 
-    error_limit = .012
     similarity, inliers = cv2.estimateAffinePartial2D(
         current, anchor, method=cv2.RANSAC, ransacReprojThreshold=error_limit,
     )
     if similarity is None:
         return None, dict(reason='ground_fit_failed')
     scale = np.linalg.norm(similarity[:, 0])
-    if abs(scale - 1) > .06:
+    if abs(scale - 1) > scale_tolerance:
         return None, dict(reason='ground_scale_changed', fitted_scale=float(scale))
     keep = inliers.ravel().astype(bool)
     if np.count_nonzero(keep) < min_support:
@@ -53,7 +53,7 @@ def fixed_floor_pose(anchor_pixels, current_pixels, intrinsics, camera_axes, cam
     keep = errors <= error_limit
     count = int(keep.sum())
     hull = cv2.contourArea(cv2.convexHull(current[keep].astype(np.float32))) if count else 0.
-    if count < min_support or hull < .015:
+    if count < min_support or hull < min_hull:
         return None, dict(reason='weak_rigid_floor_fit', inliers=count, hull_height_sq=hull)
 
     yaw = math.degrees(math.atan2(rotation[1, 0], rotation[0, 0]))

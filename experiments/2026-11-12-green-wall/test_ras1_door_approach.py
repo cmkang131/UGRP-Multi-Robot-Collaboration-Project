@@ -165,3 +165,133 @@ def test_ras2_uses_its_own_translation_mapping():
     wall = dict(toward=[1., 0.], wall_plane_m=.31, span_m=[-.25,.30])
     assert choose_wall_step([wall], [], direction=-1, axes=RAS2_AXES)[:2] == ('backward', 35)
     assert choose_step(door(distance=.31), VisibleProjection(), .22, RAS2_AXES)[:2] == ('right', 35)
+
+
+def test_ugrp1_uses_forward_for_chassis_forward_motion():
+    from ras2_wall_perimeter import Perimeter
+    from run_ras1_door_approach import UGRP1_AXES
+
+    side_wall = dict(toward=[0., -1.], wall_plane_m=.25, span_m=[0., .28])
+    tracker = Perimeter(forward_action='forward')
+    assert tracker.plan([side_wall], [], True)[0] == 'forward'
+    assert choose_step(door(distance=.31), VisibleProjection(), .22, UGRP1_AXES)[:2] == ('forward', 35)
+
+
+def test_ugrp1_obstacle_perception_accepts_pinhole_distortion():
+    from ras1_door_observation import CameraProjection
+    from run_ras1_door_approach import obstacle_points
+
+    pose = {3: 536, 4: 2320, 5: 1320, 6: 1256}
+    profile = dict(model='opencv_pinhole', K=[[650., 0., 320.], [0., 650., 240.], [0., 0., 1.]],
+                   D=[0.] * 5)
+    assert obstacle_points(wall_frame((32, 32, 32)), pose, CameraProjection(profile, pose)) == []
+
+
+def test_perimeter_aligns_the_body_and_turns_at_a_joined_corner():
+    from ras2_wall_perimeter import Perimeter
+
+    tracker = Perimeter()
+    straight = dict(toward=[0., -1.], wall_plane_m=.25, span_m=[0., .28])
+    ahead = dict(toward=[1., 0.], wall_plane_m=.22, span_m=[-.27, .1])
+    assert tracker.plan([dict(ahead, wall_plane_m=.31)], [], True)[2] == 'perimeter_align'
+    tracker.yaw = 90.
+    forward = tracker.plan([straight], [], True)
+    assert (forward[0], forward[2]) == ('right', 'perimeter_forward')
+    with pytest.raises(ValueError, match='does not join'):
+        tracker.plan([straight, dict(ahead, span_m=[.05, .25])], [], True)
+    assert tracker.plan([straight, ahead], [], True)[2] == 'perimeter_corner'
+    tracker.yaw = 180.
+    assert tracker.plan([straight], [], True)[2] == 'perimeter_forward'
+    assert tracker.corners == 1
+
+
+def test_perimeter_requires_measured_return_and_full_turn():
+    from ras2_wall_perimeter import Perimeter
+
+    tracker = Perimeter()
+    tracker.anchor = (tracker.xy.copy(), 0., 0.)
+    tracker.corners = 4
+    tracker.travel = 2.
+    tracker.yaw = 250.
+    assert not tracker.closed()
+    tracker.yaw = 362.
+    tracker.xy[0] = .45
+    assert not tracker.closed()
+    tracker.xy[0] = .08
+    assert tracker.closed()
+
+
+def test_perimeter_drives_a_rectangular_lap_using_wall_observations():
+    import numpy as np
+    from ras2_wall_perimeter import Perimeter, rotation
+
+    tracker = Perimeter()
+    tracker.xy[:] = (.42, .25)
+    room = np.array([[0., 0.], [1.6, 0.], [1.6, 1.35], [0., 1.35]])
+    normals = np.array([[0., -1.], [1., 0.], [0., 1.], [-1., 0.]])
+    for _ in range(360):
+        rot = rotation(tracker.yaw)
+        walls = []
+        for i, normal in enumerate(normals):
+            points = (room[[i, (i + 1) % 4]] - tracker.xy) @ rot
+            nx, ny = rot.T @ normal
+            if nx < .5 and ny > -.5:
+                continue
+            distance = float(points[0] @ [nx, ny])
+            assert distance >= .16
+            if distance > .75:
+                continue
+            span = sorted(points @ [-ny, nx])
+            walls.append(dict(toward=[nx, ny], wall_plane_m=distance, span_m=span))
+        command = tracker.plan(walls, [], True)
+        if command is None:
+            break
+        action, duration, phase = command
+        if phase == 'perimeter_forward':
+            assert action == 'right'
+            tracker.update(np.array([.24 * duration, 0.]), 0.)
+        else:
+            tracker.update(np.zeros(2), (1 if action == 'rotate-left' else -1) * 80. * duration)
+    assert tracker.closed()
+    assert tracker.corners == 4
+
+
+class TestFloorProjection:
+    def rectify(self, image):
+        return image
+
+    def floor_contacts(self, pixels):
+        u, v = np.asarray(pixels).T
+        return np.column_stack((.35 - (v - 300.) * .002, (320. - u) * .0015)), np.ones(len(u), dtype=bool)
+
+
+def wall_frame(floor, *, opening=True, different_planes=False):
+    import cv2
+
+    image = np.full((480, 640, 3), floor, dtype=np.uint8)
+    wall = (68, 145, 30)
+    image[40:301, 40:234] = wall
+    image[40:371 if different_planes else 301, 401:600] = wall
+    if not opening:
+        image[40:301, 234:401] = wall
+    return cv2.imencode('.jpg', image)[1].tobytes()
+
+
+@pytest.mark.parametrize('floor', [(32, 32, 32), (25, 40, 218), (220, 50, 40), (170, 170, 170)])
+def test_green_walls_and_opening_ignore_floor_colour(floor):
+    from ras1_door_observation import geometry, wall_lines
+
+    frames = [wall_frame(floor)] * 5
+    projection = TestFloorProjection()
+    assert wall_lines(frames, projection, limit=2)[0]['wall_plane_m'] == pytest.approx(.35, abs=.01)
+    opening = geometry(frames, projection)
+    assert opening['wall_plane_m'] == pytest.approx(.35, abs=.01)
+    assert opening['width_m'] == pytest.approx(.25, abs=.02)
+
+
+@pytest.mark.parametrize('scene', [dict(opening=False), dict(different_planes=True)])
+def test_door_requires_a_gap_between_coplanar_green_walls(scene):
+    from ras1_door_observation import geometry
+
+    with pytest.raises(ValueError, match='agreeing door views'):
+        geometry([wall_frame((25, 40, 218), **scene)] * 5, TestFloorProjection())
