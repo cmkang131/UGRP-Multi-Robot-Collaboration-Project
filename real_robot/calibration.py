@@ -47,6 +47,7 @@ APPROACH_DIST_TOL_M_DEFAULT = 0.004
 APPROACH_POS_GATE_M_DEFAULT = 0.25
 APPROACH_VISUAL_CLOSED_LOOP_DEFAULT = False
 SURVEY_SIZE_RATIO_MIN_DEFAULT = 0.0  # 0 = off
+APPROACH_CONTACT_TARGET_M_DEFAULT = 0.0  # 0 = off
 FACE_ALIGN_WIDE_EDGE_M_DEFAULT = 0.039
 FACE_ALIGN_YAW_TOL_DEG_DEFAULT = 4.0
 
@@ -103,6 +104,7 @@ class VisionConfig:
     face_align_yaw_tol_deg: float = FACE_ALIGN_YAW_TOL_DEG_DEFAULT
     area_scale: float = 1.0
     survey_size_ratio_min: float = SURVEY_SIZE_RATIO_MIN_DEFAULT
+    approach_contact_target_m: float = APPROACH_CONTACT_TARGET_M_DEFAULT
     camera_pitch_offset_deg: float = 0.0
 
 
@@ -273,6 +275,7 @@ def _parse_vision(raw) -> VisionConfig:
         'approach_visual_closed_loop',
         'face_align_wide_edge_m', 'face_align_yaw_tol_deg',
         'area_scale', 'camera_pitch_offset_deg', 'survey_size_ratio_min',
+        'approach_contact_target_m',
     }
     unknown = set(raw) - allowed
     if unknown:
@@ -346,6 +349,9 @@ def _parse_vision(raw) -> VisionConfig:
     ssr = _finite('vision.survey_size_ratio_min', raw.get('survey_size_ratio_min', SURVEY_SIZE_RATIO_MIN_DEFAULT))
     if not 0.0 <= ssr < 1.0:
         raise ValueError(f'vision.survey_size_ratio_min must be in [0, 1), got {ssr}')
+    act_m = _finite('vision.approach_contact_target_m', raw.get('approach_contact_target_m', APPROACH_CONTACT_TARGET_M_DEFAULT))
+    if act_m != 0.0 and not 0.05 <= act_m <= 0.40:
+        raise ValueError(f'vision.approach_contact_target_m must be 0 (off) or in [0.05, 0.40], got {act_m}')
     cp = _finite('vision.camera_pitch_offset_deg', raw.get('camera_pitch_offset_deg', 0.0))
     return VisionConfig(
         red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_v_min=rvm,
@@ -356,6 +362,7 @@ def _parse_vision(raw) -> VisionConfig:
         approach_visual_closed_loop=avcl,
         face_align_wide_edge_m=fa_wide, face_align_yaw_tol_deg=fa_yaw,
         area_scale=asc, camera_pitch_offset_deg=cp, survey_size_ratio_min=ssr,
+        approach_contact_target_m=act_m,
     )
 
 

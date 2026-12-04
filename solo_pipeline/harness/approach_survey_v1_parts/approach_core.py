@@ -41,6 +41,42 @@ A_HI_PX = 21947.0
 D_STOP_M = 0.20
 K_BEARING_PX_PER_RAD = 680.5
 AREA_SCALE_ENV = 'UGRP_APPROACH_AREA_SCALE'
+# Opt-in near-range distance from the floor contact of the blob's lower edge (default off).
+# Env UGRP_APPROACH_CONTACT_TARGET_M = floor-contact range (m) at which ACT takes over.
+# Basis (real ugrp1, 2026-12-04): near the cube its lit top face washes out, so the area under-states
+# size: e2e-08 end A=26.8k says 0.214 m (too far) while the contact says 0.156 m; the successful
+# ACT start (act-only-01) projects to 0.172-0.174 m with the hold posture (ugrp1 target 0.173);
+# the failed e2e-05 handover was 0.20-0.22 m.
+# Contact mode holds the handover posture (no tilt change) inside CONTACT_NEAR_M so the projection
+# uses a settled posture, and needs CONTACT_SETTLE_TICKS ticks of that posture (camera/servo lag:
+# act-only-01 frames trail the issued arm command by about 4 ticks).
+CONTACT_TARGET_ENV = 'UGRP_APPROACH_CONTACT_TARGET_M'
+CONTACT_NEAR_M = 0.30
+CONTACT_SETTLE_TICKS = 5
+_GP = None
+
+
+def contact_target_m():
+    raw = os.environ.get(CONTACT_TARGET_ENV)
+    if not raw:
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or not 0.05 <= val <= 0.40:
+        raise ValueError(f'{CONTACT_TARGET_ENV} must be in [0.05, 0.40], got {raw!r}')
+    return val
+
+
+def _ground_projection():
+    global _GP
+    if _GP is None:
+        import importlib.util, sys
+        _GP = sys.modules.get('ground_projection')
+        if _GP is None:
+            spec = importlib.util.spec_from_file_location(
+                '_ac_ground_projection', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ground_projection.py'))
+            _GP = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(_GP)
+    return _GP
 _AREA_SCALE = None
 
 
@@ -371,9 +407,16 @@ def components(jpeg, object_kind):
             continue
         x, y = int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP])
         w, hgt = int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT])
-        out.append({'A': area, 'cx': float(cents[i][0]), 'cy': float(cents[i][1]), 'w': w,
-                    'x0': x, 'y0': y, 'x1': x + w - 1, 'y1': y + hgt - 1,
-                    'clipped': bool(rim[labels == i].any())})
+        blob = {'A': area, 'cx': float(cents[i][0]), 'cy': float(cents[i][1]), 'w': w,
+                'x0': x, 'y0': y, 'x1': x + w - 1, 'y1': y + hgt - 1,
+                'clipped': bool(rim[labels == i].any())}
+        if contact_target_m() is not None:
+            rows, cols = np.nonzero(labels == i)
+            bottom = np.full(640, -1, dtype=int)
+            np.maximum.at(bottom, cols, rows)
+            occ = np.flatnonzero(bottom >= 0)
+            blob['bottom_pixels'] = np.column_stack((occ, bottom[occ]))
+        out.append(blob)
     out.sort(key=lambda b: -b['A'])
     return out
 
@@ -563,6 +606,8 @@ class ApproachServo:
         self._nav_seen_raw = 0        # opt-in visual closed-loop nav watchdog
         self._nav_lost_raw = 0
         self._clip_visual_creeps = 0  # opt-in near-range top/bottom clip visual correction counter
+        self._contact_hold = 0        # opt-in contact mode: ticks the handover posture has been held
+        self.contact_m = None         # opt-in contact mode: last floor-contact range (m)
 
     def _odo(self, kind, sgn, secs):
         if kind == 'fwd':
@@ -770,12 +815,28 @@ class ApproachServo:
                 bearing = _bearing_of_col(cx)
                 whole = _is_whole(blob)
                 a_scale = area_scale()
+                c_target = contact_target_m()
+                contact_ok = False
                 if whole:
                     self.clip_hold = 0
                     self._clip_visual_creeps = 0
                     d_hat = D_STOP_M * math.sqrt((A_REF_PX * a_scale) / blob['A'])
                     d_use = d_hat
-                    self.posture = posture_for(d_use)
+                    if c_target is not None and d_hat <= CONTACT_NEAR_M:
+                        hold = posture_for(D_STOP_M)
+                        self._contact_hold = self._contact_hold + 1 if self.posture == hold else 0
+                        self.posture = hold
+                        self.contact_m = None
+                        if self._contact_hold >= CONTACT_SETTLE_TICKS and 'bottom_pixels' in blob:
+                            c = _ground_projection().measure_contact(blob, hold)
+                            if c is not None and all(math.isfinite(v) for v in c):
+                                self.contact_m = math.hypot(c[0], c[1])
+                                d_hat = D_STOP_M + (self.contact_m - c_target)
+                                d_use = d_hat
+                                contact_ok = True
+                    else:
+                        self._contact_hold = 0
+                        self.posture = posture_for(d_use)
                 else:
                     # Rim-clipped or edge blob: its area under-states the box, so d_hat is not used. The tilt stays on the
                     # odometry distance (the schedule does not lift a clipped box: measured clipped at 0.33-0.38 m
@@ -788,8 +849,13 @@ class ApproachServo:
                         self.posture = posture_for(d_use)
                 e_d = d_use - D_STOP_M
                 cy_ok = abs(cy - CY_REF_PX) <= 12.0
-                crit = whole and (abs(cx - CX_REF_PX) <= TOL_CX_PX
-                                  and A_LO_PX * a_scale <= blob['A'] <= A_HI_PX * a_scale)
+                if c_target is not None:
+                    dist_tol_c = float(os.environ.get('UGRP_APPROACH_DIST_TOL_M') or DIST_TOL_M)
+                    crit = whole and contact_ok and (abs(cx - CX_REF_PX) <= TOL_CX_PX
+                                                     and abs(d_hat - D_STOP_M) <= dist_tol_c)
+                else:
+                    crit = whole and (abs(cx - CX_REF_PX) <= TOL_CX_PX
+                                      and A_LO_PX * a_scale <= blob['A'] <= A_HI_PX * a_scale)
                 if not self.rest_next:
                     lat_tol = float(os.environ.get('UGRP_APPROACH_LAT_TOL_M') or LAT_TOL_M)
                     dist_tol = float(os.environ.get('UGRP_APPROACH_DIST_TOL_M') or DIST_TOL_M)
@@ -797,6 +863,8 @@ class ApproachServo:
                     if abs(lat) > lat_tol:            # keep bearing 0 by lateral pulses (heading unchanged)
                         pulse = ('lat', 1.0 if lat > 0 else -1.0,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, abs(lat) / LAT_M_PER_PULSE)))
+                    elif whole and c_target is not None and d_hat is not None and d_hat <= CONTACT_NEAR_M and not contact_ok:
+                        pulse = None              # contact mode: hold still until the handover posture settles
                     elif whole and abs(e_d) > dist_tol:
                         pulse = ('fwd', 1.0 if e_d > 0 else -1.0,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, K_FWD_S_PER_M * abs(e_d))))
@@ -876,6 +944,7 @@ class ApproachServo:
                            'whole': None if blob is None else _is_whole(blob),
                            'bearing_deg': None if bearing is None else round(math.degrees(bearing), 2),
                            'd_hat_m': None if d_hat is None else round(d_hat, 4),
+                           'contact_m': None if self.contact_m is None else round(self.contact_m, 4),
                            'd_est_m': round(d_est, 4), 'b_est_deg': round(math.degrees(b_est), 2),
                            'odo': [round(self.pos[0], 4), round(self.pos[1], 4), round(self.yaw, 4)],
                            'pulse': None if pulse is None else [pulse[0], int(pulse[1]), round(pulse[2], 3)],
