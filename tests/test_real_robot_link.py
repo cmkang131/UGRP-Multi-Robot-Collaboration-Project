@@ -953,7 +953,7 @@ def test_calibrate_real_robot_diagonal_trim_and_root_solver():
     ras2 = calibration.load('configs/real_robot/ras2.json')
     ugrp1 = calibration.load('configs/real_robot/ugrp1.json')
     assert ras2.camera.enabled is True and ras2.camera.pitch_offset_deg > 0.0 and ras2.vision.red_sat_min == 185
-    assert ugrp1.camera.enabled is True and ugrp1.camera.pitch_offset_deg > 0.0 and ugrp1.vision.red_hue_max == 0
+    assert ugrp1.camera.enabled is True and (ugrp1.camera.pitch_offset_deg > 0.0 or ugrp1.vision.camera_pitch_offset_deg > 0.0) and ugrp1.vision.red_hue_max == 0
 
 
 def test_preflight_check_detects_ok_missing_clipped_and_too_close():
@@ -1183,4 +1183,60 @@ def test_ras2_seg5_glare_dark_blue_boards_gap_and_stationary_reach_guard():
             val, src = brain.step(empty_jpg, tick * 0.1)
         assert src == 'act' and brain.finished is False and brain.abort_reason is None
         assert len(brain.history.frames) >= 16  # prewarmed settled handover history
+
+
+def test_approach_visual_closed_loop_nav_brake_and_edge_clip_creep():
+    cv2 = pytest.importorskip('cv2')
+    import importlib.util
+    import numpy as np
+    from real_robot.adapter import Sim2RealAdapter
+    from harness import grasp_act_contract as c
+
+    spec = importlib.util.spec_from_file_location('ac_vcl', 'solo_pipeline/harness/approach_survey_v1_parts/approach_core.py')
+    ac = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ac)
+
+    def make_jpg(rect):
+        img = np.full((480, 640, 3), (90, 90, 90), dtype=np.uint8)
+        if rect is not None:
+            x0, y0, x1, y1 = rect
+            img[y0:y1, x0:x1] = (30, 20, 235)
+        ok, enc = cv2.imencode('.jpg', img)
+        assert ok
+        return enc.tobytes()
+
+    adapter = Sim2RealAdapter.from_file('configs/real_robot/ugrp1.json')
+    assert adapter.vision.approach_visual_closed_loop is True
+
+    # 1. Nav visual brake: phantom 3.0 m hint + close cube at y1=400 must break nav immediately & re-anchor box_xy.
+    hint_far = {'distance_m': 3.0, 'bearing_rad': 0.0, 'facing_rad': 0.0}
+    close_jpg = make_jpg((240, 310, 340, 400))  # y1=400 >= 380
+    # Default (sim): stays in nav and issues fwd pulse.
+    ap_sim = ac.ApproachServo('red', c, hint_far)
+    ap_sim.step(close_jpg, 0.0)
+    assert ap_sim.stage == 'nav'
+    # Opt-in real: breaks out of nav on tick 0 and re-anchors distance < 0.6 m.
+    with adapter.vision_context():
+        ap_real = ac.ApproachServo('red', c, hint_far)
+        ap_real.step(close_jpg, 0.0)
+        assert ap_real.stage == 'approach'
+        assert ap_real._est()[0] < 0.60
+
+    # 2. Near-range top-edge clip (y0=0, y1=140) at d_est=0.20m steps forward; bottom-edge clip steps backward.
+    hint_near = {'distance_m': 0.20, 'bearing_rad': 0.0, 'facing_rad': 0.0}
+    top_clip_jpg = make_jpg((230, 0, 350, 140))
+    bot_clip_jpg = make_jpg((230, 340, 350, 480))
+    with adapter.vision_context():
+        ap_top = ac.ApproachServo('red', c, hint_near)
+        ap_top.stage = 'approach'
+        ap_top.nav_steps = []
+        row = ap_top.step(top_clip_jpg, 0.0)
+        assert row['wheels'][0] > 0.30  # stepped forward to bring top-clipped cube into view
+
+        ap_bot = ac.ApproachServo('red', c, hint_near)
+        ap_bot.stage = 'approach'
+        ap_bot.nav_steps = []
+        row_b = ap_bot.step(bot_clip_jpg, 0.0)
+        assert row_b['wheels'][0] < -0.30  # stepped backward to clear bottom-clipped cube
+
 

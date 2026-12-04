@@ -45,6 +45,7 @@ ACT_MAX_DRIVE_TICKS_DEFAULT = 0
 APPROACH_LAT_TOL_M_DEFAULT = 0.006
 APPROACH_DIST_TOL_M_DEFAULT = 0.004
 APPROACH_POS_GATE_M_DEFAULT = 0.25
+APPROACH_VISUAL_CLOSED_LOOP_DEFAULT = False
 FACE_ALIGN_WIDE_EDGE_M_DEFAULT = 0.039
 FACE_ALIGN_YAW_TOL_DEG_DEFAULT = 4.0
 
@@ -96,6 +97,7 @@ class VisionConfig:
     approach_lat_tol_m: float = APPROACH_LAT_TOL_M_DEFAULT
     approach_dist_tol_m: float = APPROACH_DIST_TOL_M_DEFAULT
     approach_pos_gate_m: float = APPROACH_POS_GATE_M_DEFAULT
+    approach_visual_closed_loop: bool = APPROACH_VISUAL_CLOSED_LOOP_DEFAULT
     face_align_wide_edge_m: float = FACE_ALIGN_WIDE_EDGE_M_DEFAULT
     face_align_yaw_tol_deg: float = FACE_ALIGN_YAW_TOL_DEG_DEFAULT
     area_scale: float = 1.0
@@ -266,6 +268,7 @@ def _parse_vision(raw) -> VisionConfig:
         'seg5_clean', 'survey_early_stop', 'skip_face_align',
         'abort_on_approach_fail', 'lost_stop_ticks', 'act_max_drive_ticks',
         'approach_lat_tol_m', 'approach_dist_tol_m', 'approach_pos_gate_m',
+        'approach_visual_closed_loop',
         'face_align_wide_edge_m', 'face_align_yaw_tol_deg',
         'area_scale', 'camera_pitch_offset_deg',
     }
@@ -326,6 +329,9 @@ def _parse_vision(raw) -> VisionConfig:
     apg = _finite('vision.approach_pos_gate_m', raw.get('approach_pos_gate_m', APPROACH_POS_GATE_M_DEFAULT))
     if not 0.10 <= apg <= 2.0:
         raise ValueError(f'vision.approach_pos_gate_m must be in [0.10, 2.0], got {apg}')
+    avcl = raw.get('approach_visual_closed_loop', APPROACH_VISUAL_CLOSED_LOOP_DEFAULT)
+    if type(avcl) is not bool:
+        raise ValueError(f'vision.approach_visual_closed_loop must be a boolean, got {avcl!r}')
     fa_wide = _finite('vision.face_align_wide_edge_m', raw.get('face_align_wide_edge_m', FACE_ALIGN_WIDE_EDGE_M_DEFAULT))
     if not 0.0 <= fa_wide <= 0.10:
         raise ValueError(f'vision.face_align_wide_edge_m must be in [0, 0.10], got {fa_wide}')
@@ -342,6 +348,7 @@ def _parse_vision(raw) -> VisionConfig:
         body_sat_min=bsm, seg5_clean=s5c, survey_early_stop=ses, skip_face_align=sfa,
         abort_on_approach_fail=aaf, lost_stop_ticks=lst, act_max_drive_ticks=amdt,
         approach_lat_tol_m=alat, approach_dist_tol_m=adist, approach_pos_gate_m=apg,
+        approach_visual_closed_loop=avcl,
         face_align_wide_edge_m=fa_wide, face_align_yaw_tol_deg=fa_yaw,
         area_scale=asc, camera_pitch_offset_deg=cp,
     )

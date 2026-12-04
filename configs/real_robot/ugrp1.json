@@ -310,7 +310,7 @@
  "servo_min_duration_s": 0.02,
  "sim_no_motion_max": 0.32,
  "pulse_scale": {
-  "drive": 0.58,
+  "drive": 0.70,
   "rotate": 0.72,
   "strafe": 0.65
  },
@@ -344,7 +344,7 @@
  "camera": {
   "enabled": true,
   "f_real": 420.0,
-  "pitch_offset_deg": 12.0,
+  "pitch_offset_deg": 0.0,
   "yaw_offset_deg": 0.0,
   "roll_offset_deg": 0.0,
   "cx_real": 320.0,
@@ -354,7 +354,7 @@
  },
  "vision": {
   "red_hue_max": 0,
-  "red_hue_min_high": 166,
+  "red_hue_min_high": 150,
   "red_sat_min": 185,
   "red_v_min": 150,
   "red_glare_v_min": 235,
@@ -368,12 +368,13 @@
   "abort_on_approach_fail": true,
   "lost_stop_ticks": 6,
   "act_max_drive_ticks": 12,
-  "approach_lat_tol_m": 0.015,
-  "approach_dist_tol_m": 0.010,
+  "approach_lat_tol_m": 0.008,
+  "approach_dist_tol_m": 0.006,
   "approach_pos_gate_m": 0.60,
+  "approach_visual_closed_loop": true,
   "face_align_wide_edge_m": 0.0,
   "face_align_yaw_tol_deg": 10.0,
-  "area_scale": 1.0,
-  "camera_pitch_offset_deg": 0.0
+  "area_scale": 1.44,
+  "camera_pitch_offset_deg": 16.0
  }
 }

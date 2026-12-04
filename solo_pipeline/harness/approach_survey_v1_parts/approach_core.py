@@ -560,6 +560,9 @@ class ApproachServo:
         self.last_seen_pos = None     # drive-record position at the last accepted blob (blind creep is measured from it)
         self.track_run = 0            # consecutive tracked ticks (a re-look resets only after RELOOK_RESET_RUN of them)
         self.settled_run = 0          # consecutive tracked, whole, pulse-free approach ticks (see SETTLED_TICKS)
+        self._nav_seen_raw = 0        # opt-in visual closed-loop nav watchdog
+        self._nav_lost_raw = 0
+        self._clip_visual_creeps = 0  # opt-in near-range top/bottom clip visual correction counter
 
     def _odo(self, kind, sgn, secs):
         if kind == 'fwd':
@@ -713,7 +716,34 @@ class ApproachServo:
 
         if self.stage == 'nav':
             self.posture = posture_for(d_est)
-            if self.nav_rest > 0:
+            visual_cl = os.environ.get('UGRP_APPROACH_VISUAL_CLOSED_LOOP') == '1'
+            nav_visual_break = False
+            if visual_cl:
+                b0 = raw[0] if (raw and raw[0]['A'] >= 400) else None
+                if b0 is not None:
+                    self._nav_seen_raw += 1
+                    self._nav_lost_raw = 0
+                    if b0['y1'] >= 380 or (_is_whole(b0) and b0['A'] >= 5500 and abs(b0['cx'] - CX_REF_PX) <= 160):
+                        # Target is already close in the live camera frame: stop open-loop nav immediately
+                        # and re-anchor box_xy to the visually observed distance so closed-loop approach locks on.
+                        d_vis = min(0.55, max(0.25, D_STOP_M * math.sqrt((A_REF_PX * area_scale()) / max(1, b0['A']))))
+                        b_vis = _bearing_of_col(b0['cx'])
+                        self.box_xy = (self.pos[0] + d_vis * math.cos(self.yaw + b_vis),
+                                       self.pos[1] + d_vis * math.sin(self.yaw + b_vis))
+                        d_est, b_est, abs_dir = self._est()
+                        nav_visual_break = True
+                elif self._nav_seen_raw >= 3:
+                    self._nav_lost_raw += 1
+                    if self._nav_lost_raw >= 5 and self.nav_steps and self.nav_steps[0][0] == 'fwd':
+                        # Target vanished mid-forward nav: stop blind advance and let approach/relook handle it.
+                        nav_visual_break = True
+            if nav_visual_break:
+                self.nav_steps = []
+                self.stage = 'approach'
+                self.nav_done_tick = tick
+                self.rest_next = False
+                self.tracker.reset_for_approach()
+            elif self.nav_rest > 0:
                 self.nav_rest -= 1
                 cmd_src = 'nav_rest'
             elif self.nav_steps:
@@ -742,14 +772,20 @@ class ApproachServo:
                 a_scale = area_scale()
                 if whole:
                     self.clip_hold = 0
+                    self._clip_visual_creeps = 0
                     d_hat = D_STOP_M * math.sqrt((A_REF_PX * a_scale) / blob['A'])
                     d_use = d_hat
+                    self.posture = posture_for(d_use)
                 else:
                     # Rim-clipped or edge blob: its area under-states the box, so d_hat is not used. The tilt stays on the
                     # odometry distance (the schedule does not lift a clipped box: measured clipped at 0.33-0.38 m
                     # true at every tried posture), and the robot creeps forward on the drive record until whole.
                     d_use = d_est
-                self.posture = posture_for(d_use)
+                    if os.environ.get('UGRP_APPROACH_VISUAL_CLOSED_LOOP') == '1' and blob['y0'] <= 4 and blob['y1'] < 440:
+                        # Top-edge clipped only: keep the arm tilted down (never lift back up and oscillate 510<->628).
+                        pass
+                    else:
+                        self.posture = posture_for(d_use)
                 e_d = d_use - D_STOP_M
                 cy_ok = abs(cy - CY_REF_PX) <= 12.0
                 crit = whole and (abs(cx - CX_REF_PX) <= TOL_CX_PX
@@ -766,6 +802,21 @@ class ApproachServo:
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, K_FWD_S_PER_M * abs(e_d))))
                     elif not whole and d_est > CLIP_CREEP_STOP_M + dist_tol:
                         pulse = ('fwd', 1.0, PULSE_MAX_S)     # creep toward the box on the drive record
+                    elif not whole and os.environ.get('UGRP_APPROACH_VISUAL_CLOSED_LOOP') == '1' and self._clip_visual_creeps < 10:
+                        if blob['y0'] <= 4 and blob['y1'] < 440:
+                            # Top-edge clipped only -> cube is still slightly too far; step forward visually.
+                            self._clip_visual_creeps += 1
+                            self.clip_hold = 0
+                            pulse = ('fwd', 1.0, 0.08)
+                        elif blob['y1'] >= 474 and blob['y0'] > 20:
+                            # Bottom-edge clipped only -> cube is slightly too close; step back visually.
+                            self._clip_visual_creeps += 1
+                            self.clip_hold = 0
+                            pulse = ('fwd', -1.0, 0.07)
+                        else:
+                            self.clip_hold += 1
+                            if self.clip_hold > CLIP_HOLD_MAX:
+                                clip_exhausted = True
                     elif not whole:
                         self.clip_hold += 1                   # at the creep stop and still clipped
                         if self.clip_hold > CLIP_HOLD_MAX:

@@ -21,6 +21,7 @@ from .calibration import (
     APPROACH_DIST_TOL_M_DEFAULT,
     APPROACH_LAT_TOL_M_DEFAULT,
     APPROACH_POS_GATE_M_DEFAULT,
+    APPROACH_VISUAL_CLOSED_LOOP_DEFAULT,
     BLUE_V_MIN_DEFAULT,
     BODY_SAT_MIN_DEFAULT,
     DARK_V_MAX_DEFAULT,
@@ -134,6 +135,8 @@ class Sim2RealAdapter:
             env['UGRP_APPROACH_DIST_TOL_M'] = str(self.vision.approach_dist_tol_m)
         if self.vision.approach_pos_gate_m != APPROACH_POS_GATE_M_DEFAULT:
             env['UGRP_APPROACH_POS_GATE_M'] = str(self.vision.approach_pos_gate_m)
+        if self.vision.approach_visual_closed_loop != APPROACH_VISUAL_CLOSED_LOOP_DEFAULT:
+            env['UGRP_APPROACH_VISUAL_CLOSED_LOOP'] = '1' if self.vision.approach_visual_closed_loop else '0'
         if self.vision.face_align_wide_edge_m != FACE_ALIGN_WIDE_EDGE_M_DEFAULT:
             env['UGRP_FACE_ALIGN_WIDE_EDGE_M'] = str(self.vision.face_align_wide_edge_m)
         if self.vision.face_align_yaw_tol_deg != FACE_ALIGN_YAW_TOL_DEG_DEFAULT:
@@ -164,6 +167,7 @@ class Sim2RealAdapter:
             'UGRP_APPROACH_LAT_TOL_M',
             'UGRP_APPROACH_DIST_TOL_M',
             'UGRP_APPROACH_POS_GATE_M',
+            'UGRP_APPROACH_VISUAL_CLOSED_LOOP',
             'UGRP_FACE_ALIGN_WIDE_EDGE_M',
             'UGRP_FACE_ALIGN_YAW_TOL_DEG',
         )
