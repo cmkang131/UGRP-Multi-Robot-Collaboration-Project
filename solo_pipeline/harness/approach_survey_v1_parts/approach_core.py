@@ -41,12 +41,14 @@ A_HI_PX = 21947.0
 D_STOP_M = 0.20
 K_BEARING_PX_PER_RAD = 680.5
 AREA_SCALE_ENV = 'UGRP_APPROACH_AREA_SCALE'
-# Opt-in near-range distance from the floor contact of the blob's lower edge (default off).
-# Env UGRP_APPROACH_CONTACT_TARGET_M = floor-contact range (m) at which ACT takes over.
-# Basis (real ugrp1, 2026-12-04): near the cube its lit top face washes out, so the area under-states
-# size: e2e-08 end A=26.8k says 0.214 m (too far) while the contact says 0.156 m; the successful
-# ACT start (act-only-01) projects to 0.172-0.174 m with the hold posture (ugrp1 target 0.173);
-# the failed e2e-05 handover was 0.20-0.22 m.
+# Opt-in near-range distance from the floor point under the blob's lowest pixel (default off).
+# Env UGRP_APPROACH_CONTACT_TARGET_M = that floor range (m) at which ACT takes over.
+# Basis (real ugrp1, 2026-12-04, lowest-pixel ray projected with the hold posture):
+#   successful ACT start act-only-01 0.145 m (4 frames); failed handovers e2e-05 0.170 m,
+#   e2e-09 0.158 m; e2e-08 end 0.125 m. The lit top face washes out near the cube, so the
+#   area is not used here (e2e-08 end area said 0.214 m). The earlier endpoint-median contact
+#   (measure_contact) read 0.173 m for both act-only-01 and the 1.3 cm farther e2e-09 stop,
+#   because a slightly rotated cube moves its side endpoints, so the lowest pixel is used.
 # Contact mode holds the handover posture (no tilt change) inside CONTACT_NEAR_M so the projection
 # uses a settled posture, and needs CONTACT_SETTLE_TICKS ticks of that posture (camera/servo lag:
 # act-only-01 frames trail the issued arm command by about 4 ticks).
@@ -828,8 +830,12 @@ class ApproachServo:
                         self.posture = hold
                         self.contact_m = None
                         if self._contact_hold >= CONTACT_SETTLE_TICKS and 'bottom_pixels' in blob:
-                            c = _ground_projection().measure_contact(blob, hold)
-                            if c is not None and all(math.isfinite(v) for v in c):
+                            bp = np.asarray(blob['bottom_pixels'], dtype=float)
+                            ymax = bp[:, 1].max()
+                            low = bp[bp[:, 1] >= ymax - 2]
+                            uv = np.array([[float(np.median(low[:, 0])), float(ymax)]])
+                            c = _ground_projection().project_pixels(uv, hold)[0]
+                            if ymax < 478 and all(math.isfinite(v) for v in c):
                                 self.contact_m = math.hypot(c[0], c[1])
                                 d_hat = D_STOP_M + (self.contact_m - c_target)
                                 d_use = d_hat
