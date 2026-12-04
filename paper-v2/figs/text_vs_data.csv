@@ -1,0 +1,55 @@
+where,claim,text_value,data_value,status,note,snapshot
+4.1 표 tab:leader-size,Super 3대 팀장,12/12,12/12,match,,2026-11-30 21:36
+4.1 표 tab:leader-size,Super 6대 팀장,10/12,10/12,match,,2026-11-30 21:36
+4.1 표 tab:leader-size,Super 9대 팀장,8/12,8/12,match,,2026-11-30 21:36
+4.1 표 tab:leader-size,Super 12대 팀장,3/12,3/12,match,,2026-11-30 21:36
+4.1 표 tab:leader-size,Ultra 3대 팀장,측정 안 함,12/12,mismatch,rd1-ultra-1x3-CMAS has finished rows; the text says not measured,2026-11-30 21:36
+4.1 표 tab:leader-size,Ultra 6대 팀장,12/12,12/12,match,,2026-11-30 21:36
+4.1 표 tab:leader-size,Ultra 9대 팀장,9/11,9/12,mismatch,planned 12,2026-11-30 21:36
+4.1 표 tab:leader-size,Ultra 12대 팀장,1/12,1/12,match,,2026-11-30 21:36
+4.1 표 tab:leader-size,Gemma 31B 3/6/9/12대 팀장,"12/12, 12/12, 12/12, 10/12","12/12, 12/12, 12/12, 10/12",match,,2026-11-30 21:36
+4.1 표 tab:twelve,Super 12대 팀장/3대씩/로봇별,"3/12, 12/12, 12/12","3/12, 12/12, 12/12",match,,2026-11-30 21:36
+4.1 표 tab:twelve,Ultra 12대 팀장/3대씩/로봇별,"1/12, 9/9, 3/3","1/12, 12/12, 12/12",mismatch,GROUP and OWN here are the rd1-ultra-4x3 folders,2026-11-30 21:36
+4.1 표 tab:twelve,Gemma 26B 12대 팀장/3대씩/로봇별,"8/12, 10/10, 9/9","8/12, 11/11, 11/11",mismatch,,2026-11-30 21:36
+4.1 표 tab:twelve,Gemma 31B 12대 팀장/3대씩/로봇별,"10/12, 10/10, 4/4","10/12, 12/12, 12/12",mismatch,,2026-11-30 21:36
+4.1 표 tab:twelve,Bolt 12대 팀장/3대씩/로봇별,"3/12, 5/6, 3/3","3/12, 10/12, 12/12",mismatch,,2026-11-30 21:36
+4.1 표 tab:supermaps,지도 12-29 팀장 16k,5/18,5/18,match,,2026-11-30 21:36
+4.1 표 tab:supermaps,지도 12-29 3대씩 나누기,7/7,17/18,mismatch,text says only 7 finished at the time,2026-11-30 21:36
+4.1 표 tab:supermaps,지도 0-29 누적 팀장 16k,8/30,8/30,match,,2026-11-30 21:36
+4.1 표 tab:supermaps,지도 0-29 누적 3대씩 나누기,19/19,29/30,mismatch,,2026-11-30 21:36
+4.1 표 tab:supermaps,지도 30-41 팀장 16k,3/12,3/12,match,,2026-11-30 21:36
+4.1 표 tab:supermaps,지도 30-41 팀장 32k,12/12,12/12,match,,2026-11-30 21:36
+4.1 표 tab:supermaps,지도 30-41 3대씩 나누기,10/10,12/12,mismatch,,2026-11-30 21:36
+4.2 본문,3대 팀장 호출 출력 중앙값,5.6k,5.6k,match,,2026-11-30 21:36
+4.2 본문,3대 팀장 잘림,4%,4%,match,,2026-11-30 21:36
+4.2 본문,6대 팀장 잘림,60%,60%,match,,2026-11-30 21:36
+4.2 본문,9대 팀장 잘림,65%,65%,match,,2026-11-30 21:36
+4.2 본문,12대 팀장 잘림 (호출 427회),84%,84%,match,attempts 427 (maps 0-29),2026-11-30 21:36
+4.2 본문,12대 팀장 호출 수,427,427,match,,2026-11-30 21:36
+4.2 표 tab:trunc,Super 12대 잘림 (표; 본문 84%와 같은 양),85%,84%,mismatch,"pooled maps 0-29 (427 attempts). 85% reproduces only with rd1 alone (157 attempts, 85%)",2026-11-30 21:36
+4.2 표 tab:trunc,Ultra 12대 잘림 (표),97%,97%,match,attempts 116,2026-11-30 21:36
+4.2 표 tab:trunc,Gemma 26B 12대 잘림 (표),5%,5%,match,attempts 484,2026-11-30 21:36
+4.2 표 tab:trunc,Gemma 31B 12대 잘림 (표),0%,0%,match,attempts 145,2026-11-30 21:36
+4.2 본문,12대 블록장 잘림 (3대씩 나누기),37%,"40% (rd1 only, 766 attempts); 36% (rd1+rd1m, 1715 attempts)",mismatch,,2026-11-30 21:36
+4.4 본문 (주입),주입 판: 전원 정지,3/6,3/6,match,,2026-11-30 21:36
+4.4 본문 (주입),주입 판: 블록만 멈춤 (기준),6/6,6/6,match,,2026-11-30 21:36
+4.4 본문 (자연),자연 실패 판: 전원 정지,4/9,6/12,mismatch,folder counts are all 12 maps; a 9-episode subset rule is not in the text or the folder,2026-11-30 21:36
+4.4 본문 (자연),자연 실패 판: 블록만 멈춤 (기준),7/7,12/12,mismatch,same note,2026-11-30 21:36
+4.4 본문,팀장+확인 12대,1/10,1/11,mismatch,"folder planned 12, finished rows shown",2026-11-30 21:36
+4.5 표 tab:costs,성공당 출력 토큰 팀장 16k,818k,818k,match,successes 3/12,2026-11-30 21:36
+4.5 표 tab:costs,성공당 출력 토큰 팀장 24k,180k,180k,match,successes 12/12,2026-11-30 21:36
+4.5 표 tab:costs,성공당 출력 토큰 팀장 32k,151k,151k,match,successes 12/12,2026-11-30 21:36
+4.5 표 tab:costs,성공당 출력 토큰 생각 예산 8k,149k,149k,match,successes 12/12,2026-11-30 21:36
+4.5 표 tab:costs,성공당 출력 토큰 한 걸음 계획,196k,196k,match,successes 12/12,2026-11-30 21:36
+4.5 표 tab:costs,성공당 출력 토큰 3대씩 나누기,736k,736k,match,successes 12/12,2026-11-30 21:36
+4.5 표 tab:costs,성공당 출력 토큰 로봇별 작성,950k,950k,match,successes 12/12,2026-11-30 21:36
+4.5 표 tab:costs,성공 팀장 16k,3/12,3/12,match,,2026-11-30 21:36
+4.5 표 tab:costs,성공 팀장 24k,12/12,12/12,match,,2026-11-30 21:36
+4.5 표 tab:costs,성공 팀장 32k,12/12,12/12,match,,2026-11-30 21:36
+4.5 표 tab:costs,성공 생각 예산 8k,12/12,12/12,match,,2026-11-30 21:36
+4.5 표 tab:costs,성공 한 걸음 계획,12/12,12/12,match,,2026-11-30 21:36
+4.5 표 tab:costs,성공 3대씩 나누기,12/12,12/12,match,,2026-11-30 21:36
+4.5 표 tab:costs,성공 로봇별 작성,12/12,12/12,match,,2026-11-30 21:36
+4.5 표 tab:costs,팀장 8k 성공 (rdo8),0/12,0/12,match,,2026-11-30 21:36
+초록,32k 팀장 12대 성공,12/12,12/12,match,,2026-11-30 21:36
+초록,3대씩 나누기 12대 성공 (지도 0-11 짝),12/12,12/12,match,,2026-11-30 21:36
