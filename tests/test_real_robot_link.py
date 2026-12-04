@@ -1240,3 +1240,43 @@ def test_approach_visual_closed_loop_nav_brake_and_edge_clip_creep():
         assert row_b['wheels'][0] < -0.30  # stepped backward to clear bottom-clipped cube
 
 
+
+
+def test_handover_prewarm_holds_still_then_restarts_act_history(monkeypatch):
+    cv2 = pytest.importorskip('cv2')
+    import numpy as np
+    from real_robot.pick_brain import ACT_HANDOVER_PWM, HANDOVER_HOLD_TICKS, PickBrain
+    from harness import grasp_act_contract as c
+
+    img = np.full((480, 640, 3), (90, 90, 90), dtype=np.uint8)
+    img[200:300, 240:340] = (30, 20, 235)
+    ok, enc = cv2.imencode('.jpg', img)
+    assert ok
+    jpg = enc.tobytes()
+    row = c.command({'t': 0.0, 'wheels': [0.0] * 4, 'duration_s': [0.0] * 4, 'pwm': dict(ACT_HANDOVER_PWM)})
+    vec = c.encode_action(row, done=False)
+
+    def predict(obs, jpegs):
+        return [list(vec) for _ in range(c.CHUNK)]
+
+    for env_on in (False, True):
+        if env_on:
+            monkeypatch.setenv('UGRP_HANDOVER_PREWARM', '1')
+        else:
+            monkeypatch.delenv('UGRP_HANDOVER_PREWARM', raising=False)
+        brain = PickBrain(predict, kind='red')
+        brain.begin(0.0)
+        brain.approach.arrived = True
+        brain.approach.reason = 'arrived'
+        brain.approach.approach_seconds = lambda: 33.0
+        sources = []
+        for tick in range(1, HANDOVER_HOLD_TICKS + 4):
+            val, src = brain.step(jpg, round(tick * 0.1, 4))
+            sources.append(src)
+        if not env_on:
+            assert sources[0] == 'act'                      # default: ACT starts at once (unchanged)
+        else:
+            assert sources[:HANDOVER_HOLD_TICKS] == ['code'] * HANDOVER_HOLD_TICKS
+            assert sources[HANDOVER_HOLD_TICKS:] == ['act'] * 3
+            assert brain.rule_state['act_clock']['approach_s'] == 15.0   # same clock as --act-only
+            assert len(brain.history.frames) >= 16

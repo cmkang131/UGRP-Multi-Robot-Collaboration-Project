@@ -48,6 +48,7 @@ APPROACH_POS_GATE_M_DEFAULT = 0.25
 APPROACH_VISUAL_CLOSED_LOOP_DEFAULT = False
 SURVEY_SIZE_RATIO_MIN_DEFAULT = 0.0  # 0 = off
 APPROACH_CONTACT_TARGET_M_DEFAULT = 0.0  # 0 = off
+HANDOVER_PREWARM_DEFAULT = False
 FACE_ALIGN_WIDE_EDGE_M_DEFAULT = 0.039
 FACE_ALIGN_YAW_TOL_DEG_DEFAULT = 4.0
 
@@ -105,6 +106,7 @@ class VisionConfig:
     area_scale: float = 1.0
     survey_size_ratio_min: float = SURVEY_SIZE_RATIO_MIN_DEFAULT
     approach_contact_target_m: float = APPROACH_CONTACT_TARGET_M_DEFAULT
+    handover_prewarm: bool = HANDOVER_PREWARM_DEFAULT
     camera_pitch_offset_deg: float = 0.0
 
 
@@ -275,7 +277,7 @@ def _parse_vision(raw) -> VisionConfig:
         'approach_visual_closed_loop',
         'face_align_wide_edge_m', 'face_align_yaw_tol_deg',
         'area_scale', 'camera_pitch_offset_deg', 'survey_size_ratio_min',
-        'approach_contact_target_m',
+        'approach_contact_target_m', 'handover_prewarm',
     }
     unknown = set(raw) - allowed
     if unknown:
@@ -352,6 +354,9 @@ def _parse_vision(raw) -> VisionConfig:
     act_m = _finite('vision.approach_contact_target_m', raw.get('approach_contact_target_m', APPROACH_CONTACT_TARGET_M_DEFAULT))
     if act_m != 0.0 and not 0.05 <= act_m <= 0.40:
         raise ValueError(f'vision.approach_contact_target_m must be 0 (off) or in [0.05, 0.40], got {act_m}')
+    hpw = raw.get('handover_prewarm', HANDOVER_PREWARM_DEFAULT)
+    if type(hpw) is not bool:
+        raise ValueError(f'vision.handover_prewarm must be a boolean, got {hpw!r}')
     cp = _finite('vision.camera_pitch_offset_deg', raw.get('camera_pitch_offset_deg', 0.0))
     return VisionConfig(
         red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_v_min=rvm,
@@ -362,7 +367,7 @@ def _parse_vision(raw) -> VisionConfig:
         approach_visual_closed_loop=avcl,
         face_align_wide_edge_m=fa_wide, face_align_yaw_tol_deg=fa_yaw,
         area_scale=asc, camera_pitch_offset_deg=cp, survey_size_ratio_min=ssr,
-        approach_contact_target_m=act_m,
+        approach_contact_target_m=act_m, handover_prewarm=hpw,
     )
 
 
