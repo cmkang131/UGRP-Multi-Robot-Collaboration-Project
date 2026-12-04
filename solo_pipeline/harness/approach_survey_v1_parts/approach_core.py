@@ -59,6 +59,16 @@ CONTACT_SETTLE_TICKS = 5
 # that posture the top image row projects to 0.266 m and row 20 to 0.256 m, so a cube at <= 0.25 m keeps its lowest
 # pixel in view; in the 568/2471 posture of e2e-11 the 0.145 m target falls on row ~450, at the fisheye rim (~460).
 CONTACT_HOLD_VIEW_M = 0.25
+# After a commanded tilt step of at least TILT_JUMP_PWM (servo 3), the box jumps in the image by far more than the
+# 120 px track gate, and the nearest-pixel association then locks onto floor glare left near the old position
+# (e2e-12: 734->546 at tick 224, the cube went from row ~430 to the top, the track moved to glare blobs of
+# 100-900 px at row ~470 and 18 lateral pulses chased them until the cube left the view). In contact mode the
+# track is re-anchored to the largest gated blob for REANCHOR_TICKS after such a step. Basis: per-tick tilt changes
+# of the normal schedule are <= 29 PWM (e2e-08..12 approach ticks; steps of >= 30 are relook/clip jumps); frames
+# trail commands by about 4 ticks (act-only-01), so the window is CONTACT_SETTLE_TICKS + 1; near the cube it is
+# the largest red blob (e2e-11/12 near frames: cube 5,000-18,700 px, glare <= 1,900 px).
+TILT_JUMP_PWM = 40
+REANCHOR_TICKS = CONTACT_SETTLE_TICKS + 1
 _GP = None
 
 
@@ -618,6 +628,8 @@ class ApproachServo:
         self._posture_run = 0         # ticks the commanded posture has been unchanged
         self._prev_posture = None
         self._still_run = 0           # ticks since the last drive pulse
+        self._reanchor_left = 0       # opt-in contact mode: ticks left to re-anchor the track after a tilt step
+        self.reanchors = 0
 
     def _odo(self, kind, sgn, secs):
         if kind == 'fwd':
@@ -756,6 +768,12 @@ class ApproachServo:
                 comps.append(b)
             else:
                 self.gate_rejected += 1
+        if self._reanchor_left > 0:
+            self._reanchor_left -= 1
+            if comps and self.tracker.track is not None:
+                big = max(comps, key=lambda b: b['A'])
+                self.tracker.track = dict(self.tracker.track, cx=big['cx'], cy=big['cy'])
+                self.reanchors += 1
         state, blob = self.tracker.update(comps, tick, b_est, sector=(d_est >= RELOOK_DIST_M))
         crit = False
         pulse = None                 # (kind, sign, seconds) or None for rest/hold
@@ -967,6 +985,9 @@ class ApproachServo:
         idle_tracked = (self.stage == 'approach' and state in ('acquired', 'tracked') and blob is not None
                         and _is_whole(blob) and pulse is None)
         self.settled_run = self.settled_run + 1 if idle_tracked else 0
+        if (contact_target_m() is not None and self._prev_posture is not None
+                and abs(self.posture[3] - self._prev_posture[3]) >= TILT_JUMP_PWM):
+            self._reanchor_left = REANCHOR_TICKS
         self._posture_run = self._posture_run + 1 if self.posture == self._prev_posture else 0
         self._prev_posture = dict(self.posture)
         self._still_run = 0 if pulse is not None else self._still_run + 1
@@ -1029,6 +1050,7 @@ class ApproachServo:
                                'relook_d_m': list(RELOOK_D_M), 'relook_dist_m': RELOOK_DIST_M,
                                'pos_gate_m': POS_GATE_M, 'clip_creep_stop_m': CLIP_CREEP_STOP_M,
                                'clip_hold_max': CLIP_HOLD_MAX, 'creep_lost_max_m': CREEP_LOST_MAX_M,
+                               'reanchors': self.reanchors,
                                'relook_reset_run': RELOOK_RESET_RUN},
                 'odometry_end': [round(self.pos[0], 4), round(self.pos[1], 4), round(self.yaw, 4)],
                 'tracking': {'acquisitions': tr.acquisitions, 'reacquisitions': tr.reacquisitions,

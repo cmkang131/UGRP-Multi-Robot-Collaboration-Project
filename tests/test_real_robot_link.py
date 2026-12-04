@@ -1240,6 +1240,24 @@ def test_approach_visual_closed_loop_nav_brake_and_edge_clip_creep():
         assert ap_top.trace[fwd[0]]['contact_m'] > adapter.vision.approach_contact_target_m
         assert ap_top.clip_hold == 0
 
+    # 3. Contact mode: after a tilt step the track is re-anchored to the largest gated blob, not to small glare
+    #    left near the old image position (e2e-12).
+    two_jpg_img = np.full((480, 640, 3), (90, 90, 90), dtype=np.uint8)
+    two_jpg_img[0:130, 220:340] = (30, 20, 235)      # cube, top-clipped after the tilt step
+    two_jpg_img[455:468, 300:315] = (30, 20, 235)    # small glare blob near the old track position
+    ok, enc = cv2.imencode('.jpg', two_jpg_img)
+    assert ok
+    with adapter.vision_context():
+        ap_re = ac.ApproachServo('red', c, hint_near)
+        ap_re.stage = 'approach'
+        ap_re.nav_steps = []
+        ap_re.step(make_jpg((230, 340, 350, 470)), 0.0)     # track the cube near the bottom
+        ap_re.posture = {**ap_re.posture, 3: ap_re.posture[3] - ac.TILT_JUMP_PWM - 10}
+        ap_re._reanchor_left = ac.REANCHOR_TICKS
+        ap_re.step(enc.tobytes(), 0.1)
+        assert ap_re.trace[-1]['A'] > 5000 and ap_re.trace[-1]['cy'] < 100
+        assert ap_re.reanchors == 1
+
         ap_bot = ac.ApproachServo('red', c, hint_near)
         ap_bot.stage = 'approach'
         ap_bot.nav_steps = []

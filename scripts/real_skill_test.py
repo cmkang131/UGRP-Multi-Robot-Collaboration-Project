@@ -320,6 +320,10 @@ def _run_with_adapter(a, adapter):
                 held = (sim_lift(truth_rows) or {}).get('box') if needs_pick else None
                 summary['eval_only'] = sim_sign(truth_rows, a.sign, held)
         (out / 'summary.json').write_text(json.dumps(summary, indent=1, default=str))
+        # Per-tick approach trace (state, blob, posture, contact range, pulse), named by the record's trace_file.
+        trace = getattr(brain.approach, 'trace', None)
+        if trace:
+            (out / 'approach-trace.json').write_text(json.dumps(trace, default=str))
     print(json.dumps({k: summary.get(k) for k in ('test', 'finished', 'abort_reason', 'eval_only', 'wall_s')}, default=str))
 
 
