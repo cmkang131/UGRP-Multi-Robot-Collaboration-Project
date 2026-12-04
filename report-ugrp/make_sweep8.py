@@ -9,6 +9,7 @@ fm.fontManager.addfont("/usr/share/fonts/truetype/nanum/NanumGothic.ttf")
 plt.rcParams.update({"font.family": "NanumGothic", "font.size": 8, "axes.unicode_minus": False, "pdf.fonttype": 42,
                      "axes.spines.top": False, "axes.spines.right": False})
 SRC, OUT = sys.argv[1], sys.argv[2]
+ST30 = sys.argv[3] if len(sys.argv) > 3 else None  # optional per_episode_stall30 CSV: leader overlay
 SC = {"CMAS": ("팀장 구조", "#257DE0", "o"), "GROUP": ("3대씩 나누기", "#F47230", "s"), "OWN": ("로봇별 작성", "#00B894", "^")}
 A = collections.defaultdict(list)
 for r in csv.DictReader(open(SRC)):
@@ -38,6 +39,17 @@ for i, (S, lab) in enumerate([("16k", "")]):
     axs[i, 0].set_ylabel("성공률"); axs[i, 0].set_ylim(-0.03, 1.05); None
     axs[i, 1].set_ylabel("성공 판당 출력 토큰(천)"); axs[i, 2].set_ylabel("판당 호출 수(중앙값)")
     axs[i, 2].axhline(150, color="#999", lw=0.6, ls="--"); axs[i, 2].text(3, 153, "판당 150회", fontsize=6, color="#777")
+if ST30:
+    B = collections.defaultdict(list)
+    for r in csv.DictReader(open(ST30)):
+        if r["structure"] == "CMAS" and r["setting"] == "16k":
+            B[int(r["robots"])].append((r["success"] == "True", int(r["output_tokens"]), int(r["api_calls"])))
+    Ns = sorted(B); X = [n - 0.3 for n in Ns]
+    ps = [wil(sum(e[0] for e in B[n]), len(B[n])) for n in Ns]
+    axs[0, 0].errorbar(X, [p[0] for p in ps], yerr=[[max(0, p[0] - p[1]) for p in ps], [max(0, p[2] - p[0]) for p in ps]],
+                       color="#257DE0", marker="o", mfc="white", ms=3.5, lw=1, ls="--", capsize=1.5, label="팀장 구조(멈춤 30번까지)")
+    axs[0, 1].plot(X, [sum(e[1] for e in B[n]) / max(1, sum(e[0] for e in B[n])) / 1000 for n in Ns], color="#257DE0", marker="o", mfc="white", ms=3.5, lw=1, ls="--")
+    axs[0, 2].plot(X, [statistics.median(e[2] for e in B[n]) for n in Ns], color="#257DE0", marker="o", mfc="white", ms=3.5, lw=1, ls="--")
 for ax in axs.flat: ax.set_xticks([3, 6, 9, 12, 15, 18]); ax.grid(color="#E3E5E8", lw=0.5)
 for ax in axs[0]: ax.set_xlabel("로봇 수")
 axs[0, 0].legend(fontsize=6.5, frameon=False, loc="lower left")

@@ -54,9 +54,9 @@ def decide(D, N, key, lim):
     return ch + ("" if len(cand) == 1 else "~"), cnt, npair
 
 
-SETS = [("16k", "")]
+SETS = [("16k", "(a) 멈춘 라운드 3번 연속이면 판 종료"), ("st30", "(b) 멈춘 라운드 30번까지 기다림")]
 Ns = [3, 6, 9, 12, 15, 18]
-fig, axs = plt.subplots(1, 1, figsize=(5.2, 3.3)); axs = [axs]
+fig, axs = plt.subplots(1, 2, figsize=(7.0, 3.3), sharey=True)
 rows_out = []
 for ax, (S, title) in zip(axs, SETS):
     for y, (lname, key, lim) in enumerate(LIMITS):
@@ -69,14 +69,14 @@ for ax, (S, title) in zip(axs, SETS):
             if lab not in ("none",):
                 s = lab.rstrip("~") if lab not in ("hold", "low") else None
                 txt = cnt[s] if s else ""
-                if txt and key is None and N == 15: txt += "†"
+                if txt and key is None and N == 15 and s != "CMAS": txt += "†"
                 hat = 0 < npair < 8
                 ax.text(x, y, txt, ha="center", va="center", fontsize=6,
                         color="white" if (s and not lab.endswith("~") and not hat) else "#333",
                         bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85) if hat and txt else None)
     for yy in (0.5, 3.5, 6.5): ax.axhline(yy, color="#555", lw=0.6)
     ax.set_xlim(-0.5, len(Ns) - 0.5); ax.set_ylim(len(LIMITS) - 0.5, -0.5)
-    ax.set_xticks(range(len(Ns))); ax.set_xticklabels([f"{N}대" for N in Ns])
+    ax.set_xticks(range(len(Ns))); ax.set_xticklabels([f"{N}대" + ("*" if S == "st30" and N in (6, 9) else "") for N in Ns])
     ax.tick_params(length=0); [sp.set_visible(False) for sp in ax.spines.values()]
     ax.set_xlabel("로봇 수"); ax.set_title(title, fontsize=8, loc="left")
 axs[0].set_yticks(range(len(LIMITS))); axs[0].set_yticklabels([l[0] for l in LIMITS])
@@ -85,7 +85,7 @@ h += [Patch(color=LIGHT[s], label=f"{NAME[s]}: 차이 없어 호출 적은 쪽")
 h += [Patch(color="#BBBBBB", label="판정 보류(지도 수 부족)"), Patch(color="#EEEEEE", label="추천 없음(절반 미만 성공)")]
 if any(0 < r[4] < 8 and r[3] not in ("none", "hold", "low") for r in rows_out):
     h.append(Patch(facecolor="white", edgecolor="#999", hatch="////", label="짝 지도 8개 미만(예비)"))
-fig.legend(handles=h, fontsize=7, frameon=False, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.27))
+fig.legend(handles=h, fontsize=7, frameon=False, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.2))
 fig.tight_layout(w_pad=0.8)
 fig.savefig(os.path.join(OUT, "fig10_limits.pdf"), bbox_inches="tight")
 fig.savefig(os.path.join(OUT, "fig10_limits.png"), bbox_inches="tight", dpi=150)
