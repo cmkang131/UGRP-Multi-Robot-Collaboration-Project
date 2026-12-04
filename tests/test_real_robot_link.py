@@ -1230,8 +1230,15 @@ def test_approach_visual_closed_loop_nav_brake_and_edge_clip_creep():
         ap_top = ac.ApproachServo('red', c, hint_near)
         ap_top.stage = 'approach'
         ap_top.nav_steps = []
-        row = ap_top.step(top_clip_jpg, 0.0)
-        assert row['wheels'][0] > 0.30  # stepped forward to bring top-clipped cube into view
+        # Contact mode (on in ugrp1.json) first holds still until the view settles, then measures the floor
+        # range of the lowest pixel of the top-clipped blob and steps forward on that range.
+        rows = [ap_top.step(top_clip_jpg, 0.1 * k) for k in range(12)]
+        assert all(r['wheels'][0] == 0.0 for r in rows[:ac.CONTACT_SETTLE_TICKS])
+        fwd = [k for k, r in enumerate(rows) if r['wheels'][0] > 0.30]
+        assert fwd, 'top-clipped cube with a visible bottom must be approached on its measured range'
+        assert ap_top.trace[fwd[0]]['contact_m'] is not None
+        assert ap_top.trace[fwd[0]]['contact_m'] > adapter.vision.approach_contact_target_m
+        assert ap_top.clip_hold == 0
 
         ap_bot = ac.ApproachServo('red', c, hint_near)
         ap_bot.stage = 'approach'

@@ -55,6 +55,10 @@ AREA_SCALE_ENV = 'UGRP_APPROACH_AREA_SCALE'
 CONTACT_TARGET_ENV = 'UGRP_APPROACH_CONTACT_TARGET_M'
 CONTACT_NEAR_M = 0.30
 CONTACT_SETTLE_TICKS = 5
+# A measured contact range at or below CONTACT_HOLD_VIEW_M switches to the handover posture (500, 2500). Basis: in
+# that posture the top image row projects to 0.266 m and row 20 to 0.256 m, so a cube at <= 0.25 m keeps its lowest
+# pixel in view; in the 568/2471 posture of e2e-11 the 0.145 m target falls on row ~450, at the fisheye rim (~460).
+CONTACT_HOLD_VIEW_M = 0.25
 _GP = None
 
 
@@ -608,8 +612,12 @@ class ApproachServo:
         self._nav_seen_raw = 0        # opt-in visual closed-loop nav watchdog
         self._nav_lost_raw = 0
         self._clip_visual_creeps = 0  # opt-in near-range top/bottom clip visual correction counter
-        self._contact_hold = 0        # opt-in contact mode: ticks the handover posture has been held
         self.contact_m = None         # opt-in contact mode: last floor-contact range (m)
+        self._contact_near = False    # opt-in contact mode: a settled contact range has been <= CONTACT_HOLD_VIEW_M
+        self._near_posture = None     # opt-in contact mode: handover tilt held from the first near tick on
+        self._posture_run = 0         # ticks the commanded posture has been unchanged
+        self._prev_posture = None
+        self._still_run = 0           # ticks since the last drive pulse
 
     def _odo(self, kind, sgn, secs):
         if kind == 'fwd':
@@ -819,30 +827,29 @@ class ApproachServo:
                 a_scale = area_scale()
                 c_target = contact_target_m()
                 contact_ok = False
+                # Contact mode: a blob cut only by the top edge (bottom row inside the image) still shows its lowest
+                # pixel, so its floor range is measurable (e2e-11: held at 568/2471 with the cube top-clipped at
+                # rows 0-120, lowest-pixel range 0.265 m, and stopped by the clip-hold limit, 13 cm short).
+                top_only = (c_target is not None and not whole and blob['y0'] <= 4 and blob['y1'] < 440
+                            and blob['x0'] > 1 and blob['x1'] < 638 and 'bottom_pixels' in blob)
                 if whole:
                     self.clip_hold = 0
                     self._clip_visual_creeps = 0
                     d_hat = D_STOP_M * math.sqrt((A_REF_PX * a_scale) / blob['A'])
                     d_use = d_hat
-                    if c_target is not None and d_hat <= CONTACT_NEAR_M:
-                        hold = posture_for(D_STOP_M)
-                        self._contact_hold = self._contact_hold + 1 if self.posture == hold else 0
-                        self.posture = hold
-                        self.contact_m = None
-                        if self._contact_hold >= CONTACT_SETTLE_TICKS and 'bottom_pixels' in blob:
-                            bp = np.asarray(blob['bottom_pixels'], dtype=float)
-                            ymax = bp[:, 1].max()
-                            low = bp[bp[:, 1] >= ymax - 2]
-                            uv = np.array([[float(np.median(low[:, 0])), float(ymax)]])
-                            c = _ground_projection().project_pixels(uv, hold)[0]
-                            if ymax < 478 and all(math.isfinite(v) for v in c):
-                                self.contact_m = math.hypot(c[0], c[1])
-                                d_hat = D_STOP_M + (self.contact_m - c_target)
-                                d_use = d_hat
-                                contact_ok = True
+                    if c_target is not None and (self._contact_near or d_hat <= CONTACT_NEAR_M):
+                        if self._near_posture is None:
+                            self._near_posture = posture_for(D_STOP_M)
+                        self.posture = dict(self._near_posture)
                     else:
-                        self._contact_hold = 0
                         self.posture = posture_for(d_use)
+                elif top_only:
+                    # Keep the tilt (re-tilting moves the cube out of view; e2e-11 frames 426-432). Inside the
+                    # near range the handover posture is kept.
+                    self.clip_hold = 0
+                    d_use = d_est
+                    if self._near_posture is not None:
+                        self.posture = dict(self._near_posture)
                 else:
                     # Rim-clipped or edge blob: its area under-states the box, so d_hat is not used. The tilt stays on the
                     # odometry distance (the schedule does not lift a clipped box: measured clipped at 0.33-0.38 m
@@ -853,6 +860,28 @@ class ApproachServo:
                         pass
                     else:
                         self.posture = posture_for(d_use)
+                contact_tried = False
+                if c_target is not None and (whole or top_only):
+                    # Measure only on a settled view: posture unchanged and no drive pulse for CONTACT_SETTLE_TICKS
+                    # (frames trail commands by about 4 ticks, act-only-01; e2e-11 frame 430 projected with the new
+                    # posture read 0.142 m while the cube was still at 0.264 m in the old view).
+                    self.contact_m = None
+                    if (self.posture == self._prev_posture and self._posture_run >= CONTACT_SETTLE_TICKS
+                            and self._still_run >= CONTACT_SETTLE_TICKS):
+                        contact_tried = True
+                        bp = np.asarray(blob['bottom_pixels'], dtype=float)
+                        ymax = bp[:, 1].max()
+                        low = bp[bp[:, 1] >= ymax - 2]
+                        uv = np.array([[float(np.median(low[:, 0])), float(ymax)]])
+                        c = _ground_projection().project_pixels(uv, self.posture)[0]
+                        if ymax < 478 and all(math.isfinite(v) for v in c):
+                            self.contact_m = math.hypot(c[0], c[1])
+                            d_hat = D_STOP_M + (self.contact_m - c_target)
+                            d_use = d_hat
+                            contact_ok = True
+                            if self.contact_m <= CONTACT_HOLD_VIEW_M and not self._contact_near:
+                                self._contact_near = True
+                                self._near_posture = posture_for(D_STOP_M)
                 e_d = d_use - D_STOP_M
                 cy_ok = abs(cy - CY_REF_PX) <= 12.0
                 if c_target is not None:
@@ -869,9 +898,11 @@ class ApproachServo:
                     if abs(lat) > lat_tol:            # keep bearing 0 by lateral pulses (heading unchanged)
                         pulse = ('lat', 1.0 if lat > 0 else -1.0,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, abs(lat) / LAT_M_PER_PULSE)))
-                    elif whole and c_target is not None and d_hat is not None and d_hat <= CONTACT_NEAR_M and not contact_ok:
-                        pulse = None              # contact mode: hold still until the handover posture settles
-                    elif whole and abs(e_d) > dist_tol:
+                    elif (c_target is not None and not contact_ok and
+                          ((whole and (self._contact_near or (d_hat is not None and d_hat <= CONTACT_NEAR_M)))
+                           or (top_only and not contact_tried))):
+                        pulse = None              # contact mode: hold still until the view settles, then measure
+                    elif (whole or contact_ok) and abs(e_d) > dist_tol:
                         pulse = ('fwd', 1.0 if e_d > 0 else -1.0,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, K_FWD_S_PER_M * abs(e_d))))
                     elif not whole and d_est > CLIP_CREEP_STOP_M + dist_tol:
@@ -936,6 +967,9 @@ class ApproachServo:
         idle_tracked = (self.stage == 'approach' and state in ('acquired', 'tracked') and blob is not None
                         and _is_whole(blob) and pulse is None)
         self.settled_run = self.settled_run + 1 if idle_tracked else 0
+        self._posture_run = self._posture_run + 1 if self.posture == self._prev_posture else 0
+        self._prev_posture = dict(self.posture)
+        self._still_run = 0 if pulse is not None else self._still_run + 1
         self.still = self.still + 1 if (self.stage == 'approach' and crit and pulse is None) else 0
         self.trace.append({'tick': tick, 't': round(now, 3), 'stage': self.stage, 'state': state,
                            'n_blobs': len(raw), 'n_gated': len(comps),
