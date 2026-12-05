@@ -4,8 +4,9 @@ Drop-in for the runner's approach slot (same step/arrived/reason/trace/record su
 approach_servo_v1.ApproachServo), DEFAULT OFF. It replaces the start hint that used to be derived
 from the real box position:
 
-  1. survey   : stationary base, 13 camera pan poses, every whole red/cyan blob is projected to the
-                floor and merged into an observed list (survey_observe.Survey).
+  1. survey   : stationary base, 13 camera pan poses by default. UGRP_SURVEY_LOOK_DOWN=1 adds
+                mid and near tilted sweeps. Whole red/cyan blobs are projected to the floor with
+                the settled commanded posture and merged into one observed list (survey_observe.Survey).
   2. select   : the task names one entry of that list by index. The index comes from the caller
                 (in simulation the evaluator matches the designated box to an entry; later a
                 planner picks from the list). Nothing but the integer reaches this module.
@@ -18,6 +19,7 @@ Inputs are JPEG bytes, the caller's command clock and the integer index. No plan
 contact or simulator value is accepted. The component modules live in approach_survey_v1_parts/.
 """
 import importlib.util
+import math
 import os
 import sys
 from pathlib import Path
@@ -25,6 +27,8 @@ from pathlib import Path
 PARTS = Path(__file__).resolve().parent / 'approach_survey_v1_parts'
 FAR_POSTURE = {1: 2000, 3: 740, 4: 2320, 5: 1320, 6: 1500}
 PAN_SEQUENCE = (1500, 1250, 1000, 750, 500, 1000, 1500, 1750, 2000, 2250, 2500, 2000, 1500)
+MID_PAN_SEQUENCE = (1500, 1250, 1000, 1250, 1500, 1750, 2000, 1750, 1500)
+NEAR_PAN_SEQUENCE = (1500, 1250, 1500, 1750, 1500)
 INIT_TICKS = 10        # explicit fixed posture, then 1.0 s
 POSE_SETTLE_TICKS = 5  # 0.5 s after each pan command
 POSE_FRAMES = 3        # three own images per pan pose
@@ -55,7 +59,15 @@ class SurveyApproach:
         self.student = _load('survey_observe')
         self.align_mod = _load('face_align')
         self.D_STOP_M = self.baseline.D_STOP_M
-        self.survey = self.student.Survey(self.baseline)
+        self.look_down = os.environ.get('UGRP_SURVEY_LOOK_DOWN') == '1'
+        self.early_stop = os.environ.get('UGRP_SURVEY_EARLY_STOP') == '1'
+        sweeps = [('level', FAR_POSTURE, PAN_SEQUENCE)]
+        if self.look_down:
+            sweeps += [('mid', self.baseline.posture_for(.25), MID_PAN_SEQUENCE),
+                       ('down', self.baseline.posture_for(.20), NEAR_PAN_SEQUENCE)]
+        self._survey_poses = [(level, {**posture, 6: pan}) for level, posture, pans in sweeps for pan in pans]
+        self.survey = self.student.Survey(
+            self.baseline, tilt_postures=[posture for _, posture, _ in sweeps] if self.look_down else ())
         self.stage = 'init'
         self.arrived = False
         self.reason = None
@@ -70,7 +82,12 @@ class SurveyApproach:
         self._issued = dict(FAR_POSTURE)
         self._count = 0
         self._pose = 0
+        self._recheck = None
         self._ticks = {'init': 0, 'survey': 0, 'restore': 0, 'approach': 0, 'align': 0}
+
+    @property
+    def survey_level(self):
+        return self._survey_poses[self._pose][0] if self.stage == 'survey' else None
 
     def _hold(self, now, posture):
         self._issued = {int(k): int(v) for k, v in posture.items()}
@@ -80,6 +97,30 @@ class SurveyApproach:
     def _track(self, value):
         self._issued = {int(k): int(v) for k, v in value['pwm'].items()}
         return value
+
+    def _start_approach(self, now, entries, index, *, survey_pose=None):
+        self.entries = entries
+        self.index = index
+        self.stage_log.append({'stage': 'select', 'result': 'selected', 'index': index,
+                               'entries': len(entries)})
+        if survey_pose is not None:
+            level, posture = survey_pose
+            self.stage_log[-1].update(result='selected_early', level=level,
+                                      pan_pwm=posture[6], pan_pose=self._pose)
+        self.servo = self.student.Approach(self.baseline, self.c, [dict(e) for e in entries], index)
+        target = entries[index]
+        if self.look_down and target['distance_m'] < self.baseline.RELOOK_DIST_M:
+            posture = self.baseline.posture_for(target['distance_m'])
+            self._recheck = self.student.Survey(self.baseline, tilt_postures=(posture,))
+            self.stage, self._count = 'recheck', 0
+            self._ticks['recheck'] = 0
+            return self._hold(now, posture)
+        if self.look_down and survey_pose is not None and survey_pose[1] != FAR_POSTURE:
+            # Align the camera before handing the selected target to the moving base.
+            self.stage, self._count = 'restore', 0
+        else:
+            self.stage = 'approach'
+        return self._hold(now, FAR_POSTURE)
 
     def step(self, jpeg, now):
         if type(jpeg) is not bytes or type(now) not in (int, float):
@@ -93,49 +134,60 @@ class SurveyApproach:
                 self.stage, self._count, self._pose = 'survey', 0, 0
             return self._hold(now, FAR_POSTURE)
         if self.stage == 'survey':
-            posture = {**FAR_POSTURE, 6: PAN_SEQUENCE[self._pose]}
+            level, posture = self._survey_poses[self._pose]
             # Frames taken after the settle wait were captured under this pan command.
             if self._count >= POSE_SETTLE_TICKS:
                 self.survey.observe(jpeg, dict(posture))
             self._count += 1
             if self._count >= POSE_SETTLE_TICKS + POSE_FRAMES:
-                if (os.environ.get('UGRP_SURVEY_EARLY_STOP') == '1'
-                        and PAN_SEQUENCE[self._pose] == 1500):
-                    cand = [dict(e) for e in self.survey.entries()]
-                    early_idx = self._select([dict(e) for e in cand])
-                    if type(early_idx) is int and 0 <= early_idx < len(cand):
-                        self.entries = cand
-                        self.index = early_idx
-                        self.servo = self.student.Approach(
-                            self.baseline, self.c, [dict(e) for e in self.entries], early_idx)
-                        self.stage = 'approach'
-                        self.stage_log.append({
-                            'stage': 'select', 'result': 'selected_early',
-                            'index': early_idx, 'entries': len(self.entries),
-                            'pan_pose': self._pose,
-                        })
-                        return self._hold(now, FAR_POSTURE)
+                if self.early_stop and (self.look_down or posture[6] == 1500):
+                    if self.look_down:
+                        candidates = [entry for entry in self.survey.entries(recent_frames=POSE_FRAMES)
+                                      if entry['observations'] == POSE_FRAMES]
+                    else:
+                        candidates = self.survey.entries()
+                    index = self._select([dict(entry) for entry in candidates])
+                    if type(index) is int and 0 <= index < len(candidates):
+                        return self._start_approach(now, candidates, index, survey_pose=(level, posture))
                 self._pose, self._count = self._pose + 1, 0
-                if self._pose >= len(PAN_SEQUENCE):
+                if self._pose >= len(self._survey_poses):
                     self.stage = 'restore'
                     return self._hold(now, FAR_POSTURE)
-                posture = {**FAR_POSTURE, 6: PAN_SEQUENCE[self._pose]}
+                _, posture = self._survey_poses[self._pose]
             return self._hold(now, posture)
         if self.stage == 'restore':
             self._count += 1
             if self._count >= RESTORE_TICKS:
-                self.entries = [dict(e) for e in self.survey.entries()]
+                if self.index is not None:
+                    self.stage = 'approach'
+                    return self._hold(now, FAR_POSTURE)
+                self.entries = self.survey.entries()
                 index = self._select([dict(e) for e in self.entries])
                 if type(index) is not int or not 0 <= index < len(self.entries):
                     self.index, self.arrived, self.reason = None, True, 'not_found'
                     self.stage_log.append({'stage': 'select', 'result': 'not_found', 'entries': len(self.entries)})
                     return self._hold(now, FAR_POSTURE)
-                self.index = index
-                self.servo = self.student.Approach(self.baseline, self.c, [dict(e) for e in self.entries], index)
-                self.stage = 'approach'
-                self.stage_log.append({'stage': 'select', 'result': 'selected', 'index': index,
-                                       'entries': len(self.entries)})
+                return self._start_approach(now, self.entries, index)
             return self._hold(now, FAR_POSTURE)
+        if self.stage == 'recheck':
+            if self._count >= RESTORE_TICKS:
+                self._recheck.observe(jpeg, dict(self._issued))
+            self._count += 1
+            if self._count >= RESTORE_TICKS + POSE_FRAMES:
+                target = self.entries[self.index]
+                confirmed = any(
+                    item['kind'] == target['kind'] and item['observations'] >= POSE_FRAMES
+                    and math.hypot(item['x'] - target['x'], item['y'] - target['y']) <= self.student.MERGE_RADIUS_M
+                    for item in self._recheck.entries()
+                )
+                self.stage_log.append({'stage': 'recheck', 'confirmed': confirmed,
+                                       'pwm': dict(self._issued), 'evidence': dict(self._recheck.evidence)})
+                if confirmed:
+                    self.stage = 'approach'
+                else:
+                    self.arrived, self.reason = True, 'near_target_not_reconfirmed'
+                    self.approach_reason = self.reason
+            return self._hold(now, self._issued)
         if self.stage == 'approach':
             value = self.servo.step(jpeg, now)
             self.trace = self.servo.trace
@@ -181,10 +233,14 @@ class SurveyApproach:
 
     def record(self):
         base = self.servo.record() if self.servo is not None else {}
+        survey = {'entries': self.entries, 'selected_index': self.index,
+                  'evidence': dict(self.survey.evidence), 'pan_sequence': list(PAN_SEQUENCE)}
+        if self.look_down:
+            survey['scan_poses'] = [{'level': level, 'pwm': dict(posture)}
+                                    for level, posture in self._survey_poses]
         return dict(base, enabled=True, variant='approach_survey_v1', reason=self.reason,
                     inputs='own RGB, own issued commands, one observed-list index',
-                    survey={'entries': self.entries, 'selected_index': self.index,
-                            'evidence': dict(self.survey.evidence), 'pan_sequence': list(PAN_SEQUENCE)},
+                    survey=survey,
                     approach_reason=self.approach_reason,
                     alignment={'ran': self.aligner is not None, 'reason': self.align_reason,
                                'recover_steps': self.aligner.recover_used if self.aligner is not None else 0,

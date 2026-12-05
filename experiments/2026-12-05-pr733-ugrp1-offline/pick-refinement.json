@@ -1,0 +1,57 @@
+{
+  "windows_commit": "fb18259c165f95bb3284df7537b92f6ea96e9e69",
+  "controller_revision": "12182161097b85aed6aed383c6c5fa4b62e255dc",
+  "upstream_draft_pr": 741,
+  "robot": "ugrp1",
+  "environment": "Windows ACT Python environment; staged PR #733 runtime; synthetic survey images and local physical-run command replay",
+  "physical_baseline": {
+    "local_directory": "outputs/ras2-solo-pipeline/runs/pr733-20261205-234614-291294",
+    "events_sha256": "cfd36c46af816cfa4abfc480772322d890d545dfa8e3e11ee40bdada19a2c610",
+    "report_sha256": "07810377be1dfa05ccb932d6f6671340ca91e2c5b295cc2a6e2830070b4b375b",
+    "lift_review_sha256": "c8c9f16545a404bbaa816875e1b4f17034a04d7b1fa74a810dc68aeaf5ffe68d",
+    "survey_ticks": 216,
+    "surveyed_poses": 27,
+    "approach_ticks": 203,
+    "approach_wheel_pulses": 63,
+    "approach_unique_tilts": 41
+  },
+  "offline_verification": {
+    "survey_checked_frames": {
+      "first_pose": 3,
+      "middle_off_center": 45,
+      "down_off_center": 72,
+      "empty": 81,
+      "legacy": 39
+    },
+    "stationary_close_recheck": "complete with red / stop when absent",
+    "approach": "rejects alternating small corrections; persistent and larger corrections pass; suppresses tilt jitter",
+    "replayed_terminal_commands": {
+      "15": {
+        "t": 53.5,
+        "pwm": {
+          "1": 1529,
+          "3": 791,
+          "4": 1966,
+          "5": 2098,
+          "6": 1495
+        }
+      },
+      "45": {
+        "t": 56.5,
+        "pwm": {
+          "1": 1512,
+          "3": 701,
+          "4": 1847,
+          "5": 2179,
+          "6": 1517
+        }
+      }
+    },
+    "live_commands_sent": 0,
+    "survey_boundary_and_variant_checks": 615,
+    "installed_runner_preflight_and_profile_flags": "passed",
+    "cached_update_rejects_wrong_content": "passed",
+    "power_shell_entrypoint_parse": "passed",
+    "interpretation": "Lift replay compares terminal command conditions on the same recorded trajectory. It does not establish live grasp success or a live reduction in approach actions."
+  }
+}

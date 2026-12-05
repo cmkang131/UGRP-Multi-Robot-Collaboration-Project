@@ -68,14 +68,15 @@ def _validate_entry(entry):
 class Survey:
     """Observe every whole red/cyan component, without target selection.
 
-    Only pan (servo 6) may change during a survey. Posture contains issued PWM
-    integers for 3,4,5,6, optionally 1; it is not joint telemetry. This API has
+    By default, only pan (servo 6) may change. A tilted survey supplies the
+    allowed fixed servo settings. Posture is issued PWM, not joint telemetry. This API has
     no wheel input and cannot verify that the caller actually kept the base
     stationary. evidence counts all decoded-frame candidates, including rejects.
     """
 
-    def __init__(self, baseline_module):
+    def __init__(self, baseline_module, *, tilt_postures=()):
         self._baseline = baseline_module
+        self._tilt_postures = tuple({k: v for k, v in pose.items() if k != 6} for pose in tilt_postures)
         self._tracks = []
         self._fixed_posture = None
         self.evidence = {key: 0 for key in (
@@ -91,7 +92,10 @@ class Survey:
                        for k, v in posture.items())):
             raise ValueError("posture must contain only issued servo PWM integers")
         fixed = {k: v for k, v in posture.items() if k != 6}
-        if self._fixed_posture is not None and fixed != self._fixed_posture:
+        if self._tilt_postures:
+            if fixed not in self._tilt_postures:
+                raise ValueError("survey tilt is outside the planned postures")
+        elif self._fixed_posture is not None and fixed != self._fixed_posture:
             raise ValueError("stationary survey permits pan changes only")
 
         # Lazy imports keep the boundary self-test independent of vision packages.
@@ -180,26 +184,31 @@ class Survey:
             if i in used_tracks or j in used_detections:
                 continue
             item = detections[j]
-            self._tracks[i]["points"].append((item["x"], item["y"]))
+            self._tracks[i]["points"].append((item["x"], item["y"], self.evidence["frames"]))
             used_tracks.add(i)
             used_detections.add(j)
         for j, item in enumerate(detections):
             if j not in used_detections:
-                self._tracks.append({"kind": item["kind"], "points": [(item["x"], item["y"])]})
+                self._tracks.append({"kind": item["kind"],
+                                     "points": [(item["x"], item["y"], self.evidence["frames"])]})
         self.evidence["accepted"] += len(detections)
         self.evidence["merged"] += len(used_detections)
         self.evidence["new_tracks"] += len(detections)-len(used_detections)
 
-    def entries(self) -> list[dict]:
+    def entries(self, *, recent_frames=None) -> list[dict]:
         """Fresh plain-data snapshot in first-observed track order.
 
         observations counts matched frames (not pixels); dispersion is the median
         Euclidean residual in metres about the coordinate-wise median position.
-        Snapshot once after survey; later observations can change list indices.
+        If recent_frames is given, report only sightings in that many latest frames.
+        Later observations can change list indices.
         """
         result = []
         for track in self._tracks:
             points = track["points"]
+            if recent_frames is not None:
+                cutoff = self.evidence["frames"] - recent_frames
+                points = [point for point in points if point[2] > cutoff]
             if len(points) < 2:
                 continue
             x, y = median(p[0] for p in points), median(p[1] for p in points)
@@ -209,7 +218,7 @@ class Survey:
             result.append({"kind": track["kind"], "x": x, "y": y,
                            "bearing_rad": math.atan2(y, x), "distance_m": distance,
                            "observations": len(points),
-                           "dispersion": median(math.hypot(px-x, py-y) for px, py in points)})
+                           "dispersion": median(math.hypot(px-x, py-y) for px, py, _ in points)})
         return result
 
 
