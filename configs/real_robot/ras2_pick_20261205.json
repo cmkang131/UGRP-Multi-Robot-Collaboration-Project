@@ -218,7 +218,7 @@
   "pulse_scale": {
     "drive": 0.77,
     "rotate": 0.68,
-    "strafe": 0.7
+    "strafe": 1.0
   },
   "servos": {
     "1": {
@@ -332,6 +332,9 @@
     "approach_posture_commit": true,
     "approach_oscillation_watchdog": true,
     "approach_contact_target_m": 0.18,
-    "handover_prewarm": true
-  }
+    "handover_prewarm": true,
+    "act_max_lateral_run": 3,
+    "act_max_cube_shift_px": 40.0
+  },
+  "pulse_scale_note": "drive=0.77 (run4 2026-12-05, 10.65 mm/pulse forward, 10.84 back, no servo moves in the pulse); rotate=0.68 (older tuning); strafe=1.0 PROPOSED, not deployed or run: the 2026-12-05 strafe probe (servos still) gave dy = 0.168 m/s * (t_eff - 0.017 s) with the old 0.7 scale (0.1 s: 9.7 mm left / 8.2 mm right, 0.042 s: 1.9 mm per pulse in a 10 Hz train; sim 0.102 m/s = 4.3 mm per 0.042 s), so 0.042 s ACT pulses need about 1.0 to match sim (0.1 s approach pulses would need 0.78). Pi executor fix required first: servo writes delayed wheel stops by 25-90 ms in pick-08."
 }

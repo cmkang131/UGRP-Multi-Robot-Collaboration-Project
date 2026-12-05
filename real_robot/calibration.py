@@ -41,6 +41,8 @@ SURVEY_EARLY_STOP_DEFAULT = False
 SKIP_FACE_ALIGN_DEFAULT = False
 ABORT_ON_APPROACH_FAIL_DEFAULT = False
 LOST_STOP_TICKS_DEFAULT = 0
+ACT_MAX_LATERAL_RUN_DEFAULT = 0
+ACT_MAX_CUBE_SHIFT_PX_DEFAULT = 0.0
 ACT_MAX_DRIVE_TICKS_DEFAULT = 0
 APPROACH_LAT_TOL_M_DEFAULT = 0.006
 APPROACH_DIST_TOL_M_DEFAULT = 0.004
@@ -97,6 +99,8 @@ class VisionConfig:
     abort_on_approach_fail: bool = ABORT_ON_APPROACH_FAIL_DEFAULT
     lost_stop_ticks: int = LOST_STOP_TICKS_DEFAULT
     act_max_drive_ticks: int = ACT_MAX_DRIVE_TICKS_DEFAULT
+    act_max_lateral_run: int = ACT_MAX_LATERAL_RUN_DEFAULT
+    act_max_cube_shift_px: float = ACT_MAX_CUBE_SHIFT_PX_DEFAULT
     approach_lat_tol_m: float = APPROACH_LAT_TOL_M_DEFAULT
     approach_dist_tol_m: float = APPROACH_DIST_TOL_M_DEFAULT
     approach_pos_gate_m: float = APPROACH_POS_GATE_M_DEFAULT
@@ -277,7 +281,7 @@ def _parse_vision(raw) -> VisionConfig:
         'red_hue_max', 'red_hue_min_high', 'red_sat_min', 'red_v_min',
         'red_glare_v_min', 'red_glare_sat_min', 'blue_v_min', 'dark_v_max', 'body_sat_min',
         'seg5_clean', 'survey_early_stop', 'skip_face_align',
-        'abort_on_approach_fail', 'lost_stop_ticks', 'act_max_drive_ticks',
+        'abort_on_approach_fail', 'lost_stop_ticks', 'act_max_drive_ticks', 'act_max_lateral_run', 'act_max_cube_shift_px',
         'approach_lat_tol_m', 'approach_dist_tol_m', 'approach_pos_gate_m',
         'approach_visual_closed_loop',
         'face_align_wide_edge_m', 'face_align_yaw_tol_deg',
@@ -333,6 +337,12 @@ def _parse_vision(raw) -> VisionConfig:
     amdt = _exact_int('vision.act_max_drive_ticks', raw.get('act_max_drive_ticks', ACT_MAX_DRIVE_TICKS_DEFAULT))
     if not 0 <= amdt <= 500:
         raise ValueError(f'vision.act_max_drive_ticks must be in 0..500, got {amdt}')
+    amlr = _exact_int('vision.act_max_lateral_run', raw.get('act_max_lateral_run', ACT_MAX_LATERAL_RUN_DEFAULT))
+    if not 0 <= amlr <= 50:
+        raise ValueError(f'vision.act_max_lateral_run must be in 0..50, got {amlr}')
+    amcs = _finite('vision.act_max_cube_shift_px', raw.get('act_max_cube_shift_px', ACT_MAX_CUBE_SHIFT_PX_DEFAULT))
+    if not 0.0 <= amcs <= 400.0:
+        raise ValueError(f'vision.act_max_cube_shift_px must be in [0, 400], got {amcs}')
     alat = _finite('vision.approach_lat_tol_m', raw.get('approach_lat_tol_m', APPROACH_LAT_TOL_M_DEFAULT))
     if not 0.002 <= alat <= 0.10:
         raise ValueError(f'vision.approach_lat_tol_m must be in [0.002, 0.10], got {alat}')
@@ -393,6 +403,7 @@ def _parse_vision(raw) -> VisionConfig:
         red_glare_v_min=rgv, red_glare_sat_min=rgs, blue_v_min=bvm, dark_v_max=dvm,
         body_sat_min=bsm, seg5_clean=s5c, survey_early_stop=ses, skip_face_align=sfa,
         abort_on_approach_fail=aaf, lost_stop_ticks=lst, act_max_drive_ticks=amdt,
+        act_max_lateral_run=amlr, act_max_cube_shift_px=amcs,
         approach_lat_tol_m=alat, approach_dist_tol_m=adist, approach_pos_gate_m=apg,
         approach_visual_closed_loop=avcl,
         face_align_wide_edge_m=fa_wide, face_align_yaw_tol_deg=fa_yaw,

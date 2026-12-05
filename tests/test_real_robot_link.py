@@ -86,7 +86,8 @@ def test_new_command_overwrites_running_pulse_like_sim():
     clock.t += 0.1
     ex.apply(2, row(0.1, (0.40, 0., 0., 0.), (0.05, 0., 0., 0.)), clock())
     # wheels 2-4 stopped immediately by the new command (sim writes all four at once)
-    assert [w[2] for w in motor_writes(board)[-4:]] == [60, 0, 0, 0]
+    last = {w[1]: w[2] for w in motor_writes(board)[-4:]}
+    assert [last[m] for m in sorted(last)] == [60, 0, 0, 0]
     assert ex.deadlines[0] == pytest.approx(clock() + 0.05)
 
 
@@ -1305,3 +1306,21 @@ def test_handover_prewarm_holds_still_then_restarts_act_history(monkeypatch):
             assert sources[HANDOVER_HOLD_TICKS:] == ['act'] * 3
             assert brain.rule_state['act_clock']['approach_s'] == 15.0   # same clock as --act-only
             assert len(brain.history.frames) >= 16
+
+
+def test_servo_writes_never_delay_a_wheel_pulse_or_a_wheel_stop():
+    """Each servo write blocks ~30 ms on the board. Wheel stops are written before the servos and wheel starts after them,
+    so the pulse deadline starts after the servo writes (ras2 pick-08: strafe pulses ran 2-4x long when started first)."""
+    clock, board, ex, _ = make()
+    ex.apply(1, row(0., (0.31,) * 4, (0.15,) * 4), clock())
+    n0 = len(board.writes)
+    moving = row(0.1, (0.31, 0., 0.31, 0.), (0.04, 0., 0.04, 0.))
+    moving['pwm'] = dict(moving['pwm'])
+    moving['pwm']['3'] = int(moving['pwm']['3']) + 40
+    moving['pwm']['4'] = int(moving['pwm']['4']) - 30
+    ex.apply(2, moving, clock())
+    kinds = [(w[0], w[2] if w[0] == 'motor' else None) for w in board.writes[n0:]]
+    first_servo = next(i for i, k in enumerate(kinds) if k[0] == 'servo')
+    stops = [i for i, k in enumerate(kinds) if k[0] == 'motor' and k[1] == 0]
+    starts = [i for i, k in enumerate(kinds) if k[0] == 'motor' and k[1] != 0]
+    assert stops and starts and max(stops) < first_servo < min(starts)

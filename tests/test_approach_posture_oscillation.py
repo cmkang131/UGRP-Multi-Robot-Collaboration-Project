@@ -330,3 +330,65 @@ def test_first_fix_wait_is_off_without_the_flags(ac, contract, monkeypatch):
     blob = _jpg((200, 250, 260, 330))
     rows = [ap.step(blob, 0.1 * k) for k in range(4)]
     assert any(any(w != 0.0 for w in r['wheels']) for r in rows)      # old behaviour: it moves at once
+
+
+# ---- 5. ACT lateral-run and cube-shift guards (ras2 pick-08: ACT strafed right for 11 ticks, cube left the view) -----
+
+def _brain(wheels, monkeypatch, **env):
+    from real_robot.pick_brain import ACT_HANDOVER_PWM, PickBrain
+    from harness import grasp_act_contract as c
+    for k, v in env.items():
+        monkeypatch.setenv(k, str(v))
+    row = c.command({'t': 0.0, 'wheels': list(wheels), 'duration_s': [0.1 if any(wheels) else 0.0] * 4,
+                     'pwm': dict(ACT_HANDOVER_PWM)})
+    vec = c.encode_action(row, done=False)
+    brain = PickBrain(lambda obs, jpegs: [list(vec) for _ in range(c.CHUNK)], kind='red', act_only=True)
+    brain.begin(0.0)
+    return brain
+
+
+def test_act_lateral_run_guard_stops_after_more_than_n_same_direction_strafe_ticks(monkeypatch):
+    strafe = [0.35, -0.35, -0.35, 0.35]
+    brain = _brain(strafe, monkeypatch, UGRP_ACT_MAX_LATERAL_RUN=3)
+    cube = _jpg((240, 200, 340, 300))
+    srcs = []
+    for tick in range(1, 9):
+        val, src = brain.step(cube, tick * 0.1)
+        srcs.append(src)
+        if src == 'abort':
+            break
+    assert srcs[-1] == 'abort' and brain.abort_reason == 'act_lateral_run'
+    assert srcs.count('act') == 3                                     # three strafe ticks are allowed, the 4th aborts
+    assert val['wheels'] == [0.0, 0.0, 0.0, 0.0]
+
+
+def test_act_lateral_run_guard_ignores_forward_drive_and_alternating_strafe(monkeypatch):
+    cube = _jpg((240, 200, 340, 300))
+    brain = _brain([0.35] * 4, monkeypatch, UGRP_ACT_MAX_LATERAL_RUN=3)         # straight drive is not lateral
+    for tick in range(1, 9):
+        _, src = brain.step(cube, tick * 0.1)
+    assert src == 'act' and brain.abort_reason is None
+    from real_robot.pick_brain import _lateral_sign
+    assert _lateral_sign([0.35, -0.35, -0.35, 0.35]) == 1 and _lateral_sign([-0.35, 0.35, 0.35, -0.35]) == -1
+    assert _lateral_sign([0.35] * 4) == 0 and _lateral_sign([0.35, 0, 0, 0.35]) == 0 and _lateral_sign([0.0] * 4) == 0
+
+
+def test_act_cube_shift_guard_stops_when_the_cube_slides_while_the_wheels_drive(monkeypatch):
+    pytest.importorskip('cv2')
+    brain = _brain([0.35, 0.35, 0.35, 0.35], monkeypatch, UGRP_ACT_MAX_CUBE_SHIFT_PX=40)
+    base = _jpg((240, 200, 340, 300))
+    moved = _jpg((140, 200, 240, 300))                                   # cube 100 px to the left
+    for tick in range(1, 4):
+        _, src = brain.step(base, tick * 0.1)
+        assert src == 'act'
+    for tick in range(4, 7):
+        val, src = brain.step(moved, tick * 0.1)
+        if src == 'abort':
+            break
+    assert src == 'abort' and brain.abort_reason == 'act_cube_shift'
+    # arm-only motion (wheels still) must not trip it
+    brain2 = _brain([0.0] * 4, monkeypatch, UGRP_ACT_MAX_CUBE_SHIFT_PX=40)
+    brain2.step(base, 0.1)
+    for tick in range(2, 6):
+        _, src = brain2.step(moved, tick * 0.1)
+    assert src == 'act' and brain2.abort_reason is None
