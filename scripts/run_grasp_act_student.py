@@ -452,7 +452,7 @@ def run_steps(plan, protocol, model, output, *, actor_python, cap_s=60., n_actio
         temporal_ensemble_coeff=None, actor_threads=1, teacher_start_v1=False,
         diagnostic_observer_factory=None, actor_server_url=None,
         grasp_transition_rule=False, gaze_code_v1=False, approach_code_v1=False, release_code_v1=False,
-        approach_survey_v1=False, carry_test_v1=False, carry_v1=None, release_at_s=None,
+        approach_survey_v1=False, align_only_v1=None, exec_gain=None, carry_test_v1=False, carry_v1=None, release_at_s=None,
         release_signal=None, carry_to=None, place_told=None, scene_without=(),
         shared=None, carry_gate=None, events=None, choose_box=None, truth_every=0, robot_tags=False, regrasp_max=0, overhead=False, layout=None, redecide=False):
     # A generator: it yields each time the physics must advance (to the end of the settle second, then to the next
@@ -489,6 +489,21 @@ def run_steps(plan, protocol, model, output, *, actor_python, cap_s=60., n_actio
     if actor_threads not in (1, 2, 4, 8, 16):
         raise ValueError('bounded actor thread setting required')
     ChunkExecutor(None, n_action_steps=n_action_steps, temporal_ensemble_coeff=temporal_ensemble_coeff)
+    import importlib.util as _ilu_p5
+    if align_only_v1:
+        # align_only_v1 (DEFAULT OFF): the approach slot is the near-range aligner (harness/approach_align_only_v1.py);
+        # every other slot rule of approach_survey_v1 (rule armed at the handover, clock rebase) applies unchanged.
+        if align_only_v1 not in ('far', 'look_down') or approach_survey_v1 or approach_code_v1:
+            raise ValueError('align_only_v1 is far|look_down and excludes approach_survey_v1/approach_code_v1')
+        approach_survey_v1 = True
+    _exec_gain = None
+    _carry = None
+    if exec_gain:
+        _egs = _ilu_p5.spec_from_file_location('exec_gain_v1', str(Path(__file__).resolve().parent.parent / 'harness' / 'exec_gain_v1.py'))
+        _egm = _ilu_p5.module_from_spec(_egs)
+        _egs.loader.exec_module(_egm)
+        _exec_gain = (_egm, _egm.parse(exec_gain))
+        _carry = _egm.PulseCarry() if _exec_gain[1]['carry'] else None
     if approach_survey_v1 and approach_code_v1:
         raise ValueError('approach_survey_v1 and approach_code_v1 are mutually exclusive')
     # approach_survey_v1 spends about 12 s looking around and up to 70 s squaring up, before ACT starts.
@@ -510,6 +525,8 @@ def run_steps(plan, protocol, model, output, *, actor_python, cap_s=60., n_actio
         'input_audit': {'forbidden_input_fields': 0, 'teacher_input_fields': 0, 'requests': 0},
         'execution': {'actor_threads': actor_threads, 'chunk_size': c.CHUNK, 'n_action_steps': n_action_steps,
                       'temporal_ensemble_coeff': temporal_ensemble_coeff,
+                      'align_only_v1': align_only_v1,
+                      'exec_gain_v1': exec_gain,
                       'ensemble_mode': 'off' if temporal_ensemble_coeff is None else
                           'dense_v1' if n_action_steps == 1 else 'strided_v1'},
         'completion_confirmation': 'unknown', 'gate_promotion_authorized_if_all_conditions_pass': False}
@@ -532,7 +549,13 @@ def run_steps(plan, protocol, model, output, *, actor_python, cap_s=60., n_actio
         _sspec = _ilu.spec_from_file_location('approach_survey_v1', str(Path(__file__).resolve().parent.parent / 'harness' / 'approach_survey_v1.py'))
         approach_servo_v1 = _ilu.module_from_spec(_sspec)
         _sspec.loader.exec_module(approach_servo_v1)
-        approach = approach_servo_v1.SurveyApproach(c, lambda entries: survey_select['fn'](entries), places=bool(carry_to))
+        if align_only_v1:
+            _aos = _ilu.spec_from_file_location('approach_align_only_v1', str(Path(__file__).resolve().parent.parent / 'harness' / 'approach_align_only_v1.py'))
+            _aom = _ilu.module_from_spec(_aos)
+            _aos.loader.exec_module(_aom)
+            approach = _aom.AlignOnlyApproach(c, plan['object_kind'], handover=align_only_v1)
+        else:
+            approach = approach_servo_v1.SurveyApproach(c, lambda entries: survey_select['fn'](entries), places=bool(carry_to))
         approach_servo_v1.D_STOP_M = approach.D_STOP_M
     elif approach_code_v1 or plan.get('approach_code_v1') is True:
         # Loaded by file path: run() executes inside the frozen-dependency import scope, where the
@@ -1337,7 +1360,8 @@ def run_steps(plan, protocol, model, output, *, actor_python, cap_s=60., n_actio
                 # Match recording's independent normalized wheel pulses exactly.
                 port._command_expires_at = port._drive_expires_at = None
                 port._set_motors(tuple(value['wheels']))
-                deadlines = [now + d for d in value['duration_s']]
+                deadlines = [now + d for d in (_exec_gain[0].scale_durations(value['wheels'], value['duration_s'], _exec_gain[1])
+                                               if _exec_gain else value['duration_s'])]
                 for s in c.SERVOS:
                     pwm = value['pwm'][str(s)]
                     if pwm != previous['pwm'][str(s)]:
@@ -1462,8 +1486,9 @@ def run_steps(plan, protocol, model, output, *, actor_python, cap_s=60., n_actio
                     break
                 tick += 1
                 until = origin + tick * c.PERIOD_S
-                yield {'world': world, 'robot': world.robot(rid), 'port': port, 'wheels': value['wheels'],
-                       'deadlines': deadlines, 'until': until}
+                _run_wheels, _run_deadlines = _carry.resolve(value['wheels'], deadlines, until) if _carry else (value['wheels'], deadlines)
+                yield {'world': world, 'robot': world.robot(rid), 'port': port, 'wheels': _run_wheels,
+                       'deadlines': _run_deadlines, 'until': until}
         report['release_code_v1'] = dict(
             release_code.record() if release_code is not None else
             {'enabled': release_on, 'started': False, 'source': 'teacher median table, 140 demos'},
@@ -1602,6 +1627,10 @@ def main():
     p.add_argument('--release-code-v1', action='store_true',
                    help='EXPERIMENTAL opt-in (default off): replay the teacher median release table (87 rows, 140 demos) '
                         'as the release skill commands instead of ACT. Also on by plan key release_code_v1.')
+    p.add_argument('--align-only-v1', choices=('far', 'look_down'),
+                   help='opt-in (default off): near-range code alignment from the own RGB, then ACT; value = posture at the handover')
+    p.add_argument('--exec-gain-v1', help='evaluation side, opt-in: scale the EXECUTED wheel pulses, e.g. fwd=0.7,strafe=0.7,rot=2.5,leak=0.05 '
+                   '(harness/exec_gain_v1.py); issued commands and logs are unchanged')
     p.add_argument('--robot-tags', action='store_true', help='task definition: number tags on the robots, read from the own picture')
     p.add_argument('--overhead', action='store_true', help='ceiling cameras measure the robots for the motion code')
     p.add_argument('--truth-every', type=int, default=0, help='evaluation side: write true depth and object ids of the own view every N ticks')
@@ -1621,6 +1650,7 @@ def main():
             teacher_start_v1=a.teacher_start_v1, actor_server_url=a.actor_server_url,
             grasp_transition_rule=a.grasp_transition_rule, gaze_code_v1=a.gaze_code_v1,
             approach_code_v1=a.approach_code_v1, release_code_v1=a.release_code_v1,
+            align_only_v1=a.align_only_v1, exec_gain=a.exec_gain_v1,
             approach_survey_v1=a.approach_survey_v1, carry_test_v1=a.carry_test_v1,
             carry_v1=a.carry_v1, release_at_s=a.release_at_s, release_signal=a.release_signal,
             truth_every=a.truth_every, robot_tags=a.robot_tags, overhead=a.overhead, carry_to=a.carry_to, scene_without=tuple(k for k in a.scene_without.split(',') if k),

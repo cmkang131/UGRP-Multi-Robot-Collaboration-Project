@@ -107,7 +107,8 @@ class Worker:
 
 
 class PickBrain:
-    def __init__(self, predict, *, kind, role='west', with_release=False, act_only=False, select=None, log=None):
+    def __init__(self, predict, *, kind, role='west', with_release=False, act_only=False, select=None, log=None,
+                 align_only=None):
         from harness import grasp_act_contract as c
         from harness.grasp_act_policy import ChunkExecutor
         from harness.grasp_act_rollout import OwnHistory, SoloSequence, GraspTransitionRule
@@ -121,7 +122,16 @@ class PickBrain:
             i = self.select_rule(entries)
             self.selected = {'entries': entries, 'selected_index': i}
             return i
-        self.approach = surv.SurveyApproach(c, _select)
+        if align_only:
+            # Opt-in (default off): near-range code alignment from the own RGB instead of survey/approach
+            # (harness/approach_align_only_v1.py; the same class the simulator runner uses with --align-only-v1).
+            if self.act_only or align_only not in ('far', 'look_down'):
+                raise ValueError('align_only is far|look_down and excludes act_only')
+            ao = _load('approach_align_only_v1', ROOT / 'harness' / 'approach_align_only_v1.py')
+            self.approach = ao.AlignOnlyApproach(c, kind, handover=align_only, strict=True,
+                                                 survey_dir=ROOT / 'solo_pipeline' / 'harness')
+        else:
+            self.approach = surv.SurveyApproach(c, _select)
         self.D_STOP_M = self.approach.D_STOP_M
         if self.act_only:
             self.approach.arrived = True

@@ -238,7 +238,7 @@ def _run_with_adapter(a, adapter):
     objects = {}
     if a.test == 'pick':
         brain = PickBrain(worker.predict, kind=kind, with_release=a.release,
-                          act_only=getattr(a, 'act_only', False))
+                          act_only=getattr(a, 'act_only', False), align_only=getattr(a, 'align_only_v1', None))
     elif a.test == 'sign':
         brain = SignBrain(a.sign, zone_close_far=a.zone_close_far)
     elif needs_pick:
@@ -397,6 +397,9 @@ def build_parser():
         k.add_argument('--out', required=True)
         if name == 'pick':
             k.add_argument('--release', action='store_true', help='set the box down again after the lift (release_code_v1)')
+            k.add_argument('--align-only-v1', choices=('far', 'look_down'),
+                           help='opt-in (default off): near-range code alignment from the own RGB (box 0.15-0.25 m ahead), then ACT; '
+                                'value = camera posture at the handover. Excludes --act-only.')
             k.add_argument('--act-only', action='store_true',
                            help='skip survey/approach/align, start in near look-down posture (s3=500, s4=2500), and run ACT directly')
         else:
