@@ -194,8 +194,10 @@ class PickBrain:
         c.validate_observation(obs)
         code = approach.step(jpeg, now) if not approach.arrived else None
         # Opt-in real-robot safety: never enter ACT blindly after a failed approach/align.
+        # An approach oscillation (watchdog) always aborts: handing a hunting robot to ACT is never right.
         if (code is None and approach.arrived and seq.skill == 'grasp'
-                and os.environ.get('UGRP_ABORT_ON_APPROACH_FAIL') == '1'):
+                and (os.environ.get('UGRP_ABORT_ON_APPROACH_FAIL') == '1'
+                     or approach.reason == 'approach_oscillation')):
             ok_reasons = ('arrived', 'settled', 'act_only')
             align_aborted = approach.align_reason in ('lost_target_abort',)
             if approach.reason not in ok_reasons or align_aborted:

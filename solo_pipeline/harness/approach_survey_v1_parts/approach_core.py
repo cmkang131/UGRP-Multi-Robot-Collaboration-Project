@@ -69,6 +69,26 @@ CONTACT_HOLD_VIEW_M = 0.25
 # the largest red blob (e2e-11/12 near frames: cube 5,000-18,700 px, glare <= 1,900 px).
 TILT_JUMP_PWM = 40
 REANCHOR_TICKS = CONTACT_SETTLE_TICKS + 1
+# Posture commit (hysteresis), opt-in with contact mode. Once the distance is at or below COMMIT_ENTER_M the arm goes to
+# the handover posture and STAYS there: a tick without a tracked whole blob does not send it back up (try 1 on ras2,
+# 2026-12-05: near 500/2500 and mid 635-690/2440 alternated every 4 ticks for 60 s, because the lost-blob branch set the
+# posture from the odometry distance while the whole-blob branch set it from the visual one). It is released only when
+# the blob is lost for COMMIT_LOST_TICKS ticks in a row, when two tracked visual distances differ by more than
+# COMMIT_JUMP_M, or when the visual distance is above COMMIT_RELEASE_M.
+COMMIT_ENTER_M = 0.25
+COMMIT_LOST_TICKS = 15
+COMMIT_JUMP_M = 0.08
+COMMIT_RELEASE_M = 0.40
+# Approach oscillation watchdog (opt-in UGRP_APPROACH_OSC_WATCHDOG=1): over the last OSC_WINDOW_TICKS ticks (3 s)
+#  - at least OSC_MIN_FWD_PULSES forward/back pulses with a net forward travel under OSC_PROGRESS_M, or
+#  - at least OSC_POSTURE_REVERSALS reversals of the tilt direction (steps of >= TILT_JUMP_PWM on servo 3), or
+#  - more than OSC_ALT_PULSES forward/back pulses in a row that alternate in sign
+# stop the wheels and end the approach with reason 'approach_oscillation' (the pick brain aborts on it; ACT is not started).
+OSC_WINDOW_TICKS = 30
+OSC_MIN_FWD_PULSES = 4
+OSC_PROGRESS_M = 0.01
+OSC_POSTURE_REVERSALS = 5
+OSC_ALT_PULSES = 6
 _GP = None
 
 
@@ -630,6 +650,16 @@ class ApproachServo:
         self._still_run = 0           # ticks since the last drive pulse
         self._reanchor_left = 0       # opt-in contact mode: ticks left to re-anchor the track after a tilt step
         self.reanchors = 0
+        self._commit = None           # posture commit: {'posture', 'tick', 'd'} once the handover tilt is held
+        self._commit_lost = 0         # consecutive ticks without a tracked whole blob while committed
+        self._last_visual_d = None    # last tracked visual distance (for the jump release)
+        self.commit_events = []
+        self._contact_fixed = False   # a floor-contact range has anchored the drive-record distance
+        self._osc_fwd = []            # (tick, signed forward travel m) of every forward/back pulse
+        self._osc_tilt = []           # (tick, sign of the tilt step) of every servo-3 step >= TILT_JUMP_PWM
+        self._osc_alt = 0             # length of the current run of alternating forward/back pulses
+        self._osc_last_sign = 0
+        self.oscillation = None
 
     def _odo(self, kind, sgn, secs):
         if kind == 'fwd':
@@ -748,6 +778,70 @@ class ApproachServo:
             self.relook_dwell = 0
         return None
 
+    # -- posture commit (opt-in UGRP_APPROACH_POSTURE_COMMIT=1) ------------------------------------------------------
+    @staticmethod
+    def _commit_enabled():
+        return os.environ.get('UGRP_APPROACH_POSTURE_COMMIT') == '1'
+
+    def _commit_update(self, tick, d_vis):
+        """A tracked whole blob with visual distance d_vis (m): enter, keep or release the near-posture commit."""
+        if not self._commit_enabled():
+            return
+        jumped = self._last_visual_d is not None and abs(d_vis - self._last_visual_d) > COMMIT_JUMP_M
+        self._last_visual_d = d_vis
+        self._commit_lost = 0
+        if self._commit is not None and (jumped or d_vis > COMMIT_RELEASE_M):
+            self.commit_events.append({'tick': tick, 'kind': 'release', 'why': 'distance_jump' if jumped else 'far',
+                                       'd_m': round(d_vis, 4)})
+            self._commit = None
+        if self._commit is None and d_vis <= COMMIT_ENTER_M and not jumped:
+            self._commit = {'posture': posture_for(D_STOP_M), 'tick': tick, 'd': d_vis}
+            self.commit_events.append({'tick': tick, 'kind': 'enter', 'd_m': round(d_vis, 4)})
+
+    def _commit_hold_lost(self, tick):
+        """No tracked whole blob this tick. True (and the posture is kept) while committed and the loss is short."""
+        if self._commit is None or not self._commit_enabled():
+            return False
+        self._commit_lost += 1
+        if self._commit_lost <= COMMIT_LOST_TICKS:
+            self.posture = dict(self._commit['posture'])
+            return True
+        self.commit_events.append({'tick': tick, 'kind': 'release', 'why': 'lost', 'lost_ticks': self._commit_lost})
+        self._commit = None
+        self._commit_lost = 0
+        self._last_visual_d = None
+        return False
+
+    # -- oscillation watchdog (opt-in UGRP_APPROACH_OSC_WATCHDOG=1) -------------------------------------------------
+    @staticmethod
+    def _osc_enabled():
+        return os.environ.get('UGRP_APPROACH_OSC_WATCHDOG') == '1'
+
+    def _osc_check(self, tick, pulse, p3_before):
+        """Record this tick's pulse and tilt step; return a reason string when the approach is oscillating, else None."""
+        if pulse is not None and pulse[0] == 'fwd':
+            sgn = 1 if pulse[1] > 0 else -1
+            self._osc_fwd.append((tick, sgn * pulse[2] * ODO_FWD_M_PER_S))
+            self._osc_alt = self._osc_alt + 1 if sgn == -self._osc_last_sign else 1
+            self._osc_last_sign = sgn
+        if p3_before is not None:
+            step = self.posture[3] - p3_before
+            if abs(step) >= TILT_JUMP_PWM:
+                self._osc_tilt.append((tick, 1 if step > 0 else -1))
+        lo = tick - OSC_WINDOW_TICKS + 1
+        fwd = [(t, d) for t, d in self._osc_fwd if t >= lo]
+        tilt = [sg for t, sg in self._osc_tilt if t >= lo]
+        self._osc_fwd, self._osc_tilt = fwd, [(t, sg) for t, sg in self._osc_tilt if t >= lo]
+        if len(fwd) >= OSC_MIN_FWD_PULSES and abs(sum(d for _, d in fwd)) < OSC_PROGRESS_M:
+            return 'no_progress: %d forward/back pulses, net %.1f mm in %.1f s' % (
+                len(fwd), 1000 * sum(d for _, d in fwd), OSC_WINDOW_TICKS * PERIOD_S)
+        reversals = sum(1 for a, b in zip(tilt, tilt[1:]) if a != b)
+        if reversals >= OSC_POSTURE_REVERSALS:
+            return 'posture_flips: %d tilt reversals in %.1f s' % (reversals, OSC_WINDOW_TICKS * PERIOD_S)
+        if self._osc_alt > OSC_ALT_PULSES:
+            return 'alternating_pulses: %d forward/back pulses in a row alternate in sign' % self._osc_alt
+        return None
+
     def step(self, jpeg, now):
         """Return the command row for this tick, or None when ACT takes this tick (timeout or exhausted search)."""
         if self.arrived:
@@ -854,8 +948,15 @@ class ApproachServo:
                     self.clip_hold = 0
                     self._clip_visual_creeps = 0
                     d_hat = D_STOP_M * math.sqrt((A_REF_PX * a_scale) / blob['A'])
+                    if c_target is not None and self._contact_fixed and self._commit_enabled():
+                        # The blob area is posture dependent (the arm moves the camera); between floor-contact fixes the
+                        # distance is the last fix advanced by the drive record.
+                        d_hat = d_est
                     d_use = d_hat
-                    if c_target is not None and (self._contact_near or d_hat <= CONTACT_NEAR_M):
+                    self._commit_update(tick, d_use)
+                    if self._commit is not None:
+                        self.posture = dict(self._commit['posture'])
+                    elif c_target is not None and (self._contact_near or d_hat <= CONTACT_NEAR_M):
                         if self._near_posture is None:
                             self._near_posture = posture_for(D_STOP_M)
                         self.posture = dict(self._near_posture)
@@ -897,6 +998,11 @@ class ApproachServo:
                             d_hat = D_STOP_M + (self.contact_m - c_target)
                             d_use = d_hat
                             contact_ok = True
+                            if self._commit_enabled():
+                                b_fix = _bearing_of_col(cx)
+                                self.box_xy = (self.pos[0] + d_hat * math.cos(self.yaw + b_fix),
+                                               self.pos[1] + d_hat * math.sin(self.yaw + b_fix))
+                                self._contact_fixed = True
                             if self.contact_m <= CONTACT_HOLD_VIEW_M and not self._contact_near:
                                 self._contact_near = True
                                 self._near_posture = posture_for(D_STOP_M)
@@ -946,7 +1052,8 @@ class ApproachServo:
                             clip_exhausted = True
             elif state == 'held':
                 self.track_run = 0
-                self.posture = posture_for(d_est)
+                if not self._commit_hold_lost(tick):
+                    self.posture = posture_for(d_est)
                 pulse = None if self.rest_next else self._blind_creep(d_est)
             elif d_est < RELOOK_DIST_M:
                 # Near range, box lost: first close on the drive record (the posture follows the odometry distance, so
@@ -954,7 +1061,9 @@ class ApproachServo:
                 self.track_run = 0
                 self.search_run += 1
                 pulse = None
-                if not self.rest_next:
+                if self._commit_hold_lost(tick):
+                    pass                  # committed to the handover tilt: wait for the blob, no re-look cycle yet
+                elif not self.rest_next:
                     creep = self._blind_creep(d_est)
                     if creep is not None:
                         pulse = creep
@@ -965,7 +1074,8 @@ class ApproachServo:
                             exhausted = True
             else:  # search: bounded sweep around the expected direction, and a hard tick bound
                 self.track_run = 0
-                self.posture = posture_for(d_est)
+                if not self._commit_hold_lost(tick):
+                    self.posture = posture_for(d_est)
                 self.search_run += 1
                 if self.search_run > SEARCH_TICKS_MAX:
                     exhausted = True
@@ -988,6 +1098,7 @@ class ApproachServo:
         if (contact_target_m() is not None and self._prev_posture is not None
                 and abs(self.posture[3] - self._prev_posture[3]) >= TILT_JUMP_PWM):
             self._reanchor_left = REANCHOR_TICKS
+        p3_before = None if self._prev_posture is None else self._prev_posture[3]
         self._posture_run = self._posture_run + 1 if self.posture == self._prev_posture else 0
         self._prev_posture = dict(self.posture)
         self._still_run = 0 if pulse is not None else self._still_run + 1
@@ -1018,6 +1129,13 @@ class ApproachServo:
                             'search_run_ticks': self.search_run, 'relook_cycles': self.relook_cycles,
                             'gate_rejected': self.gate_rejected}
             return self._hold(now, self.posture)
+        if self._osc_enabled():
+            why = self._osc_check(tick, pulse, p3_before)
+            if why is not None:
+                self.arrived, self.reason = True, 'approach_oscillation'
+                self.oscillation = {'tick': tick, 't': round(now, 3), 'why': why, 'posture': {str(k): self.posture[k] for k in (3, 4)}}
+                self.arrival = {'tick': tick, 't': now, 'A': None, 'oscillation': self.oscillation}
+                return self._hold(now, self.posture)
         if self.stage == 'approach' and self.still >= STILL_TICKS:
             self.arrived, self.reason = True, 'arrived'
             self.arrival = {'tick': tick, 't': now, 'A': blob['A'], 'cx': blob['cx'], 'cy': blob['cy'],
@@ -1053,6 +1171,8 @@ class ApproachServo:
                                'reanchors': self.reanchors,
                                'relook_reset_run': RELOOK_RESET_RUN},
                 'odometry_end': [round(self.pos[0], 4), round(self.pos[1], 4), round(self.yaw, 4)],
+                'posture_commit': {'enabled': self._commit_enabled(), 'events': self.commit_events[:50]},
+                'oscillation': self.oscillation,
                 'tracking': {'acquisitions': tr.acquisitions, 'reacquisitions': tr.reacquisitions,
                              'switches': tr.switches, 'two_blob_frames': tr.two_blob_frames,
                              'held_frames': tr.held_frames, 'search_frames': tr.search_frames,

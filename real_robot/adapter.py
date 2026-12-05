@@ -10,6 +10,7 @@ Every robot has one profile JSON under `configs/real_robot/<robot_id>.json`:
 """
 from __future__ import annotations
 
+import json
 import os
 from contextlib import contextmanager
 from dataclasses import asdict, replace
@@ -97,6 +98,12 @@ class Sim2RealAdapter:
         env: dict[str, str] = {}
         if self.vision.camera_pitch_offset_deg != 0.0:
             env['UGRP_CAMERA_PITCH_OFFSET_DEG'] = str(self.vision.camera_pitch_offset_deg)
+        if self.vision.camera_pitch_table:
+            env['UGRP_CAMERA_PITCH_TABLE'] = json.dumps([list(r) for r in self.vision.camera_pitch_table])
+        if self.vision.approach_posture_commit:
+            env['UGRP_APPROACH_POSTURE_COMMIT'] = '1'
+        if self.vision.approach_oscillation_watchdog:
+            env['UGRP_APPROACH_OSC_WATCHDOG'] = '1'
         if self.vision.area_scale != 1.0:
             env['UGRP_APPROACH_AREA_SCALE'] = str(self.vision.area_scale)
         if self.vision.survey_size_ratio_min > 0.0:
@@ -154,6 +161,9 @@ class Sim2RealAdapter:
         """Temporarily apply this robot's vision thresholds to process env (inherited by ACT worker)."""
         keys = (
             'UGRP_CAMERA_PITCH_OFFSET_DEG',
+            'UGRP_CAMERA_PITCH_TABLE',
+            'UGRP_APPROACH_POSTURE_COMMIT',
+            'UGRP_APPROACH_OSC_WATCHDOG',
             'UGRP_APPROACH_AREA_SCALE',
             'UGRP_RED_HUE_MAX',
             'UGRP_RED_HUE_MIN_HIGH',

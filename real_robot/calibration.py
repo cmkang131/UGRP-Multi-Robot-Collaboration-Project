@@ -108,6 +108,11 @@ class VisionConfig:
     approach_contact_target_m: float = APPROACH_CONTACT_TARGET_M_DEFAULT
     handover_prewarm: bool = HANDOVER_PREWARM_DEFAULT
     camera_pitch_offset_deg: float = 0.0
+    # Posture-dependent pitch offset: ((servo3_pwm, servo4_pwm, offset_deg), ...) in descent order; empty = the scalar
+    # camera_pitch_offset_deg is used for every posture. Same meaning as the scalar (on top of any camera warp pitch).
+    camera_pitch_table: tuple = ()
+    approach_posture_commit: bool = False
+    approach_oscillation_watchdog: bool = False
 
 
 @dataclass(frozen=True)
@@ -278,6 +283,7 @@ def _parse_vision(raw) -> VisionConfig:
         'face_align_wide_edge_m', 'face_align_yaw_tol_deg',
         'area_scale', 'camera_pitch_offset_deg', 'survey_size_ratio_min',
         'approach_contact_target_m', 'handover_prewarm',
+        'camera_pitch_table', 'approach_posture_commit', 'approach_oscillation_watchdog',
     }
     unknown = set(raw) - allowed
     if unknown:
@@ -358,6 +364,30 @@ def _parse_vision(raw) -> VisionConfig:
     if type(hpw) is not bool:
         raise ValueError(f'vision.handover_prewarm must be a boolean, got {hpw!r}')
     cp = _finite('vision.camera_pitch_offset_deg', raw.get('camera_pitch_offset_deg', 0.0))
+    cpt_raw = raw.get('camera_pitch_table', ())
+    cpt = ()
+    if cpt_raw not in ((), None, []):
+        if not isinstance(cpt_raw, (list, tuple)) or len(cpt_raw) < 2:
+            raise ValueError('vision.camera_pitch_table must be a list of at least 2 rows [servo3_pwm, servo4_pwm, offset_deg]')
+        rows = []
+        for row in cpt_raw:
+            if not isinstance(row, (list, tuple)) or len(row) != 3:
+                raise ValueError('vision.camera_pitch_table rows are [servo3_pwm, servo4_pwm, offset_deg]')
+            p3 = _finite('vision.camera_pitch_table servo3', row[0])
+            p4 = _finite('vision.camera_pitch_table servo4', row[1])
+            off = _finite('vision.camera_pitch_table offset', row[2])
+            if not (SERVO_PWM_MIN <= p3 <= SERVO_PWM_MAX and SERVO_PWM_MIN <= p4 <= SERVO_PWM_MAX):
+                raise ValueError('vision.camera_pitch_table servo PWM must be within 500..2500')
+            if not -30.0 <= off <= 40.0:
+                raise ValueError(f'vision.camera_pitch_table offset must be in [-30, 40] deg, got {off}')
+            rows.append((p3, p4, off))
+        cpt = tuple(rows)
+    apc = raw.get('approach_posture_commit', False)
+    if type(apc) is not bool:
+        raise ValueError(f'vision.approach_posture_commit must be a boolean, got {apc!r}')
+    aow = raw.get('approach_oscillation_watchdog', False)
+    if type(aow) is not bool:
+        raise ValueError(f'vision.approach_oscillation_watchdog must be a boolean, got {aow!r}')
     return VisionConfig(
         red_hue_max=rhm, red_hue_min_high=rhmh, red_sat_min=rsm, red_v_min=rvm,
         red_glare_v_min=rgv, red_glare_sat_min=rgs, blue_v_min=bvm, dark_v_max=dvm,
@@ -368,6 +398,7 @@ def _parse_vision(raw) -> VisionConfig:
         face_align_wide_edge_m=fa_wide, face_align_yaw_tol_deg=fa_yaw,
         area_scale=asc, camera_pitch_offset_deg=cp, survey_size_ratio_min=ssr,
         approach_contact_target_m=act_m, handover_prewarm=hpw,
+        camera_pitch_table=cpt, approach_posture_commit=apc, approach_oscillation_watchdog=aow,
     )
 
 

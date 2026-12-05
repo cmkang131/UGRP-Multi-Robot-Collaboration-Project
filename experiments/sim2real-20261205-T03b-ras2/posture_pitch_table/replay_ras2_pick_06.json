@@ -1,0 +1,234 @@
+{
+ "run": "/home/ubuntu/projects/ugrp/sim2real-work/runs/ras2-pick-06",
+ "calibration": "configs/real_robot/ras2_pick_20261205.json",
+ "ticks": 687,
+ "vision_env": {
+  "UGRP_CAMERA_PITCH_OFFSET_DEG": "8.0",
+  "UGRP_CAMERA_PITCH_TABLE": "[[740.0, 2320.0, 8.0], [760.0, 2360.0, 5.4], [780.0, 2380.0, 5.0], [740.0, 2380.0, 4.4], [700.0, 2440.0, 3.7], [640.0, 2440.0, 3.0], [556.0, 2476.0, -0.5], [500.0, 2500.0, -0.2]]",
+  "UGRP_APPROACH_POSTURE_COMMIT": "1",
+  "UGRP_APPROACH_OSC_WATCHDOG": "1",
+  "UGRP_APPROACH_AREA_SCALE": "0.4",
+  "UGRP_APPROACH_CONTACT_TARGET_M": "0.18",
+  "UGRP_HANDOVER_PREWARM": "1",
+  "UGRP_RED_HUE_MAX": "0",
+  "UGRP_RED_HUE_MIN_HIGH": "158",
+  "UGRP_RED_SAT_MIN": "185",
+  "UGRP_RED_V_MIN": "150",
+  "UGRP_RED_GLARE_V_MIN": "240",
+  "UGRP_RED_GLARE_SAT_MIN": "24",
+  "UGRP_BLUE_V_MIN": "140",
+  "UGRP_DARK_V_MAX": "0",
+  "UGRP_BODY_SAT_MIN": "230",
+  "UGRP_SEG5_CLEAN": "1",
+  "UGRP_SURVEY_EARLY_STOP": "1",
+  "UGRP_SKIP_FACE_ALIGN": "1",
+  "UGRP_ABORT_ON_APPROACH_FAIL": "1",
+  "UGRP_LOST_STOP_TICKS": "6",
+  "UGRP_ACT_MAX_DRIVE_TICKS": "12",
+  "UGRP_APPROACH_DIST_TOL_M": "0.008",
+  "UGRP_APPROACH_POS_GATE_M": "0.6",
+  "UGRP_APPROACH_VISUAL_CLOSED_LOOP": "1",
+  "UGRP_FACE_ALIGN_WIDE_EDGE_M": "0.0",
+  "UGRP_FACE_ALIGN_YAW_TOL_DEG": "10.0"
+ },
+ "watchdog_on_recorded_commands": {
+  "fired": {
+   "tick": 68,
+   "t_s": 6.8,
+   "why": "posture_flips: 5 tilt reversals in 3.0 s"
+  },
+  "first_held_tick_after_arrival_at_near_range": 59,
+  "seconds_from_first_held_tick": 0.9
+ },
+ "arrived_reason": "arrived",
+ "decision_replay": {
+  "ticks_replayed": 263,
+  "old": {
+   "tilt_steps": 103,
+   "tilt_reversals_total": 96,
+   "tilt_reversals_worst_3s": 15,
+   "fwd_pulses": 37,
+   "fwd_pulse_reversals_total": 10
+  },
+  "new": {
+   "tilt_steps": 6,
+   "tilt_reversals_total": 4,
+   "tilt_reversals_worst_3s": 4,
+   "fwd_pulses": 20,
+   "fwd_pulse_reversals_total": 0
+  },
+  "watchdog": null,
+  "arrival": {
+   "tick": 262,
+   "t": 28.0,
+   "A": 8630,
+   "cx": 272.7309385863268,
+   "cy": 355.9330243337196,
+   "w": 96,
+   "bearing_deg": 1.19,
+   "d_hat_m": 0.1972,
+   "cy_ok": false
+  },
+  "old_run_ticks_total": 687,
+  "commit_events": [
+   {
+    "tick": 56,
+    "kind": "enter",
+    "d_m": 0.2486
+   },
+   {
+    "tick": 224,
+    "kind": "release",
+    "why": "distance_jump",
+    "d_m": 0.1984
+   },
+   {
+    "tick": 227,
+    "kind": "enter",
+    "d_m": 0.1984
+   }
+  ]
+ },
+ "rows_sample": [
+  {
+   "tick": 251,
+   "old_posture3": 740,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.7611,
+   "new_d_hat": 0.2248,
+   "old_pulse": [
+    "fwd",
+    1,
+    0.1
+   ],
+   "new_pulse": [
+    "fwd",
+    1,
+    0.1
+   ]
+  },
+  {
+   "tick": 252,
+   "old_posture3": 504,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.2015,
+   "new_d_hat": 0.2137,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 253,
+   "old_posture3": 655,
+   "new_posture3": 500,
+   "old_state": "held",
+   "new_state": "held",
+   "old_d_hat": null,
+   "new_d_hat": null,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 254,
+   "old_posture3": 655,
+   "new_posture3": 500,
+   "old_state": "held",
+   "new_state": "held",
+   "old_d_hat": null,
+   "new_d_hat": null,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 255,
+   "old_posture3": 500,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.1948,
+   "new_d_hat": 0.2137,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 256,
+   "old_posture3": 500,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.1965,
+   "new_d_hat": 0.2137,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 257,
+   "old_posture3": 500,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.1906,
+   "new_d_hat": 0.1969,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 258,
+   "old_posture3": 655,
+   "new_posture3": 500,
+   "old_state": "held",
+   "new_state": "held",
+   "old_d_hat": null,
+   "new_d_hat": null,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 259,
+   "old_posture3": 655,
+   "new_posture3": 500,
+   "old_state": "held",
+   "new_state": "held",
+   "old_d_hat": null,
+   "new_d_hat": null,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 260,
+   "old_posture3": 500,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.1954,
+   "new_d_hat": 0.1956,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 261,
+   "old_posture3": 500,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.1966,
+   "new_d_hat": 0.1956,
+   "old_pulse": null,
+   "new_pulse": null
+  },
+  {
+   "tick": 262,
+   "old_posture3": 500,
+   "new_posture3": 500,
+   "old_state": "tracked",
+   "new_state": "tracked",
+   "old_d_hat": 0.1987,
+   "new_d_hat": 0.1972,
+   "old_pulse": null,
+   "new_pulse": null
+  }
+ ]
+}
