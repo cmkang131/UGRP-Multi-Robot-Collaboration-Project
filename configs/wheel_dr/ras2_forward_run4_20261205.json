@@ -1,0 +1,89 @@
+{
+  "schema": "ugrp.wheel_dr_ranges.v1",
+  "robot": "ras2",
+  "status": "MEASURED FORWARD ONLY (ras2 short-pulse bench run4, 2026-12-05, red parquet, exec set = board speed 38 = policy value 0.35, rigid-solve rx, 10 sign-corrected pulses per length, 0.03/0.04/0.06/0.10 s). gain_drive and dead_time_s come from that table; the forward gain carries a +-20% band for the unverified camera forward scale. Strafe, rotate, the three leaks and the deadband are UNMEASURED: the widths of ugrp1_fa7_placeholder.json are kept (the run's lateral/yaw numbers are low-confidence: rig errors 15 mm / 0.035 rad with a straight cube, tens of mm with a turned one). Data: experiments/sim2real-20261205-T03b-ras2/run4_ras2_red_parquet/.",
+  "ranges": {
+    "gain_drive": {
+      "lo": 1.08,
+      "hi": 1.62,
+      "basis": "ras2 run4 forward step at 0.10 s, exec set: 15.18 mm (median of 10 sign-corrected pulses, sd 0.93) vs the sim reference 11.29 mm (value 0.35, 0.10 s, n=3) = x1.345. Band x0.8 to x1.2 (1.08-1.62) for the unverified camera forward scale: the anchor rows read 1.34 (uni35) and 1.21 (uni40) times the T03-ras2 area-scale references (n=3 each) and it is not known which side is off. The slope of the whole measured table is 184 mm/s against the sim surrogate's 164 mm/s (x1.12); the rest of the 0.10 s ratio is the earlier onset (dead_time_s)."
+    },
+    "gain_strafe": {
+      "lo": 0.5,
+      "hi": 1.5,
+      "basis": "UNMEASURED on ras2 (placeholder width kept from ugrp1_fa7_placeholder.json). NO sim-vs-real ratio exists for strafe. T03 left/right at board speed 55/65 gave 6.7-7.3 mm along one axis vs sim 10.6-14.5 mm (about x0.5-0.7) but the camera axis meaning was never verified and the speeds are outside 35-40. Wide placeholder."
+    },
+    "gain_rotate": {
+      "lo": 1.0,
+      "hi": 3.0,
+      "basis": "UNMEASURED on ras2 (placeholder width kept from ugrp1_fa7_placeholder.json). FA-8 P2 rotation gain 1-3x; FA-7 'real 2-3x sim' used camera-centroid bearing, which is inflated by camera parallax (~1.8x). Contact-point polar angle about the base gives 0.137 rad at speed 40, i.e. about x1.1-1.5 of the sim 0.09-0.12 rad. Range kept at FA-8 until the bench decides."
+    },
+    "leak_lateral": {
+      "lo": -0.16,
+      "hi": 0.16,
+      "basis": "UNMEASURED on ras2 (placeholder width kept from ugrp1_fa7_placeholder.json). FA-7: forward pulse leaks -2.2 mm per 15.3 mm = 14% lateral (one contact point: cannot separate lateral translation from yaw x range). Symmetric because the sign is robot/trim specific."
+    },
+    "leak_yaw": {
+      "lo": -0.12,
+      "hi": 0.12,
+      "basis": "UNMEASURED on ras2 (placeholder width kept from ugrp1_fa7_placeholder.json). Mismatch coefficient (yaw command per forward command), NOT rad. FA-8 states per-wheel mismatch +-5%. FA-7 -0.03 rad per forward pulse (bearing based) would need 0.33 and is probably parallax of the lateral shift toward an off-axis cube; it is listed as a suspect target, not covered."
+    },
+    "leak_strafe_yaw": {
+      "lo": -0.2,
+      "hi": 0.2,
+      "basis": "UNMEASURED on ras2 (placeholder width kept from ugrp1_fa7_placeholder.json). Mismatch coefficient (yaw command per strafe command). FA-8 P2 asks for strafe->yaw coupling 0-0.2 rad/pulse (bearing based); per-wheel gains cannot reach that (needs ~1.9). Placeholder keeps the worst corner of all three leaks within the 0.9 wheel-gain limit."
+    },
+    "deadband_start_fraction": {
+      "lo": 0.3,
+      "hi": 0.34,
+      "basis": "UNMEASURED on ras2 (placeholder width kept from ugrp1_fa7_placeholder.json). v7 start_fraction 0.325 (user observation: <=30 rest, >=35 moves, midpoint 32.5). Upper bound 0.34 so the teacher value 0.35 always moves."
+    },
+    "dead_time_s": {
+      "lo": 0.0,
+      "hi": 0.0,
+      "basis": "No added delay. The measured forward table is linear with an onset (x-intercept) of 19 ms (exec) / 12 ms (uni40), the sim surrogate's is 31 ms: the real robot responds EARLIER than the sim, and dead_time_s cannot be negative. So the 0.03 and 0.04 s targets are not reachable with this parameter set (see targets and the fidelity check)."
+    }
+  },
+  "targets": [
+    {
+      "id": "forward_exec_0.03s",
+      "motion": "drive",
+      "pulse_s": 0.03,
+      "quantity": "forward_mm",
+      "value": 2.33,
+      "band": 0.466,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 2.33 mm, sd 0.88 mm; band = +-20% for the camera forward scale. Surrogate extrapolation below 0.10 s (the sim table there is stick-slip noise)."
+    },
+    {
+      "id": "forward_exec_0.04s",
+      "motion": "drive",
+      "pulse_s": 0.04,
+      "quantity": "forward_mm",
+      "value": 3.75,
+      "band": 0.75,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 3.75 mm, sd 0.36 mm; band = +-20% for the camera forward scale. Surrogate extrapolation below 0.10 s (the sim table there is stick-slip noise)."
+    },
+    {
+      "id": "forward_exec_0.06s",
+      "motion": "drive",
+      "pulse_s": 0.06,
+      "quantity": "forward_mm",
+      "value": 6.9,
+      "band": 1.38,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 6.9 mm, sd 0.92 mm; band = +-20% for the camera forward scale. Surrogate extrapolation below 0.10 s (the sim table there is stick-slip noise)."
+    },
+    {
+      "id": "forward_exec_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "forward_mm",
+      "value": 15.18,
+      "band": 3.036,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 15.18 mm, sd 0.93 mm; band = +-20% for the camera forward scale."
+    }
+  ]
+}

@@ -1,0 +1,402 @@
+{
+ "test": "pick",
+ "side": "real",
+ "kind": "red",
+ "sign": null,
+ "zone_close_far": false,
+ "release": null,
+ "cap_s": 120.0,
+ "plan_seed": null,
+ "camera_pitch_offset_deg": 8.0,
+ "area_scale": 0.4,
+ "red_hue_max": 0,
+ "red_sat_min": 185,
+ "sim_camera_warp": {
+  "f_real": 620.8,
+  "pitch_offset_deg": 6.0,
+  "yaw_offset_deg": 0.0,
+  "roll_offset_deg": 0.0,
+  "cx_real": 287.68910608896766,
+  "cy_real": 218.69686648455726,
+  "d_real": [
+   -0.0199819517209417,
+   -0.1707593617153504,
+   -0.2568318201202376,
+   0.9650933421665181
+  ],
+  "width": 640,
+  "height": 480,
+  "jpeg_quality": 90
+ },
+ "sim2real_adapter": {
+  "calibration_path": "configs/real_robot/ras2_pick_20261205.json",
+  "robot_id": "ras2",
+  "measured": true,
+  "camera": {
+   "f_real": 620.8,
+   "pitch_offset_deg": 6.0,
+   "yaw_offset_deg": 0.0,
+   "roll_offset_deg": 0.0,
+   "cx_real": 287.68910608896766,
+   "cy_real": 218.69686648455726,
+   "d_real": [
+    -0.0199819517209417,
+    -0.1707593617153504,
+    -0.2568318201202376,
+    0.9650933421665181
+   ],
+   "width": 640,
+   "height": 480,
+   "jpeg_quality": 90
+  },
+  "vision": {
+   "red_hue_max": 0,
+   "red_hue_min_high": 158,
+   "red_sat_min": 185,
+   "red_v_min": 150,
+   "red_glare_v_min": 240,
+   "red_glare_sat_min": 24,
+   "blue_v_min": 140,
+   "dark_v_max": 0,
+   "body_sat_min": 230,
+   "seg5_clean": true,
+   "survey_early_stop": true,
+   "skip_face_align": true,
+   "abort_on_approach_fail": true,
+   "lost_stop_ticks": 6,
+   "act_max_drive_ticks": 12,
+   "approach_lat_tol_m": 0.006,
+   "approach_dist_tol_m": 0.008,
+   "approach_pos_gate_m": 0.6,
+   "approach_visual_closed_loop": true,
+   "face_align_wide_edge_m": 0.0,
+   "face_align_yaw_tol_deg": 10.0,
+   "area_scale": 0.4,
+   "survey_size_ratio_min": 0.0,
+   "approach_contact_target_m": 0.18,
+   "handover_prewarm": true,
+   "camera_pitch_offset_deg": 8.0,
+   "camera_pitch_table": [
+    [
+     740.0,
+     2320.0,
+     8.0
+    ],
+    [
+     760.0,
+     2360.0,
+     5.4
+    ],
+    [
+     780.0,
+     2380.0,
+     5.0
+    ],
+    [
+     740.0,
+     2380.0,
+     4.4
+    ],
+    [
+     700.0,
+     2440.0,
+     3.7
+    ],
+    [
+     640.0,
+     2440.0,
+     3.0
+    ],
+    [
+     556.0,
+     2476.0,
+     -0.5
+    ],
+    [
+     500.0,
+     2500.0,
+     -0.2
+    ]
+   ],
+   "approach_posture_commit": true,
+   "approach_oscillation_watchdog": true
+  },
+  "pulse_scale": {
+   "drive": 0.77,
+   "rotate": 0.68,
+   "strafe": 0.7
+  }
+ },
+ "sim_spawn_r1": null,
+ "sim_moved_boxes": {},
+ "preflight": {
+  "ok": true,
+  "reason": "ok",
+  "kind": "red",
+  "n_blobs": 1,
+  "best": {
+   "A": 3996,
+   "cx": 294.7,
+   "cy": 310.8,
+   "x0": 265,
+   "y0": 273,
+   "x1": 325,
+   "y1": 346,
+   "whole": true,
+   "d_hat_m": 0.292
+  },
+  "recommendation": "Ready to run."
+ },
+ "approach": {
+  "enabled": true,
+  "object_kind": "red",
+  "arrived": true,
+  "reason": "arrived",
+  "ticks_code": 103,
+  "ticks_visible": 93,
+  "arrival": {
+   "tick": 102,
+   "t": 12.0,
+   "A": 12098,
+   "cx": 291.7850057860803,
+   "cy": 323.48743593982476,
+   "w": 122,
+   "bearing_deg": -0.41,
+   "d_hat_m": 0.2028,
+   "cy_ok": true
+  },
+  "posture_at_end": {
+   "1": 2000,
+   "3": 500,
+   "4": 2500,
+   "5": 1320,
+   "6": 1500
+  },
+  "handoff_hint": {
+   "bearing_rad": -0.01119,
+   "distance_m": 0.4373,
+   "facing_rad": -0.01119
+  },
+  "navigation": {
+   "pre_station_rel_start_m": [
+    0.0373,
+    -0.0004
+   ],
+   "turn1_rad": -0.0112,
+   "forward_m": 0.0373,
+   "turn2_rad": 0.0,
+   "steps": 4,
+   "legs": [
+    {
+     "to_rel_m": [
+      0.0373,
+      -0.0004
+     ],
+     "turn_rad": -0.0112,
+     "forward_m": 0.0373
+    }
+   ],
+   "via_rel_start_m": null,
+   "nav_done_tick": 3
+  },
+  "search": {
+   "pulses": 0,
+   "sweep_state": null
+  },
+  "via_check": {
+   "others_start_m": [],
+   "clearance_to_line_m": [],
+   "via_used": false
+  },
+  "near_range": {
+   "relook_cycles": 1,
+   "gate_rejected_detections": 3,
+   "relook_d_m": [
+    0.2,
+    0.25,
+    0.3,
+    0.35,
+    0.45
+   ],
+   "relook_dist_m": 0.45,
+   "pos_gate_m": 0.25,
+   "clip_creep_stop_m": 0.3,
+   "clip_hold_max": 30,
+   "creep_lost_max_m": 0.12,
+   "reanchors": 20,
+   "relook_reset_run": 3
+  },
+  "odometry_end": [
+   0.1909,
+   0.0421,
+   -0.047
+  ],
+  "posture_commit": {
+   "enabled": true,
+   "events": [
+    {
+     "tick": 68,
+     "kind": "enter",
+     "d_m": 0.2485
+    }
+   ]
+  },
+  "oscillation": null,
+  "tracking": {
+   "acquisitions": 1,
+   "reacquisitions": 0,
+   "switches": 3,
+   "two_blob_frames": 5,
+   "held_frames": 4,
+   "search_frames": 6,
+   "first_acquisition": {
+    "tick": 6,
+    "cost": 0.781,
+    "A": 2185,
+    "cx": 347.57,
+    "cy": 352.59,
+    "n_blobs": 1
+   },
+   "events": [
+    {
+     "tick": 12,
+     "kind": "switch",
+     "from_A": 682,
+     "to_A": 4164,
+     "n_blobs": 1
+    },
+    {
+     "tick": 51,
+     "kind": "switch",
+     "from_A": 8695,
+     "to_A": 9658,
+     "n_blobs": 1
+    },
+    {
+     "tick": 52,
+     "kind": "switch",
+     "from_A": 9658,
+     "to_A": 8925,
+     "n_blobs": 1
+    }
+   ]
+  },
+  "references": {
+   "cx_ref_px": 286.9,
+   "cy_ref_px": 327.1,
+   "A_lo_px": 8202.4,
+   "A_hi_px": 8778.800000000001,
+   "A_ref_px": 8515.6,
+   "d_stop_m": 0.2,
+   "area_scale": 0.4
+  },
+  "inputs": "own RGB, own issued commands, one observed-list index",
+  "trace_file": "approach-trace.json",
+  "variant": "approach_survey_v1",
+  "survey": {
+   "entries": [
+    {
+     "kind": "red",
+     "x": 0.43726935250973664,
+     "y": -0.004893917412717006,
+     "bearing_rad": -0.011191530029052606,
+     "distance_m": 0.4372967380074162,
+     "observations": 3,
+     "dispersion": 0.0005057536356206921
+    }
+   ],
+   "selected_index": 0,
+   "evidence": {
+    "frames": 3,
+    "components": 3,
+    "whole": 3,
+    "projection_rejected": 0,
+    "range_rejected": 0,
+    "accepted": 3,
+    "merged": 2,
+    "new_tracks": 1
+   },
+   "pan_sequence": [
+    1500,
+    1250,
+    1000,
+    750,
+    500,
+    1000,
+    1500,
+    1750,
+    2000,
+    2250,
+    2500,
+    2000,
+    1500
+   ]
+  },
+  "approach_reason": "arrived",
+  "alignment": {
+   "ran": false,
+   "reason": "skipped_by_config",
+   "recover_steps": 0,
+   "pulses": [],
+   "face_type": null,
+   "quarter_orbit_used": false
+  },
+  "stage_ticks": {
+   "init": 10,
+   "survey": 8,
+   "restore": 0,
+   "approach": 103,
+   "align": 0
+  },
+  "stage_log": [
+   {
+    "stage": "select",
+    "result": "selected_early",
+    "index": 0,
+    "entries": 1,
+    "pan_pose": 0
+   },
+   {
+    "stage": "approach",
+    "reason": "arrived",
+    "ticks": 103
+   }
+  ]
+ },
+ "selected": {
+  "entries": [
+   {
+    "kind": "red",
+    "x": 0.43726935250973664,
+    "y": -0.004893917412717006,
+    "bearing_rad": -0.011191530029052606,
+    "distance_m": 0.4372967380074162,
+    "observations": 3,
+    "dispersion": 0.0005057536356206921
+   }
+  ],
+  "selected_index": 0
+ },
+ "rule": {
+  "wanted": false,
+  "armed_at_handover": true,
+  "note": "armed: approach arrived",
+  "act_clock": {
+   "rebased_at_s": 13.700000000000001,
+   "approach_s": 15.0
+  }
+ },
+ "learned_done_ignored_rows": 0,
+ "skill": "grasp",
+ "done_times": {},
+ "finished": true,
+ "abort_reason": "act_drive_limit",
+ "act_only": false,
+ "act_drive_ticks": 13,
+ "wall_s": 23.0,
+ "act_latency_s": {
+  "n": 2,
+  "median": 1.278697381960228,
+  "max": 1.278697381960228
+ }
+}

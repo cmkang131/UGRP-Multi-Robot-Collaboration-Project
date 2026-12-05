@@ -1,0 +1,102 @@
+{
+ "robot_id": "ras2",
+ "date": "2026-12-05",
+ "note": "New dated entry. The 11/25 file experiments/sim2real-20261125-T03-ras2/camera_pitch_diag.json is not changed; this one supersedes its f=516 recommendation for the far posture.",
+ "posture_far": {
+  "1": 2000,
+  "3": 740,
+  "4": 2320,
+  "5": 1320,
+  "6": 1500
+ },
+ "result": {
+  "camera_pitch_offset_deg": 14.0,
+  "intrinsics": "ground_projection stock K (fx 619.5, fy 622.2) and its fisheye D; no focal-length override",
+  "fit": "grid over pitch 8-26 deg and focal 440-700 px; residuals are ln(row-implied range / width-implied range) for 3 frames of 12/05 and ln(range / 0.445 m) for the 11/25 tape point, both by row and by width",
+  "best": {
+   "pitch_deg": 14,
+   "focal_px": 620,
+   "rms_ln": 0.019
+  },
+  "next_best": [
+   {
+    "pitch_deg": 15,
+    "focal_px": 600,
+    "rms_ln": 0.027
+   },
+   {
+    "pitch_deg": 13,
+    "focal_px": 640,
+    "rms_ln": 0.03
+   },
+   {
+    "pitch_deg": 15,
+    "focal_px": 620,
+    "rms_ln": 0.03
+   }
+  ],
+  "frames_of_12_05_alone_cannot_separate_pitch_and_focal": {
+   "best": [
+    {
+     "pitch_deg": 12,
+     "focal_px": 660,
+     "rms_ln": 0.013
+    },
+    {
+     "pitch_deg": 13,
+     "focal_px": 640,
+     "rms_ln": 0.013
+    },
+    {
+     "pitch_deg": 14,
+     "focal_px": 620,
+     "rms_ln": 0.016
+    },
+    {
+     "pitch_deg": 17,
+     "focal_px": 580,
+     "rms_ln": 0.016
+    }
+   ],
+   "reading": "pitch and focal trade off along a line; the 11/25 tape point (0.445 m) picks 14 / 620. Pitch uncertainty is about +-1.5 deg, focal about +-30 px."
+  },
+  "servo_bench_f516_rejected": "pitch 14 with f 516: the 54 px cube at row 320 reads 0.370 m by row but 0.302 m by width (20% apart), and the 38 px cube at row 168 reads 0.589 m by row but 0.461 m by width (24% apart); the stock K gives 0.387 / 0.382 m and 0.570 / 0.557 m"
+ },
+ "data": {
+  "look1_12_05": {
+   "cube_width_px": 38,
+   "lowest_row_px": 168.0,
+   "area_px": 951,
+   "row_implied_range_mm": 571,
+   "width_implied_range_mm": 557
+  },
+  "look2_12_05": {
+   "cube_width_px": 54,
+   "lowest_row_px": 320.0,
+   "area_px": 2017,
+   "row_implied_range_mm": 387,
+   "width_implied_range_mm": 382
+  },
+  "look3_12_05": {
+   "cube_width_px": 36,
+   "lowest_row_px": 160.0,
+   "area_px": 983,
+   "row_implied_range_mm": 585,
+   "width_implied_range_mm": 588
+  },
+  "servo_01_far_11_25": {
+   "cube_width_px": 46,
+   "lowest_row_px": 267.0,
+   "area_px": 2339,
+   "tape_range_mm": 445,
+   "row_implied_range_mm": 437
+  },
+  "range_frame": "metres ahead of the ground_projection origin, which is about 5-7 cm behind the robot's front"
+ },
+ "lens_distortion": "already modelled: ground_projection projects every pixel through cv2.fisheye with the stock K and D (undistortPoints / distortPoints). The remaining model error is pitch, focal and principal point, not the distortion family. Distortion coefficients and principal point were not re-estimated for ras2.",
+ "not_verified": [
+  "pitch and focal as a pair beyond the +-1.5 deg / +-30 px above (4 cube positions, one tape measurement)",
+  "principal point and distortion coefficients of the ras2 camera",
+  "that the 11/25 tape distance of 0.445 m was measured from the ground_projection origin"
+ ]
+}
