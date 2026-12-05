@@ -67,9 +67,11 @@ def board_command(value, minimum):
 
 
 class Link:
-    def __init__(self, host, user, output, execute, seconds, expected_host='ras2'):
+    def __init__(self, host, user, output, execute, seconds, expected_host='ras2', *, camera_only=False):
         if expected_host not in ('ras1', 'ras2', 'ugrp1'):
             raise ValueError('Unsupported expected robot hostname')
+        if execute and camera_only:
+            raise ValueError('Camera-only sessions cannot execute motion')
         self.process = None
         self.stderr = (output / 'ssh-stderr.log').open('w', encoding='utf-8')
         self.ssh = ['ssh', '-T', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=accept-new',
@@ -102,6 +104,8 @@ class Link:
         command = f'cd {remote} && exec python3 -u pi_bridge.py --control masterpi_control.py --seconds {seconds + 30} --expected-host {expected_host}'
         if execute:
             command += ' --execute'
+        elif camera_only:
+            command += ' --camera-only'
         self.process = subprocess.Popen([*self.ssh, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self.stderr, text=True, encoding='utf-8', bufsize=1)
         self.responses = queue.Queue()

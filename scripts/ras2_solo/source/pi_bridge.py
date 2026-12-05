@@ -97,7 +97,9 @@ class Hardware:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--control', type=Path, required=True)
-    parser.add_argument('--execute', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--execute', action='store_true')
+    mode.add_argument('--camera-only', action='store_true')
     parser.add_argument('--seconds', type=float, default=300)
     parser.add_argument('--expected-host', choices=('ras1', 'ras2', 'ugrp1'), default='ras2')
     args = parser.parse_args()
@@ -125,9 +127,10 @@ def main():
                 hardware = Hardware(control)
                 hardware.stop()
                 hardware.thread.start()
-            probe = control.probe_hardware()
-        emit({'ready': True, 'host': socket.gethostname(), 'execute': args.execute, 'probe': probe,
-              'pose': {str(k): v for k, v in control.load_pose_state().items()}})
+            probe = None if args.camera_only else control.probe_hardware()
+        pose = hardware.pose if hardware else {str(k): v for k, v in control.load_pose_state().items()}
+        emit({'ready': True, 'host': socket.gethostname(), 'execute': args.execute,
+              'camera_only': args.camera_only, 'probe': probe, 'pose': pose})
         while time.monotonic() - begin < args.seconds:
             if hardware and hardware.error:
                 raise RuntimeError(hardware.error)
