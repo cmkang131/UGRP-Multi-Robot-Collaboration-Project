@@ -1,0 +1,149 @@
+{
+ "self_check_old_vs_old": 0.0,
+ "n_layers_encoder": 4,
+ "n_layers_decoder": 1,
+ "old->r1": {
+  "head": {
+   "rel_l2": 0.26222245387396825,
+   "n_values": 7182
+  },
+  "backbone": {
+   "rel_l2": 0.02974126560771392,
+   "n_values": 11176512
+  },
+  "bn_stats": {
+   "rel_l2": 0.0,
+   "n_values": 9600
+  },
+  "decoder": {
+   "rel_l2": 0.085626800860439,
+   "n_values": 5385856
+  },
+  "inputs": {
+   "rel_l2": 0.02480520514676675,
+   "n_values": 589888
+  },
+  "encoder": {
+   "rel_l2": 0.10289483047246985,
+   "n_values": 17332736
+  },
+  "vae": {
+   "rel_l2": 0.057139667150846035,
+   "n_values": 17332736
+  },
+  "all_params": {
+   "rel_l2": 0.07281856879807862,
+   "n_values": 51824910
+  },
+  "fine": {
+   "backbone.conv1+bn1": 0.0036896322988535114,
+   "backbone.layer1": 0.012353150615715527,
+   "backbone.layer2": 0.019579272337666803,
+   "backbone.layer3": 0.028951511508022432,
+   "backbone.layer4": 0.03270978227684403,
+   "encoder.layer0": 0.10225371336668419,
+   "encoder.layer1": 0.10531221411384159,
+   "encoder.layer2": 0.10302972710537468,
+   "encoder.layer3": 0.1009392696786749,
+   "decoder.layer0": 0.08903502328633452,
+   "state_proj(enc).masked128cols": 0.04724958516248869,
+   "state_proj(enc).other124cols": 0.1030128807760831
+  }
+ },
+ "old->r2": {
+  "head": {
+   "rel_l2": 0.25031947366985086,
+   "n_values": 7182
+  },
+  "backbone": {
+   "rel_l2": 0.030484501589830685,
+   "n_values": 11176512
+  },
+  "bn_stats": {
+   "rel_l2": 0.0,
+   "n_values": 9600
+  },
+  "decoder": {
+   "rel_l2": 0.08391932586520641,
+   "n_values": 5385856
+  },
+  "inputs": {
+   "rel_l2": 0.02507400951598972,
+   "n_values": 589888
+  },
+  "encoder": {
+   "rel_l2": 0.1124507798346402,
+   "n_values": 17332736
+  },
+  "vae": {
+   "rel_l2": 0.057482196798728284,
+   "n_values": 17332736
+  },
+  "all_params": {
+   "rel_l2": 0.077060993149183,
+   "n_values": 51824910
+  },
+  "fine": {
+   "backbone.conv1+bn1": 0.004759830016987033,
+   "backbone.layer1": 0.011766601950085312,
+   "backbone.layer2": 0.019294649501005002,
+   "backbone.layer3": 0.02959010728541757,
+   "backbone.layer4": 0.03364245354241988,
+   "encoder.layer0": 0.10925605920590889,
+   "encoder.layer1": 0.11321707155362785,
+   "encoder.layer2": 0.11387853457792327,
+   "encoder.layer3": 0.11338906919696334,
+   "decoder.layer0": 0.08726111546617764,
+   "state_proj(enc).masked128cols": 0.0,
+   "state_proj(enc).other124cols": 0.10239233606483675
+  }
+ },
+ "r1->r2": {
+  "head": {
+   "rel_l2": 0.06659188045728319,
+   "n_values": 7182
+  },
+  "backbone": {
+   "rel_l2": 0.037408380745435,
+   "n_values": 11176512
+  },
+  "bn_stats": {
+   "rel_l2": 0.0,
+   "n_values": 9600
+  },
+  "decoder": {
+   "rel_l2": 0.07686940111879466,
+   "n_values": 5385856
+  },
+  "inputs": {
+   "rel_l2": 0.0285252627373534,
+   "n_values": 589888
+  },
+  "encoder": {
+   "rel_l2": 0.12977997026525417,
+   "n_values": 17332736
+  },
+  "vae": {
+   "rel_l2": 0.040051001275873355,
+   "n_values": 17332736
+  },
+  "all_params": {
+   "rel_l2": 0.08280044595592066,
+   "n_values": 51824910
+  },
+  "fine": {
+   "backbone.conv1+bn1": 0.004002895248263825,
+   "backbone.layer1": 0.012075738567851605,
+   "backbone.layer2": 0.021240735873422914,
+   "backbone.layer3": 0.034427879731091966,
+   "backbone.layer4": 0.042019554067658435,
+   "encoder.layer0": 0.12846304699211206,
+   "encoder.layer1": 0.13517306552514388,
+   "encoder.layer2": 0.13413589411767823,
+   "encoder.layer3": 0.12089585324185154,
+   "decoder.layer0": 0.0799331255391719,
+   "state_proj(enc).masked128cols": 0.047244422569974034,
+   "state_proj(enc).other124cols": 0.07590498716130348
+  }
+ }
+}
