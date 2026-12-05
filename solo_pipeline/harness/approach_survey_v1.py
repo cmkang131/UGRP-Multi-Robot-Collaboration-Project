@@ -19,6 +19,7 @@ Inputs are JPEG bytes, the caller's command clock and the integer index. No plan
 contact or simulator value is accepted. The component modules live in approach_survey_v1_parts/.
 """
 import importlib.util
+import math
 import os
 import sys
 from pathlib import Path
@@ -80,6 +81,7 @@ class SurveyApproach:
         self._issued = dict(FAR_POSTURE)
         self._count = 0
         self._pose = 0
+        self._recheck = None
         self._ticks = {'init': 0, 'survey': 0, 'restore': 0, 'approach': 0, 'align': 0}
 
     @property
@@ -149,7 +151,33 @@ class SurveyApproach:
                 self.stage = 'approach'
                 self.stage_log.append({'stage': 'select', 'result': 'selected', 'index': index,
                                        'entries': len(self.entries)})
+                target = self.entries[index]
+                if self.look_down and target['distance_m'] < self.baseline.RELOOK_DIST_M:
+                    posture = self.baseline.posture_for(target['distance_m'])
+                    self._recheck = self.student.Survey(self.baseline, tilt_postures=(posture,))
+                    self.stage, self._count = 'recheck', 0
+                    self._ticks['recheck'] = 0
+                    return self._hold(now, posture)
             return self._hold(now, FAR_POSTURE)
+        if self.stage == 'recheck':
+            if self._count >= RESTORE_TICKS:
+                self._recheck.observe(jpeg, dict(self._issued))
+            self._count += 1
+            if self._count >= RESTORE_TICKS + POSE_FRAMES:
+                target = self.entries[self.index]
+                confirmed = any(
+                    item['kind'] == target['kind'] and item['observations'] >= POSE_FRAMES
+                    and math.hypot(item['x'] - target['x'], item['y'] - target['y']) <= self.student.MERGE_RADIUS_M
+                    for item in self._recheck.entries()
+                )
+                self.stage_log.append({'stage': 'recheck', 'confirmed': confirmed,
+                                       'pwm': dict(self._issued), 'evidence': dict(self._recheck.evidence)})
+                if confirmed:
+                    self.stage = 'approach'
+                else:
+                    self.arrived, self.reason = True, 'near_target_not_reconfirmed'
+                    self.approach_reason = self.reason
+            return self._hold(now, self._issued)
         if self.stage == 'approach':
             value = self.servo.step(jpeg, now)
             self.trace = self.servo.trace
