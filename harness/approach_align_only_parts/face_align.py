@@ -51,7 +51,10 @@ def estimate(jpeg, kind, posture, previous=None):
     candidates = [k for k in range(1, n) if stats[k, 4] > 300
                   and abs(cents[k, 0] - 286.9) < 120]
     if previous is not None:
-        candidates = [k for k in candidates if math.dist(cents[k], previous) < 80]
+        near = [k for k in candidates if math.dist(cents[k], previous) < 80]
+        # Use the 80 px gate to disambiguate multiple central candidates, but do not drop a
+        # sole unambiguous central target after a high-gain turn/strafe jump (95-120+ px).
+        candidates = near if (near or len(candidates) != 1) else candidates
     if len(candidates) != 1:
         return {'valid': False, 'hint': hint, 'reject': 'missing_or_ambiguous_component'}
     k = candidates[0]
@@ -122,6 +125,10 @@ class FaceAligner:
         self.wrapped = False
         self.last_lat = 0.0
         self.recover_budget, self.recover_used = 16, 0
+        self.max_consecutive_recover_reverse = 3
+        self.consecutive_recover_reverse = 0
+        self.max_consecutive_recover_fwd = 3
+        self.consecutive_recover_fwd = 0
 
     def step(self, jpeg, now):
         if type(jpeg) is not bytes or type(now) not in (int, float) or not math.isfinite(now):
@@ -152,12 +159,14 @@ class FaceAligner:
                 stable = len(valid) >= 2 and max(abs(wrap90(v['yaw_rad']-mean)) for v in valid) < math.radians(3)
                 recovered = False
                 if not valid and self.recover_budget > 0:
-                    # Nothing usable in view: the approach can hand over with the box cut off by the image
-                    # edge (5 of 18 development runs). Bring it back into view with own commands only:
-                    # turn towards the colour if it sits off to one side, else look down, else back up.
+                    # Nothing usable in view: bring the box back with own commands only.
+                    # Turn toward off-centre colour; look down if not already in look-down posture;
+                    # step forward if clipped at the top edge (box too far); otherwise back up,
+                    # capped at max_consecutive_recover_reverse to prevent blind reverse runaways.
                     hints = [v['hint'] for v in batch if v.get('hint')]
                     h = hints[-1] if hints else None
                     off = (h['cx'] - 286.9) if h else 0.
+                    top_clipped = bool(h and h['y0'] <= 10 and h['y1'] < 470)
                     action = None
                     if h and (abs(off) > 120 or h['x0'] <= 2 or h['x1'] >= 638) and abs(off) > 40:
                         action = ('turn', -math.copysign(1, off), .075)
@@ -166,21 +175,35 @@ class FaceAligner:
                         cmd['pwm'] = {str(k): v for k, v in self.posture.items()}
                         row['recover'] = 'look_down'
                         self.rest = 5
-                    else:
+                        self.consecutive_recover_reverse = 0
+                        self.consecutive_recover_fwd = 0
+                        recovered = True
+                    elif top_clipped:
+                        if self.consecutive_recover_fwd < self.max_consecutive_recover_fwd:
+                            action = ('fwd', 1.0, .075)
+                            self.consecutive_recover_fwd += 1
+                            self.consecutive_recover_reverse = 0
+                    elif self.consecutive_recover_reverse < self.max_consecutive_recover_reverse:
                         action = ('fwd', -1.0, .10)
+                        self.consecutive_recover_reverse += 1
+                        self.consecutive_recover_fwd = 0
                     if action:
                         mode, sign, duration = action
+                        if mode == 'turn':
+                            self.consecutive_recover_reverse = 0
+                            self.consecutive_recover_fwd = 0
                         pattern = {'fwd': [1, 1, 1, 1], 'turn': [-1, 1, -1, 1]}[mode]
                         cmd['wheels'] = [.35 * sign * q for q in pattern]
                         cmd['duration_s'] = [duration] * 4
                         row['pulse'] = {'mode': mode, 'sign': sign, 'duration_s': duration, 'recover': True}
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
                         self.rest = 3
-                    self.recover_budget -= 1
-                    self.recover_used += 1
-                    self.previous = None
-                    row['state'] = 'recover'
-                    recovered = True
+                        recovered = True
+                    if recovered:
+                        self.recover_budget -= 1
+                        self.recover_used += 1
+                        self.previous = None
+                        row['state'] = 'recover'
                 if recovered:
                     pass
                 elif not stable:
@@ -198,6 +221,8 @@ class FaceAligner:
                         self.done, self.reason = True, 'quality_exhausted'
                 else:
                     self.bad_batches = 0
+                    self.consecutive_recover_reverse = 0
+                    self.consecutive_recover_fwd = 0
                     cx = median(v['cx'] for v in valid)-286.9
                     distance = median(v['contact_x_m'] for v in valid)
                     area = median(v['area'] for v in valid)
@@ -274,6 +299,8 @@ class FaceAligner:
                         cmd['duration_s'] = [duration]*4
                         row['pulse'] = {'mode': mode, 'sign': sign, 'duration_s': duration}
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
+                        if mode == 'turn':
+                            self.previous = None
                         self.rest = 3
         if len(self.pulses) >= 260 or self.ticks >= 1600:
             self.done, self.reason = True, 'alignment_budget'

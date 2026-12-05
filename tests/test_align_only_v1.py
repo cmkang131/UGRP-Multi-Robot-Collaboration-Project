@@ -307,3 +307,133 @@ def test_runner_align_only_and_exec_gain_arg_validation():
                             exec_gain='bad_key=1')
     with pytest.raises(ValueError, match='unknown exec gain key'):
         next(gen3)
+
+
+# --- FaceAligner D/E high-gain tracking re-acquisition & recover safety tests ---
+
+def _cube_jpeg(cx: int, y0: int = 220, y1: int = 320, w: int = 90,
+               color: tuple[int, int, int] = (226, 209, 68)) -> bytes:
+    img = _floor_bgr()
+    x0, x1 = max(0, int(cx - w // 2)), min(640, int(cx + w // 2))
+    cv2.rectangle(img, (x0, max(0, y0)), (x1, min(480, y1)), color, -1)
+    return _encode_jpeg(img)
+
+
+def _make_aligner(fa, kind: str = 'cyan'):
+    entry = {'kind': kind, 'x': 0.2, 'y': 0.0, 'bearing_rad': 0.0,
+             'distance_m': 0.2, 'observations': 2, 'dispersion': 0.0}
+    return fa.FaceAligner(None, c, [entry], 0, dict(LOOK_DOWN_POSTURE))
+
+
+def test_face_align_reacquires_sole_target_after_95_to_120px_jump_and_preserves_multibox_gate():
+    fa = _load_align_face_mod()
+    # Initial lock at cx ~ 200
+    e0 = fa.estimate(_cube_jpeg(200), 'cyan', LOOK_DOWN_POSTURE)
+    assert e0['valid'] is True
+    prev = [e0['cx'], e0['cy']]
+
+    # High-gain turn shifts sole central target by +105 px and +120 px (> old 80 px gate)
+    for new_cx in (305, 320):
+        e = fa.estimate(_cube_jpeg(new_cx), 'cyan', LOOK_DOWN_POSTURE, previous=prev)
+        assert e['valid'] is True, f'expected re-acquisition at cx={new_cx}, got {e}'
+        assert abs(e['cx'] - new_cx) < 2.0
+
+    # Multi-box ambiguity safety: 2 full-width boxes inside central band (|cx - 286.9| < 120)
+    img_two = _floor_bgr()
+    cv2.rectangle(img_two, (160, 220), (250, 320), (226, 209, 68), -1)  # cx ~ 205
+    cv2.rectangle(img_two, (310, 220), (400, 320), (226, 209, 68), -1)  # cx ~ 355
+    jpg_two = _encode_jpeg(img_two)
+    # When previous is within 80 px of one box, it still disambiguates cleanly.
+    e_track = fa.estimate(jpg_two, 'cyan', LOOK_DOWN_POSTURE, previous=[205.0, 270.0])
+    assert e_track['valid'] is True and abs(e_track['cx'] - 205.0) < 5.0
+    # When previous is far from BOTH boxes, ambiguity is still rejected (no arbitrary pick).
+    e_ambig = fa.estimate(jpg_two, 'cyan', LOOK_DOWN_POSTURE, previous=[280.0, 40.0])
+    assert e_ambig['valid'] is False and e_ambig['reject'] == 'missing_or_ambiguous_component'
+
+
+def test_face_aligner_resets_previous_on_turn_and_converges_without_recover_on_105px_jump():
+    fa = _load_align_face_mod()
+    aligner = _make_aligner(fa, 'cyan')
+    jpg_before = _cube_jpeg(200)  # cx_error ~ -87 px (|cx| > 60 -> triggers 'turn')
+    jpg_after = _cube_jpeg(305)   # +105 px jump into centring band (cx_error ~ +18 px)
+
+    turned = False
+    t = 0.0
+    for _ in range(30):
+        t = round(t + 0.1, 3)
+        aligner.step(jpg_after if turned else jpg_before, t)
+        if not turned and aligner.pulses:
+            assert aligner.pulses[-1]['mode'] == 'turn'
+            # Turning invalidates old pixel coordinates -> previous cleared immediately.
+            assert aligner.previous is None
+            turned = True
+        if aligner.done:
+            break
+
+    assert turned is True
+    assert aligner.done is True
+    assert aligner.reason.startswith('aligned_')
+    assert aligner.recover_used == 0
+    assert not any(p.get('recover') for p in aligner.pulses)
+
+
+def test_face_aligner_caps_consecutive_blind_reverse_recovery_on_missing_cube():
+    fa = _load_align_face_mod()
+    aligner = _make_aligner(fa, 'cyan')
+    blank = _encode_jpeg(_floor_bgr())
+
+    t = 0.0
+    for _ in range(120):
+        t = round(t + 0.1, 3)
+        aligner.step(blank, t)
+        if aligner.done:
+            break
+
+    assert aligner.done is True
+    assert aligner.reason == 'quality_exhausted'
+    rev_pulses = [p for p in aligner.pulses if p['mode'] == 'fwd' and p['sign'] < 0]
+    assert len(rev_pulses) == aligner.max_consecutive_recover_reverse == 3
+    assert aligner.recover_used == 3  # never exhausts all 16 recover steps blindly backing up
+
+
+def test_face_aligner_steps_forward_on_top_clip_and_caps_forward_recovery():
+    fa = _load_align_face_mod()
+    aligner = _make_aligner(fa, 'cyan')
+    # Cube clipped at top border (y0=0, y1=80 -> too far in look_down view)
+    top_clipped = _cube_jpeg(287, y0=0, y1=80, w=80)
+
+    t = 0.0
+    for _ in range(120):
+        t = round(t + 0.1, 3)
+        aligner.step(top_clipped, t)
+        if aligner.done:
+            break
+
+    assert aligner.done is True
+    assert aligner.reason == 'quality_exhausted'
+    fwd_pulses = [p for p in aligner.pulses if p['mode'] == 'fwd' and p['sign'] > 0]
+    rev_pulses = [p for p in aligner.pulses if p['mode'] == 'fwd' and p['sign'] < 0]
+    assert len(fwd_pulses) == aligner.max_consecutive_recover_fwd == 3
+    assert len(rev_pulses) == 0  # must NEVER back up when box is already clipped at top edge
+
+
+def test_face_aligner_bottom_clip_reverses_then_recovers_and_resets_counter():
+    fa = _load_align_face_mod()
+    aligner = _make_aligner(fa, 'cyan')
+    # Cube clipped at bottom border (too close -> backing up brings it into view)
+    bottom_clipped = _cube_jpeg(287, y0=390, y1=480, w=110)
+    centered_ok = _cube_jpeg(287, y0=220, y1=320, w=90)
+
+    t = 0.0
+    for _ in range(40):
+        t = round(t + 0.1, 3)
+        jpg = centered_ok if aligner.recover_used >= 1 else bottom_clipped
+        aligner.step(jpg, t)
+        if aligner.done:
+            break
+
+    assert aligner.done is True
+    assert aligner.reason.startswith('aligned_')
+    rev_pulses = [p for p in aligner.pulses if p['mode'] == 'fwd' and p['sign'] < 0]
+    assert len(rev_pulses) == 1
+    assert aligner.consecutive_recover_reverse == 0
