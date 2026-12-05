@@ -105,10 +105,14 @@ def _quantity(table, motion, t, name):
     raise ValueError(f'unknown target quantity {name!r}')
 
 
-def check_targets(ranges: WheelDRRanges, cal: dict, n: int = 4000, seed: int = 20261205) -> list[dict]:
-    """One row per target: where it falls in the DR distribution and whether it is covered."""
+def check_targets(ranges: WheelDRRanges, cal: dict, n: int = 4000, seed: int = 20261205, allow_short: bool = False) -> list[dict]:
+    """One row per target: where it falls in the DR distribution and whether it is covered.
+
+    ``allow_short``: also judge targets below 0.10 s. The surrogate is then an extrapolation of the sim's 0.10/0.15 s response (rows say
+    ``extrapolated``): it checks the DR arithmetic against the measured table, not the behaviour of MuJoCo at short pulses.
+    """
     short = [t['id'] for t in ranges.targets if t['pulse_s'] < MIN_VALID_PULSE_S - 1e-9]
-    if short:
+    if short and not allow_short:
         raise ValueError(f'surrogate is only valid from {MIN_VALID_PULSE_S} s (sim stick-slip below): {short}')
     table = episode_table(ranges, cal, durations=sorted({t['pulse_s'] for t in ranges.targets}), n=n, seed=seed)
     out = []
@@ -120,9 +124,12 @@ def check_targets(ranges: WheelDRRanges, cal: dict, n: int = 4000, seed: int = 2
         covered = bool(lo <= t['value'] <= hi)
         band = t.get('band')
         in_band = None if band is None else float(((values >= t['value'] - band) & (values <= t['value'] + band)).mean())
+        median = float(np.median(values))
         out.append({'id': t['id'], 'motion': t['motion'], 'pulse_s': t['pulse_s'], 'quantity': t['quantity'],
-                    'target': t['value'], 'dr_p2.5': float(lo), 'dr_median': float(np.median(values)),
+                    'target': t['value'], 'dr_p2.5': float(lo), 'dr_median': median,
                     'dr_p97.5': float(hi), 'target_percentile': pct, 'covered': covered,
+                    'median_within_band': None if band is None else bool(abs(median - t['value']) <= band),
+                    'extrapolated': bool(t['pulse_s'] < MIN_VALID_PULSE_S - 1e-9),
                     'fraction_in_target_band': in_band, 'suspect': bool(t.get('suspect', False)),
                     'source': t.get('source', '')})
     return out
@@ -157,10 +164,12 @@ def compare_rows(rows, ranges: WheelDRRanges) -> list[dict]:
 
 
 def format_report(rows: list[dict]) -> str:
-    head = '| target | motion | pulse s | target | DR P2.5 | DR median | DR P97.5 | covered | suspect |\n|---|---|---|---|---|---|---|---|---|\n'
+    head = ('| target | motion | pulse s | target | DR P2.5 | DR median | DR P97.5 | covered | median in band | suspect |\n'
+            '|---|---|---|---|---|---|---|---|---|---|\n')
+    mark = {True: 'yes', False: 'NO', None: ''}
     body = ''.join(
         f"| {r['id']} | {r['motion']} | {r['pulse_s']:.2f} | {r['target']:.4g} | {r['dr_p2.5']:.4g} | "
-        f"{r['dr_median']:.4g} | {r['dr_p97.5']:.4g} | {'yes' if r['covered'] else 'NO'} | "
+        f"{r['dr_median']:.4g} | {r['dr_p97.5']:.4g} | {'yes' if r['covered'] else 'NO'} | {mark[r['median_within_band']]} | "
         f"{'yes' if r['suspect'] else ''} |\n" for r in rows)
     return head + body
 
@@ -171,10 +180,12 @@ def main(argv=None) -> int:
     ap.add_argument('--reference', default='experiments/2026-11-19-sim2real-dr/sim_pulse_reference.jsonl')
     ap.add_argument('-n', type=int, default=4000)
     ap.add_argument('--out', default='')
+    ap.add_argument('--allow-short-pulses', action='store_true',
+                    help='also judge targets below 0.10 s (surrogate extrapolation, rows are marked extrapolated)')
     a = ap.parse_args(argv)
     ranges = load_ranges(a.ranges)
     cal = calibrate(load_reference(a.reference))
-    rows = check_targets(ranges, cal, n=a.n)
+    rows = check_targets(ranges, cal, n=a.n, allow_short=a.allow_short_pulses)
     report = {'ranges_status': ranges.status, 'surrogate': cal, 'n_episodes': a.n, 'targets': rows,
               'scope': 'surrogate pulse model on the sim reference table; not MuJoCo'}
     print(format_report(rows))

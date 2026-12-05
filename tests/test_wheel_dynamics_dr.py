@@ -352,6 +352,27 @@ def test_placeholder_targets_coverage_and_known_gaps(cal):
     assert not by['rotate_yaw_bearing_0.10s']['covered']
 
 
+RAS2_RANGES_PATH = ROOT / 'configs' / 'wheel_dr' / 'ras2_forward_run4_20261205.json'
+
+
+def test_ras2_forward_ranges_keep_the_unmeasured_widths_and_reproduce_the_table_from_0_06_s(cal):
+    ranges, placeholder = dr.load_ranges(RAS2_RANGES_PATH), dr.load_ranges(RANGES_PATH)
+    assert ranges.robot == 'ras2' and 'FORWARD ONLY' in ranges.status
+    for key in dr.RANGE_KEYS:
+        if key not in ('gain_drive', 'dead_time_s'):  # not measured by the forward table: the placeholder widths stay, labelled
+            assert ranges.ranges[key] == placeholder.ranges[key] and ranges.basis[key].startswith('UNMEASURED on ras2'), key
+    assert ranges.ranges['gain_drive'] == (1.08, 1.62) and ranges.ranges['dead_time_s'] == (0.0, 0.0)  # x1.345 +-20%; no added delay
+    with pytest.raises(ValueError, match='only valid'):
+        fid.check_targets(ranges, cal, n=10)  # the short pulses need the explicit extrapolation switch
+    rows = {r['id']: r for r in fid.check_targets(ranges, cal, n=2000, allow_short=True)}
+    for pulse in ('0.06', '0.10'):
+        assert rows[f'forward_exec_{pulse}s']['covered'] and rows[f'forward_exec_{pulse}s']['median_within_band'], pulse
+    # known gap: the sim's own lag (31 ms) is longer than the real onset (19 ms) and dead_time_s cannot be negative,
+    # so the 0.03 s pulse gives nothing and the 0.04 s pulse half of the measured step
+    assert not rows['forward_exec_0.03s']['covered'] and not rows['forward_exec_0.04s']['median_within_band']
+    assert rows['forward_exec_0.04s']['extrapolated'] and not rows['forward_exec_0.10s']['extrapolated']
+
+
 def test_surrogate_refuses_targets_below_its_valid_pulse_length(cal):
     data = json.loads(RANGES_PATH.read_text())
     data['targets'].append({'id': 'short', 'motion': 'drive', 'pulse_s': 0.04, 'quantity': 'forward_mm',

@@ -61,6 +61,11 @@ T03을 만든 `run_ugrp1_t03_bench.py`는 저장소에 올라 있지 않다(`sim
 - 관측이 안 된 행은 `obs_ok=False`이고 `reason`이 비어 있지 않다.
 - `raw_observations.jsonl`: 관측 전/후 윤곽, 중심, 모서리선 해.
 
+## ras2 앞쪽 실측으로 정한 DR 범위 (2026-12-05, 실행 4)
+`configs/wheel_dr/ras2_forward_run4_20261205.json`: 앞쪽(rx)만 실측이다. `exec`(보드 속도 38, 정책 값 0.35) 전진 표(부호를 맞춘 펄스 10개씩의 중앙값): 0.03 s 2.33 mm, 0.04 s 3.75, 0.06 s 6.90, 0.10 s 15.18. 기울기 184 mm/s, 시작 지연(가로축 절편) 19 ms다(`uni40`은 171 mm/s, 12 ms). `gain_drive`는 0.10 s의 15.18 mm를 시뮬 기준 11.29 mm로 나눈 1.345에 카메라 앞쪽 척도를 못 믿는 몫으로 +-20%를 둔 1.08-1.62다(앵커가 T03-ras2 기준의 1.34, 1.21배였고 어느 쪽이 틀렸는지 모른다). `dead_time_s`는 0이다: 실제 로봇은 시뮬(31 ms)보다 먼저 반응하는데 이 값은 음수가 될 수 없다. 옆, 회전, 새는 양, 데드밴드는 재지 않았으므로 자리표시 폭을 그대로 두고 "UNMEASURED"로 적었다.
+
+`python3 -m sim.wheel_dr_fidelity --ranges configs/wheel_dr/ras2_forward_run4_20261205.json --allow-short-pulses`로 확인한다. 0.06 s와 0.10 s는 실측을 +-20% 안에서 되살리지만 0.03 s(시뮬 0 mm)와 0.04 s(시뮬 중앙값 1.97 mm, 실측 3.75 mm)는 못 되살린다. 시뮬의 지연이 더 길기 때문이고, 고치려면 시뮬의 지연을 줄이거나 펄스 끝을 늘이는 새 범위가 필요하다. 이 확인은 MuJoCo가 아니라 0.10/0.15 s 시뮬 표로 맞춘 대용 모형이다(MuJoCo는 이 호스트에 없다).
+
 ## 이 값으로 할 일
 `python -m sim.wheel_dr_fidelity`의 표적(0.10 s 전진 15.3 mm 등)을 새 행으로 바꾸고, `configs/wheel_dr/ugrp1_fa7_placeholder.json`의 범위를 `exec` 행(0.03–0.06 s)의 중앙 95% 분포로 다시 정한다. 앵커로 T03을 다시 맞춘 뒤에만 한다.
 
