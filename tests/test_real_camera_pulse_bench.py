@@ -11,6 +11,7 @@ import csv
 import importlib.util
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -40,9 +41,9 @@ TOL_RX_MM, TOL_RY_MM, TOL_YAW_RAD = 1.0, 6.0, 0.02
 @pytest.fixture(autouse=True)
 def stock_camera_model():
     """main() swaps ground_projection's K and pitch per robot; give every test the ugrp1 model it was written for."""
-    bench_mod.set_camera_model(bench_mod.PITCH_OFFSET_DEG, None, None)
+    bench_mod.set_camera_model(bench_mod.PITCH_OFFSET_DEG, None, None, {})
     yield
-    bench_mod.set_camera_model(bench_mod.PITCH_OFFSET_DEG, None, None)
+    bench_mod.set_camera_model(bench_mod.PITCH_OFFSET_DEG, None, None, {})
 
 
 @pytest.fixture(scope='module')
@@ -420,13 +421,17 @@ def test_hardware_branch_wiring_with_a_fake_board_and_camera(tmp_path, monkeypat
 # --- ras2 (second robot: per-robot camera model, executor speeds, anchors, look mode) ---------------------------
 
 RAS2_CALIBRATION = ROOT / 'configs' / 'real_robot' / 'ras2.json'
+# ras2, far posture: 1 px of edge row is 1.8 mm forward, so the edge tilt is coarse (rig on the parquet colours: yaw error up to 0.035 rad
+# even with no noise, 0.012 on the white-desk colours) and ry carries the 385 mm range times that. rx stays within TOL_RX_MM.
+TOL_RY_RAS2_MM, TOL_YAW_RAS2_RAD = 16.0, 0.04
 
 
 def ras2_rig(seed=5, cube_front_m=None):
     cals = bench_mod.make_calibrations(RAS2_CALIBRATION)
     pitch, focal, entry = bench_mod.resolve_camera('ras2')
-    bench_mod.set_camera_model(pitch, focal, entry['posture'])
-    rig = make_rig(cals['exec'], bench_mod.gp, pitch_offset_deg=pitch, seed=seed, posture=bench_mod.POSE_BENCH, cube_home=entry['home'])
+    bench_mod.set_camera_model(pitch, focal, entry['posture'], entry['mask'])
+    rig = make_rig(cals['exec'], bench_mod.gp, params=RigParams(**entry['rig']), pitch_offset_deg=pitch, seed=seed,
+                   posture=bench_mod.POSE_BENCH, cube_home=entry['home'])
     if cube_front_m is not None:
         rig.cube_world[:] = (cube_front_m + 0.015, rig.cube_world[1])  # 30 mm cube: centre 15 mm behind its front face
     return cals, rig
@@ -449,13 +454,13 @@ def test_ras2_executor_speeds_come_from_its_calibration_file():
 
 def test_camera_model_comes_from_the_robot_row_and_explicit_flags_win():
     assert bench_mod.resolve_camera('ugrp1')[:2] == (8.0, None)
-    assert bench_mod.resolve_camera('ras2')[:2] == (14.0, 516.0)
-    assert bench_mod.resolve_camera('ras2', 16.0, None)[:2] == (16.0, 516.0)  # a pitch flag keeps the row's focal length
+    assert bench_mod.resolve_camera('ras2')[:2] == (14.0, None)  # stock fisheye K: pitch 14 and f 620 fit the cube row and width
+    assert bench_mod.resolve_camera('ras2', 16.0, None)[:2] == (16.0, None)  # a pitch flag keeps the row's focal length
     assert bench_mod.resolve_camera('ras2', None, 450.0)[:2] == (14.0, 450.0)
     assert bench_mod.resolve_camera('other', 11.0, None)[:2] == (11.0, None)
     with pytest.raises(ValueError, match='robot_id'):
         bench_mod.resolve_camera('other')
-    # the table's ras2 pitch is the one in ras2.json (its f_real 450 is the SimCameraWarp focal length, 516 the measured one)
+    # the table's ras2 pitch is the one in ras2.json (its f_real 450 is the SimCameraWarp focal length, not used as the model)
     assert json.loads(RAS2_CALIBRATION.read_text())['camera']['pitch_offset_deg'] == bench_mod.ROBOT_BENCH['ras2']['pitch_offset_deg']
     assert json.loads(RAS2_CALIBRATION.read_text())['robot_id'] == 'ras2'
 
@@ -481,35 +486,35 @@ def test_ras2_camera_model_run_on_the_rig_recovers_the_truth(tmp_path):
                             ask=lambda _: rig.reset_to_home(), say=said.append, expect=bench_mod.ROBOT_BENCH['ras2']['expect'])
     assert bench.run(plan_of(reps=1, durations=(0.06, 0.10), motions=('drive', 'strafe', 'rotate'))) == 'done'
     rows = list(csv.DictReader(bench.csv_path.open()))
-    assert rows and all(r['obs_ok'] == 'True' for r in rows) and all('camera_pitch14deg_f516px_servo3_740' in r['reason'] for r in rows)
+    assert rows and all(r['obs_ok'] == 'True' for r in rows) and all('camera_pitch14deg_servo3_740' in r['reason'] for r in rows)
     ref = next(m for m in said if m.startswith('reference view'))
-    assert 'ras2 far posture: centre pixel about (288, 342), lowest row about 378, front edge about 320 mm ahead' in ref
+    assert 'ras2 far posture: centre pixel about (288, 305), lowest row about 322, front edge about 385 mm ahead' in ref
     assert len(rows) == len(rig.truth)
     for r, t in zip(rows, rig.truth):  # every pulse, three motions: the rigid solve under the ras2 model matches the rig
-        assert abs(float(r['rx_mm']) - t['rx_mm']) < TOL_RX_MM and abs(float(r['ry_mm']) - t['ry_mm']) < TOL_RY_MM
-        assert abs(float(r['ryaw_rad']) - t['ryaw_rad']) < TOL_YAW_RAD
+        assert abs(float(r['rx_mm']) - t['rx_mm']) < TOL_RX_MM and abs(float(r['ry_mm']) - t['ry_mm']) < TOL_RY_RAS2_MM
+        assert abs(float(r['ryaw_rad']) - t['ryaw_rad']) < TOL_YAW_RAS2_RAD
 
 
 def test_ras2_expected_cube_view_matches_the_table_and_stays_clear_of_the_borders():
-    """The placement the ras2 doc gives: far posture, front face 320 mm ahead, straight ahead. T03-ras2 saw the same cube
-    at 365 mm (lowest row 324 px; ras2 camera_pitch_diag.json: 0.610 m uncorrected, 0.366 m with the pitch offset)."""
+    """The placement the ras2 doc gives: far posture, front face 385 mm from the origin (about 32 cm from the robot's front),
+    straight ahead. The 12/05 frames saw the cube with its lowest row at 320-322 px and 54 px wide (stock K, pitch 14)."""
     _, rig = ras2_rig()
     assert bench_mod.POSE_BENCH[3] == 740 and rig.posture[3] == 740
     o = bench_mod.observe_cube(rig.camera, cv2)
     assert o and not o['clipped'] and o['edge']
-    assert abs(o['cx'] - 288) < 6 and abs(o['cy'] - 342) < 6 and abs(o['y_bot'] - 378) <= 2, (o['cx'], o['cy'], o['y_bot'])
-    assert abs(o['edge']['mid'][0] * 1000 - 320) < 3
+    # the rig's pale-topped cube is taller than the real one (centre row 285 here, 305 on the real frames): the lowest row is the check
+    assert abs(o['cx'] - 288) < 6 and abs(o['y_bot'] - 322) <= 2 and abs(o['w'] - 54) <= 3, (o['cx'], o['cy'], o['y_bot'], o['w'])
+    assert abs(o['edge']['mid'][0] * 1000 - 385) < 3
     lo, hi = bench_mod.ROBOT_BENCH['ras2']['place_mm']
     for front in (lo / 1000, hi / 1000):  # both ends of the accepted range, with the +-20 mm drift zone around them
         for dx, dy in ((0, 0), (0.02, 0), (-0.02, 0), (0, 0.02), (0, -0.02)):
             rig.cube_world[:] = (front + 0.015 + dx, dy)
             seen = bench_mod.observe_cube(rig.camera, cv2)
             assert seen and not seen['clipped'] and seen['edge'], (front, dx, dy)
-    rig.cube_world[:] = (0.365 + 0.015, 0.0)  # the T03-ras2 spot: lowest row 324 px
-    assert abs(bench_mod.observe_cube(rig.camera, cv2)['y_bot'] - 324) <= 2
-    # the same pixels read with no pitch correction and the stock K put the cube at 0.56 m: why 60 cm was the wrong place
+    # the same pixels read with no pitch correction put the cube at 0.57 m: why 60 cm was the wrong place
+    rig.cube_world[:] = (0.385 + 0.015, 0.0)
     contour = bench_mod.observe_cube(rig.camera, cv2)['contour']
-    bench_mod.set_camera_model(0.0, None, bench_mod.ROBOT_BENCH['ras2']['posture'])
+    bench_mod.set_camera_model(0.0, None, bench_mod.ROBOT_BENCH['ras2']['posture'], bench_mod.ROBOT_BENCH['ras2']['mask'])
     assert 0.50 < bench_mod.edge_pose(contour)['mid'][0] < 0.62
 
 
@@ -531,10 +536,10 @@ def test_cli_dry_run_for_ras2_writes_the_model_and_speeds_next_to_the_data(tmp_p
     code = bench_mod.main(['dry-run', '--calibration', str(RAS2_CALIBRATION), '--out', str(tmp_path / 'd'), '--reps', '1',
                            '--sets', 'exec', '--floor', 'white_sheet'])
     out = capsys.readouterr().out
-    assert code == 0 and 'robot ras2: camera_pitch14deg_f516px_servo3_740, fx 516.0 fy 516.0' in out
+    assert code == 0 and 'robot ras2: camera_pitch14deg_servo3_740, fx 619.5 fy 622.2' in out
     cfg = json.loads((tmp_path / 'd' / 'run_config.json').read_text())
-    assert cfg['robot_id'] == 'ras2' and cfg['camera']['pitch_offset_deg'] == 14.0 and cfg['camera']['focal_px'] == 516.0
-    assert cfg['camera']['K'][0][0] == 516.0 and cfg['exec_board_speeds'] == [38, 38, 38, 38]
+    assert cfg['robot_id'] == 'ras2' and cfg['camera']['pitch_offset_deg'] == 14.0 and cfg['camera']['focal_px'] is None
+    assert cfg['camera']['K'][0][0] == pytest.approx(619.5, abs=0.1) and cfg['exec_board_speeds'] == [38, 38, 38, 38]
     assert cfg['anchors_mm'] == {'uni35': 9.265, 'uni40': 13.925} and cfg['posture']['3'] == 740
     rows = list(csv.DictReader((tmp_path / 'd' / 'bench_short_pulse.csv').open()))
     assert rows and {r['floor'] for r in rows} == {'white_sheet'}
@@ -553,15 +558,16 @@ def test_cli_flags_override_the_robot_row_and_an_unknown_robot_needs_them(tmp_pa
     assert stop.value.code == 2 and 'robot_x' in capsys.readouterr().err
 
 
-def test_pitch_for_cube_width_recovers_the_rig_pitch_from_a_wrong_model():
+def test_range_from_row_and_from_width_agree_on_the_right_model_and_split_on_a_wrong_one():
     _, rig = ras2_rig()
     o = bench_mod.observe_cube(rig.camera, cv2)
-    assert abs(bench_mod.bottom_edge_width_mm(o['contour']) - 30.0) < 1.0  # right model: the 30 mm cube reads 30 mm
-    bench_mod.set_camera_model(10.0, 516.0, bench_mod.POSE_BENCH)  # same pixels, pitch 4 deg low
-    assert abs(bench_mod.pitch_for_cube_width(o['contour']) - 14.0) < 2.0
-    assert bench_mod.gp.camera_pitch_offset_deg() == 10.0  # the search puts the model back
-    bench_mod.set_camera_model(14.0, 460.0, bench_mod.POSE_BENCH)  # focal 11% short: the width cannot be fixed by pitch, and the width says so
-    assert abs(bench_mod.bottom_edge_width_mm(o['contour']) - 30.0) > bench_mod.WIDTH_TOL_MM
+    r_row, r_width = bench_mod.range_from_row(o['y_bot']), bench_mod.range_from_width(o['w'])
+    assert abs(r_row - 0.385) < 0.003 and abs(r_width / r_row - 1) < 0.08  # right model: the rig's width is a whole pixel count
+    bench_mod.set_camera_model(10.0, None, bench_mod.POSE_BENCH)  # same pixels, pitch 4 deg low: the row range moves, the width range not
+    wrong_row, wrong_width = bench_mod.range_from_row(o['y_bot']), bench_mod.range_from_width(o['w'])
+    assert abs(wrong_width - r_width) < 0.002 and abs(wrong_row / wrong_width - 1) > bench_mod.RANGE_AGREE
+    bench_mod.set_camera_model(14.0, 550.0, bench_mod.POSE_BENCH)  # focal 11% short: the width range moves instead
+    assert abs(bench_mod.range_from_width(o['w']) / r_width - 1) > bench_mod.RANGE_AGREE
 
 
 def _fake_hardware(monkeypatch, rig):
@@ -577,18 +583,145 @@ def _fake_hardware(monkeypatch, rig):
 
 
 def test_look_mode_reports_the_placement_and_never_commands_a_wheel(tmp_path, monkeypatch, capsys):
-    _, rig = ras2_rig()
+    # 400 mm, not the 385 mm home: there the rig's edge lands exactly on a pixel boundary (no soft transition, which the sub-pixel
+    # gate cannot tell from a glossy floor); the real frames of 12/05 gave 0.89-0.97
+    _, rig = ras2_rig(cube_front_m=0.40)
     closed = _fake_hardware(monkeypatch, rig)
     code = bench_mod.main(['look', '--hardware', '--calibration', str(RAS2_CALIBRATION), '--out', str(tmp_path / 'l')])
     out = capsys.readouterr().out
-    assert code == 0 and 'look done: no wheel was commanded. ready to `run`.' in out and closed == ['board', 'camera']
+    assert code == 0 and 'look done: no wheel was commanded. ready to `run`.' in out and closed == ['board', 'camera'], out
     assert [w for w in rig.board.writes if w[0] == 'motor'] == []  # not even a zero
     assert [w for w in rig.board.writes if w[0] == 'servo']  # the arm goes to POSE_BENCH
     report = json.loads((tmp_path / 'l' / 'look.json').read_text())
-    assert abs(report['bottom_edge_width_mm'] - 30.0) < 1.0 and abs(report['pitch_for_30mm_width_deg'] - 14.0) < 2.0  # documented resolution: +-3 deg
-    assert abs(report['cube']['edge']['mid'][0] * 1000 - 320) < 3 and report['problems'] == []
+    assert abs(report['range_from_row_mm'] - 400) < 3 and abs(report['range_from_width_mm'] / report['range_from_row_mm'] - 1) < 0.10
+    assert abs(report['implied_cube_mm'] - 30.0) < 2.5 and report['tilt_std_rad'] < 0.005 and len(report['tilt_rad']) == bench_mod.LOOK_FRAMES
+    assert abs(report['cube']['edge']['mid'][0] * 1000 - 400) < 3 and report['problems'] == []
     assert (tmp_path / 'l' / 'look.jpg').stat().st_size > 1000
-    assert 'ras2 far posture: centre pixel about (288, 342)' in out
+    assert re.search(r"range from the cube's lowest row (39\d|40\d) mm, from its width \d+ mm", out) and 'cube size implied by the row range' in out
+    assert f'edge over {bench_mod.LOOK_FRAMES} frames: tilt mean' in out and 'ras2 far posture: centre pixel about (288, 305)' in out
+
+
+def test_look_mode_takes_the_turn_of_the_cube_out_of_its_width(tmp_path, monkeypatch, capsys):
+    """Real ras2 frame of 12/05: face turned 0.12 rad, width 58 px, the width range read 15% short until the turn was removed."""
+    _, rig = ras2_rig(cube_front_m=0.40)
+    rig.cube_yaw = 0.12
+    _fake_hardware(monkeypatch, rig)
+    code = bench_mod.main(['look', '--hardware', '--calibration', str(RAS2_CALIBRATION), '--out', str(tmp_path / 't')])
+    out = capsys.readouterr().out
+    report = json.loads((tmp_path / 't' / 'look.json').read_text())
+    assert report['implied_cube_mm_raw'] > 1.08 * 30.0 and abs(report['implied_cube_mm'] - 30.0) < 2.5, report
+    assert 'the two ranges differ' not in out, out
+    assert abs(bench_mod.turned_width_factor(0.12) - 1.1118) < 0.001 and bench_mod.turned_width_factor(0.0) == 1.0
+
+
+def test_look_mode_flags_an_unstable_edge_and_a_model_that_disagrees_with_the_cube_width(tmp_path, monkeypatch, capsys):
+    _, rig = ras2_rig(cube_front_m=0.40)
+    _fake_hardware(monkeypatch, rig)
+    real = bench_mod.edge_pose
+    seen = {'n': 0}
+
+    def jittery(contour, *a, **k):  # tilt noise like the glossy floor: +-0.05 rad frame to frame
+        pose = real(contour, *a, **k)
+        seen['n'] += 1
+        if pose:
+            pose['tilt'] += 0.05 * (-1) ** seen['n']
+        return pose
+
+    monkeypatch.setattr(bench_mod, 'edge_pose', jittery)
+    code = bench_mod.main(['look', '--hardware', '--calibration', str(RAS2_CALIBRATION), '--out', str(tmp_path / 'j')])
+    out = capsys.readouterr().out
+    assert code == 3 and 'PROBLEM: edge tilt not stable (std 0.05' in out
+    monkeypatch.undo()
+    _, rig = ras2_rig(cube_front_m=0.40)
+    _fake_hardware(monkeypatch, rig)
+    monkeypatch.setattr(bench_mod, 'range_from_row', lambda row, y=0.0: 0.47)  # a pitch that puts the row 17% too far
+    code = bench_mod.main(['look', '--hardware', '--calibration', str(RAS2_CALIBRATION), '--out', str(tmp_path / 'w')])
+    out = capsys.readouterr().out
+    assert code == 3 and 'PROBLEM: the two ranges differ by' in out
+
+
+def _ras2_bench(tmp_path, name, rehome, asked, cube_front_m=0.40):
+    cals, rig = ras2_rig(cube_front_m=cube_front_m)
+    runner = bench_mod.PulseRunner(rig.board, cals, rig.clock, lambda *_: None)
+
+    def ask(prompt):
+        asked.append(prompt)
+        rig.pose[:] = 0.0  # the user put the robot back
+        return ''
+
+    said = []
+    bench = bench_mod.Bench(runner, rig.camera, cv2, tmp_path / name, rig.clock, voltage=rig.voltage, ask=ask, say=said.append,
+                            window_mm=bench_mod.ROBOT_BENCH['ras2']['place_mm'], rehome=rehome)
+    return rig, bench, said
+
+
+def test_a_drifted_cube_inside_the_window_is_rehomed_instead_of_asking_for_a_reset(tmp_path):
+    plan = plan_of(reps=2, durations=(0.06, 0.10), motions=('drive',))[:3]
+    for rehome in (False, True):
+        asked = []
+        rig, bench, said = _ras2_bench(tmp_path, f'r{rehome}', rehome, asked)
+        original = bench.run
+
+        def run_with_drift(plan, rig=rig, bench=bench, original=original):
+            first = bench.run_cell
+
+            def run_cell(cell, o0, first=first, state={'n': 0}):
+                state['n'] += 1
+                if state['n'] == 2:
+                    rig.pose[1] -= 0.035  # the robot ended 35 mm to the right of its first mark: the cube is now 35 mm to the left
+                    o0 = bench.look()
+                return first(cell, o0)
+
+            bench.run_cell = run_cell
+            return original(plan)
+
+        assert run_with_drift(plan) == 'done'
+        if rehome:
+            assert asked == [] and any(m.strip().startswith('rehome 1:') for m in said), (asked, said)
+            lines = [json.loads(x) for x in (tmp_path / f'r{rehome}' / 'reference_views.jsonl').read_text().splitlines()]
+            assert lines[0]['face_tilt_rad'] is not None and abs(lines[1]['from_first_mark']['y_mm'] - 35) < 4
+        else:
+            assert len(asked) == 1 and any('RESET NEEDED: cube moved' in m for m in said)
+
+
+def test_a_bent_edge_frame_is_looked_at_again_before_it_counts(tmp_path, monkeypatch):
+    asked = []
+    rig, bench, _ = _ras2_bench(tmp_path, 'bent', False, asked)
+    real = bench_mod.observe_cube
+    calls = []
+
+    def observe(cam, cv2_, ref_xy, *a, **k):
+        o = real(cam, cv2_, ref_xy, *a, **k)
+        calls.append(1)
+        if len(calls) == 1:  # the glossy-floor frame of the first ras2 run: edge rms 1.5 mm, tilt -0.54 rad
+            o['edge'] = {**o['edge'], 'tilt': -0.537, 'rms_mm': 1.5}
+        return o
+
+    monkeypatch.setattr(bench_mod, 'observe_cube', observe)
+    o = bench.look()
+    assert len(calls) == 2 and o['edge']['rms_mm'] < 0.5 and abs(o['edge']['tilt']) < 0.05
+
+
+def test_a_persistently_bent_edge_frame_costs_one_row_not_a_reset(tmp_path, monkeypatch):
+    asked = []
+    rig, bench, said = _ras2_bench(tmp_path, 'bent_run', False, asked)
+    real = bench_mod.observe_cube
+    calls = {'n': 0}
+
+    def observe(cam, cv2_, ref_xy, *a, **k):
+        o = real(cam, cv2_, ref_xy, *a, **k)
+        calls['n'] += 1
+        if 9 <= calls['n'] <= 11:  # three bent looks in a row, the glossy-floor frame of the second ras2 run: rms 1.2 mm, tilt -0.35 rad
+            o['edge'] = {**o['edge'], 'tilt': -0.348, 'rms_mm': 1.23}
+        return o
+
+    monkeypatch.setattr(bench_mod, 'observe_cube', observe)
+    plan = plan_of(reps=2, durations=(0.06, 0.10), motions=('drive',))[:4]
+    assert bench.run(plan) == 'done'
+    assert asked == [], said
+    rows = list(csv.DictReader(bench.csv_path.open()))
+    assert len(rows) == 8 and all(r['reason'].split(';')[0] == 'ok' for r in rows if r['obs_ok'] == 'True')
+    assert sum(r['obs_ok'] != 'True' for r in rows) <= 2 and all(r['reason'].startswith('bent_edge') for r in rows if r['obs_ok'] != 'True')
 
 
 def test_look_mode_says_what_is_wrong_and_the_cli_refuses_without_hardware(tmp_path, monkeypatch, capsys):
@@ -632,12 +765,12 @@ def test_a_dropped_ssh_link_stops_the_motors_and_closes_the_board(tmp_path, monk
 
 
 def test_look_mode_tells_the_user_which_way_to_move_a_misplaced_cube(tmp_path, monkeypatch, capsys):
-    for front, hint in ((0.42, 'closer'), (0.27, 'farther away')):
+    for front, hint in ((0.48, 'closer'), (0.30, 'farther away')):
         _, rig = ras2_rig(cube_front_m=front)
         _fake_hardware(monkeypatch, rig)
         code = bench_mod.main(['look', '--hardware', '--calibration', str(RAS2_CALIBRATION), '--out', str(tmp_path / f'm{int(front * 100)}')])
         out = capsys.readouterr().out
-        assert code == 3 and f'between 290 and 380 mm ({hint})' in out, out
+        assert code == 3 and f'between 320 and 440 mm ({hint})' in out, out
     _, rig = ras2_rig()
     rig.cube_world[1] = 0.12  # 12 cm to the left
     _fake_hardware(monkeypatch, rig)
@@ -648,14 +781,13 @@ def test_look_mode_tells_the_user_which_way_to_move_a_misplaced_cube(tmp_path, m
 def test_edge_without_a_soft_transition_is_called_out_by_look_and_at_the_start_of_a_run(tmp_path, monkeypatch, capsys):
     """The glossy wood table of ras2: whole-pixel edge rows (sub-pixel interpolation never applies) make the tilt jump."""
     _, rig = ras2_rig()
-    o = bench_mod.observe_cube(rig.camera, cv2)
-    assert bench_mod.edge_subpixel_fraction(o['contour']) > 0.8  # the white-desk rig: nearly every column interpolates
     assert bench_mod.edge_subpixel_fraction([[x, 320.0] for x in range(54)]) == 0.0
+    assert bench_mod.edge_subpixel_fraction([[x, 320.4] for x in range(54)]) == 1.0
     _fake_hardware(monkeypatch, rig)
     monkeypatch.setattr(bench_mod, 'edge_subpixel_fraction', lambda contour: 0.1)
     code = bench_mod.main(['look', '--hardware', '--calibration', str(RAS2_CALIBRATION), '--out', str(tmp_path / 'g')])
     out = capsys.readouterr().out
-    assert code == 3 and 'lay matte white paper under the cube' in out and 'soft (sub-pixel) transition: 10%' in out
+    assert code == 3 and 'low-confidence' in out and 'soft sub-pixel transition 10%' in out
     env = Env(tmp_path, bench_mod.make_calibrations(RAS2_CALIBRATION))
     env.bench.run(plan_of(reps=1, durations=(0.06,), motions=('drive',))[:1])
     assert any(m.startswith('WARNING: only 10% of the edge columns') for m in env.said)

@@ -37,6 +37,8 @@ class RigParams:
     strafe_to_yaw_per_mm: float = 0.006
     rotate_to_forward_mm_per_rad: float = 30.0
     pace_s: float = 0.005          # I2CBoard motor_gap_s
+    floor_bgr: tuple = (200, 200, 200)  # white desk; a brown floor (60, 110, 160) has V below a brightness-edge mask
+    cube_bgr: tuple = (0, 0, 200)
 
 
 class FakeClock:
@@ -160,7 +162,7 @@ class Rig:
         hull = cv2.convexHull(np.round(((px + 0.5) * OVERSAMPLE - 0.5) * 16).astype(np.int32))
         cv2.fillConvexPoly(big, hull, 255, shift=4)
         cover = cv2.resize(big, (640, 480), interpolation=cv2.INTER_AREA).astype(np.float32)[:, :, None] / 255.0
-        img = (np.array([200, 200, 200], np.float32) * (1 - cover) + np.array([0, 0, 200], np.float32) * cover).astype(np.uint8)
+        img = (np.array(self.params.floor_bgr, np.float32) * (1 - cover) + np.array(self.params.cube_bgr, np.float32) * cover).astype(np.uint8)
         # quality 70 = real_robot.camera.OpenCVSource default
         ok, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 70])
         self.clock.sleep(1 / 30)

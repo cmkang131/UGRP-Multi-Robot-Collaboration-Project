@@ -17,7 +17,7 @@ Derived from the T03 camera bench (run_ugrp1_t03_bench.py, not tracked in this r
   0.242 rad) and a forward step toward an off-axis cube reads as "yaw". The T03 columns are kept as
   ``dx_mm, dy_mm, dyaw_rad`` for comparison; the rigid solution is ``rx_mm, ry_mm, ryaw_rad``.
 * Camera model per robot (ROBOT_BENCH, chosen by the calibration file's robot_id; ugrp1: pitch +8.0 deg, stock
-  K; ras2: pitch 14.0 deg, focal 516 px; ``--pitch-offset-deg`` / ``--focal-px`` override) is applied at
+  K; ras2: pitch 14.0 deg, stock K; ``--pitch-offset-deg`` / ``--focal-px`` override) is applied at
   measurement time, and the raw bottom contour of every observation is stored, so a later recalibration
   needs no new run (T03 stored neither, and its calibrated CSV can only be reproduced approximately).
 * Seeded block-randomised order (pulse lengths interleaved inside every block) plus null trials (no pulse),
@@ -84,26 +84,35 @@ ROBOT_BENCH = {
         'anchor_source': 'T03 ugrp1 dx_mm (contact proxy)',
         'expect': 'T03 bench: centre pixel about (242, 252), about 260 mm ahead',
         'posture': POSE_UGRP1, 'home': (0.2606, 0.0248),  # `home`: where the dry-run rig puts the cube (front face, left)
+        'mask': {}, 'rig': {},
     },
     'ras2': {
-        'pitch_offset_deg': 14.0, 'focal_px': 516.0,
-        'camera_source': 'ras2 camera_pitch_diag.json: focal 516 px from the servo bench, pitch 14.0 deg makes a 30 mm cube '
-                         '30.0 mm wide at the FAR posture (servo 3 = 740), the posture of the 11/25 T03-ras2 bench, used here',
+        'pitch_offset_deg': 14.0, 'focal_px': None,  # stock K: see camera_source
+        'camera_source': 'pitch 14.0 deg (camera_pitch_diag.json) with the stock fisheye K (f 620): a joint fit of pitch and focal '
+                         'to the 11/25 tape point (0.445 m at row 267) and three 12/05 frames (cube 54 px at row 320, 36-38 px at rows '
+                         '160-168) gives pitch 14, f 620 with 2% rms between the range from the cube row and from its width; '
+                         'the 516 px of the servo bench does not fit the cube widths',
         # T03-ras2 bench_area30mm.csv, forward 0.10 s median: the cube's own pixel size sets the scale, so these do not
         # depend on the pitch value
         'anchors_mm': {'uni35': 9.265, 'uni40': 13.925},
         'anchor_source': 'T03-ras2 bench_area30mm.csv (area-based scale)',
         # T03-ras2 saw the cube with its lowest row at 324 px = front face 365 mm (its 0.61 m was the model with no pitch
         # correction). 320 mm is closer: on the rig the lateral and yaw errors of the edge fit are about half as large.
-        'expect': 'ras2 far posture: centre pixel about (288, 342), lowest row about 378, front edge about 320 mm ahead',
-        'posture': {1: 2000, 3: 740, 4: 2320, 5: 1320, 6: 1500}, 'home': (0.32, 0.0), 'place_mm': (290, 380),
+        'expect': 'ras2 far posture: centre pixel about (288, 305), lowest row about 322, front edge about 385 mm ahead',
+        'posture': {1: 2000, 3: 740, 4: 2320, 5: 1320, 6: 1500}, 'home': (0.385, 0.0), 'place_mm': (320, 440),
+        # red parquet and glossy wood: bright saturated red only (planks are darker), edge from the brightness step
+        'mask': {'s_min': 180, 'v_min': 170, 'subpixel': 'both', 'min_area': 600, 'shape': True},
+        'rig': {'floor_bgr': (60, 110, 160), 'cube_bgr': (10, 10, 235)},
     },
 }
 CAMERA = {'pitch_offset_deg': PITCH_OFFSET_DEG, 'focal_px': None}  # what set_camera_model applied last
 
 
-def set_camera_model(pitch_offset_deg, focal_px=None, posture=None):
-    """Apply the camera model to ground_projection: pitch offset, fx = fy = focal_px (None: stock K), arm posture."""
+def set_camera_model(pitch_offset_deg, focal_px=None, posture=None, mask=None):
+    """Apply the camera model to ground_projection: pitch offset, fx = fy = focal_px (None: stock K), arm posture, red mask."""
+    OBSERVE.clear()
+    OBSERVE.update(OBSERVE_DEFAULT)
+    OBSERVE.update(mask or {})
     new = dict(POSE_UGRP1 if posture is None else posture)  # copy first: `posture` may be POSE_BENCH itself
     POSE_BENCH.clear()
     POSE_BENCH.update(new)
@@ -134,6 +143,12 @@ def resolve_camera(robot_id, pitch_flag=None, focal_flag=None):
 DURATIONS = (0.03, 0.04, 0.06, 0.10)
 SIM_VALUE = 0.35  # the wheel value the teacher issues; the executor maps every 0.33-0.40 to the same board speeds
 SAT_MIN = 130  # T03 red mask saturation floor
+# The red mask `observe_cube` applies. ugrp1 (white desk): T03's S >= 130, V >= 70 and the saturation step for the sub-pixel edge. A robot
+# row of ROBOT_BENCH can raise S/V, add the brightness (V) step to the sub-pixel edge, lower the blob area floor and turn on the shape filter
+# (cube-like size, aspect and fill) that drops floor planks.
+OBSERVE_DEFAULT = {'s_min': SAT_MIN, 'v_min': 70, 'subpixel': 'sat', 'min_area': 1500, 'shape': False}
+OBSERVE = dict(OBSERVE_DEFAULT)
+SHAPE_LIMITS = {'size_px': (20, 120), 'aspect_h_over_w': (0.4, 2.0), 'fill_min': 0.6}
 SETTLE_S = 0.35  # T03: wait after a pulse before looking (coast + camera lag)
 # Drift zone, measured on the cube contact against the position at the last reset.
 # 20 mm: T03 y_bot moves 29 px per 15 mm step (311 -> 340 of 480 rows), so +-20 mm keeps the cube >120 px from
@@ -142,7 +157,10 @@ SETTLE_S = 0.35  # T03: wait after a pulse before looking (coast + camera lag)
 # Squareness of the cube at a reset. The edge model needs the front face roughly parallel to the robot's wheel axis:
 # at 0.12 rad the side face is 30 mm * sin(0.12) = 3.6 mm wide = 9 px of 85, inside the trimmed 25% at each end.
 # A cube turned 25 deg (the T03 start frame) gives a V-shaped envelope: tilt 0.28 rad and a line-fit rms of several mm.
-SQUARE_LIMIT_RAD = 0.12
+LOOK_RETRIES = 2  # extra looks at a frame whose edge is not straight (rms above EDGE_RMS_LIMIT_MM)
+REHOME_LATERAL_MM = 80.0
+SQUARE_LIMIT_DEFAULT_RAD = 0.12
+SQUARE_LIMIT_RAD = SQUARE_LIMIT_DEFAULT_RAD  # main() sets it from --face-turn-limit-rad
 EDGE_RMS_LIMIT_MM = 1.0  # a straight 30 mm edge fits to 0.1-0.3 mm in the synthetic rig; a V or a ramp gives 3 mm or more
 DRIFT_LIMIT_MM = 20.0
 DRIFT_LIMIT_YAW_RAD = 0.10
@@ -250,9 +268,50 @@ def edge_pose(bottom_pixels, posture=POSE_BENCH):
     return {'mid': (float(mid[0]), float(mid[1])), 'tilt': float(math.atan2(direction[0], -direction[1])), 'rms_mm': rms * 1000.0}
 
 
+def ground_to_pixel(x, y=0.0, posture=None):
+    """Pixel (u, v) of the floor point (x ahead, y left; metres) under the current camera model, fisheye included."""
+    origin, axes = gp.camera_extrinsics(POSE_BENCH if posture is None else posture)
+    cam = axes @ (np.array([x, y, 0.0]) - origin)
+    return gp.cv2.fisheye.distortPoints((cam[:2] / cam[2]).reshape(1, 1, 2), gp.K, gp.D).reshape(2)
+
+
+def _solve_range(fn, target, lo=0.15, hi=1.2):
+    f_lo = fn(lo) - target
+    if f_lo * (fn(hi) - target) > 0:
+        return None
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        if (fn(mid) - target) * f_lo > 0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def range_from_row(row, y=0.0):
+    """Floor distance (m) at which the cube's bottom edge lands on image row ``row``."""
+    return _solve_range(lambda x: ground_to_pixel(x, y)[1], row)
+
+
+def turned_width_factor(tilt):
+    """Width of a square cube's footprint as seen from the front, relative to its side, when it is turned by ``tilt`` rad."""
+    return abs(math.cos(tilt)) + abs(math.sin(tilt))
+
+
+def range_from_width(width_px, y=0.0, stretch=1.0):
+    """Floor distance (m) at which a CUBE_MM wide cube (``stretch`` x wider when turned) is ``width_px`` wide: the size-based
+    range, independent of the pitch value."""
+    half = stretch * CUBE_MM / 2000.0
+    return _solve_range(lambda x: abs(ground_to_pixel(x, y + half)[0] - ground_to_pixel(x, y - half)[0]), width_px)
+
+
 EDGE_SUBPIXEL_MIN = 0.5
-SUBPIXEL_PROBLEM = ("the cube's lower edge has no soft transition (glossy table: the cube's reflection runs into the mask; or a floor "
-                    'of the same colour): lay matte white paper under the cube, at least 8 cm to each side and 6 cm in front and behind')
+TILT_STD_MAX = 0.02  # rad, over the frames `look` takes; the guard and the rigid solve work on differences of this tilt
+RANGE_AGREE = 0.12  # `look`: the range from the cube row and the range from its width must agree within this (log ratio)
+LOOK_FRAMES = 8
+SUBPIXEL_PROBLEM = ("the cube's lower edge has no soft transition (glossy floor: the cube's reflection runs into the mask; or a floor "
+                    'of a similar colour): the sideways and turning numbers of this run are low-confidence; matte white paper under '
+                    'the cube (8 cm to each side, 6 cm in front and behind) would fix it')
 
 
 def edge_subpixel_fraction(contour):
@@ -267,48 +326,6 @@ def edge_subpixel_fraction(contour):
     return float(np.mean(frac > 0.02)) if len(ys) else 0.0
 
 
-def bottom_edge_width_mm(contour, posture=POSE_BENCH, drop_px=3.0):
-    """Width of the cube's bottom edge on the floor under the current camera model (30 mm for a 30 mm cube).
-
-    The edge is the run of contour columns within ``drop_px`` of the lowest row (the side faces' lower corners);
-    both ends are projected to the floor. The model-dependent part of the reading is the pitch (range to the cube) and
-    the focal length (pixels per mm), which is how ugrp1's 8.0 deg was found.
-    """
-    uv = np.asarray(contour, dtype=float)
-    if len(uv) < 20:
-        return None
-    run = uv[uv[:, 1] >= uv[:, 1].max() - drop_px]
-    if len(run) < 10:
-        return None
-    ends = run[[int(np.argmin(run[:, 0])), int(np.argmax(run[:, 0]))]]
-    hits = gp.project_pixels(ends, posture)
-    if not np.isfinite(hits).all():
-        return None
-    return float(np.linalg.norm(hits[1] - hits[0])) * 1000.0
-
-
-def pitch_for_cube_width(contour, lo=0.0, hi=30.0, step=0.25):
-    """Pitch offset (deg, at the current focal length) at which ``contour`` reads CUBE_MM wide, or None.
-
-    Width and pitch are weakly linked: on the rig the width moves only 0.25 mm per degree of pitch, but 3 mm for a 10%
-    focal error, so the width mainly checks focal length and range; the pitch it returns is good to about +-3 deg.
-    Use it as a cross-check of the table value; the anchor rows (pixel-size scale) decide between two pitch values.
-    """
-    keep = CAMERA['pitch_offset_deg']
-    prev, found = None, None
-    try:
-        for p in np.arange(lo, hi + step / 2, step):
-            gp.set_camera_pitch_offset_deg(float(p))
-            w = bottom_edge_width_mm(contour)
-            if w is not None and prev is not None and (prev[1] - CUBE_MM) * (w - CUBE_MM) <= 0 and w != prev[1]:
-                found = prev[0] + (CUBE_MM - prev[1]) * (p - prev[0]) / (w - prev[1])
-                break
-            prev = (p, w) if w is not None else None
-    finally:
-        gp.set_camera_pitch_offset_deg(keep)
-    return found
-
-
 def rigid_motion(before, after):
     """Robot displacement (forward m, left m) in its start frame and yaw (rad, left +) from two edge poses."""
     phi = before['tilt'] - after['tilt']
@@ -318,19 +335,30 @@ def rigid_motion(before, after):
 
 # --- camera -------------------------------------------------------------------------------------
 
-def observe_cube(cam, cv2, ref_xy=(242.0, 252.0), grabs=5):
-    """T03 red-cube blob (same thresholds) plus the bottom contour; None when no usable blob."""
+def cube_like(w, h, area):
+    lo, hi = SHAPE_LIMITS['size_px']
+    a0, a1 = SHAPE_LIMITS['aspect_h_over_w']
+    return lo <= w <= hi and lo <= h <= hi and a0 <= h / w <= a1 and area / (w * h) >= SHAPE_LIMITS['fill_min']
+
+
+def observe_cube(cam, cv2, ref_xy=(242.0, 252.0), grabs=5, min_area=None):
+    """Red-cube blob (OBSERVE thresholds; ugrp1: the T03 ones) plus the bottom contour; None when no usable blob."""
+    ob = OBSERVE
+    min_area = ob['min_area'] if min_area is None else min_area
     jpg = None
     for _ in range(grabs):
         _, jpg, _, _ = cam.grab()
     arr = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
     hsv = cv2.cvtColor(arr, cv2.COLOR_BGR2HSV)
-    mask = cv2.bitwise_or(cv2.inRange(hsv, (0, SAT_MIN, 70), (4, 255, 255)), cv2.inRange(hsv, (170, SAT_MIN, 70), (180, 255, 255)))
+    mask = cv2.bitwise_or(cv2.inRange(hsv, (0, ob['s_min'], ob['v_min']), (4, 255, 255)),
+                          cv2.inRange(hsv, (170, ob['s_min'], ob['v_min']), (180, 255, 255)))
     n, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
     best = None
     for i in range(1, n):
-        if int(stats[i, cv2.CC_STAT_AREA]) < 1500 or centroids[i][1] < 110:  # T03: wheels near the top of the frame
+        if int(stats[i, cv2.CC_STAT_AREA]) < min_area or centroids[i][1] < 110:  # T03: wheels near the top of the frame
             continue
+        if ob['shape'] and not cube_like(int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]), int(stats[i, cv2.CC_STAT_AREA])):
+            continue  # floor planks: large, irregular, low fill
         dist = math.hypot(centroids[i][0] - ref_xy[0], centroids[i][1] - ref_xy[1])
         if best is None or dist < best[0]:
             best = (dist, i)
@@ -344,13 +372,19 @@ def observe_cube(cam, cv2, ref_xy=(242.0, 252.0), grabs=5):
     for x, y in zip(xs.tolist(), ys.tolist()):
         if x not in bottom or y > bottom[x]:
             bottom[x] = y
-    sat = hsv[:, :, 1].astype(float)
+    # sub-pixel edge: where a mask channel falls through its threshold between rows y and y + 1. 'sat': saturation only (white
+    # desk). 'both': saturation and brightness, the earlier crossing (a floor whose reflection or planks keep the saturation
+    # high, where only the brightness steps down at the cube's base).
+    channels = [(hsv[:, :, 1].astype(float), ob['s_min'])]
+    if ob['subpixel'] == 'both':
+        channels.append((hsv[:, :, 2].astype(float), ob['v_min']))
     contour = []
     for x in sorted(bottom):
         y = bottom[x]
-        if y + 1 < sat.shape[0] and sat[y, x] > sat[y + 1, x]:
-            # sub-pixel edge: where the saturation falls through the mask threshold between rows y and y + 1
-            y = y + min(1.0, max(0.0, (sat[y, x] - SAT_MIN) / (sat[y, x] - sat[y + 1, x])))
+        if y + 1 < hsv.shape[0]:
+            drops = [min(1.0, max(0.0, (ch[y, x] - lo) / (ch[y, x] - ch[y + 1, x]))) for ch, lo in channels if ch[y, x] > ch[y + 1, x]]
+            if drops:
+                y = y + min(drops)
         contour.append([x, round(float(y), 3)])
     clipped = bool(x0 <= 1 or y0 <= 1 or x0 + w >= 638 or y0 + h >= 478)
     blob = {'cx': float(centroids[i][0]), 'cy': float(centroids[i][1]), 'w': w, 'h': h, 'clipped': clipped,
@@ -490,9 +524,12 @@ def square_problem(o):
 
 class Bench:
     def __init__(self, runner, cam, cv2, out_dir, clock, voltage=lambda: None, ask=input, say=print, resume=False,
-                 floor='white_desk', expect=ROBOT_BENCH['ugrp1']['expect']):
+                 floor='white_desk', expect=ROBOT_BENCH['ugrp1']['expect'], window_mm=None, rehome=False):
         self.r, self.cam, self.cv2, self.clock = runner, cam, cv2, clock
         self.floor, self.expect = floor, expect
+        # rehome: when the cube leaves the +-20 mm zone but is still inside window_mm (front-edge range) and +-REHOME_LATERAL_MM
+        # sideways, take the current view as the new zone reference instead of asking the user to move the robot back
+        self.window_mm, self.rehome, self.zone, self.rehomes = window_mm, rehome, None, 0
         self.out, self.voltage, self.ask, self.say = Path(out_dir), voltage, ask, say
         self.out.mkdir(parents=True, exist_ok=True)
         self.csv_path, self.raw_path = self.out / 'bench_short_pulse.csv', self.out / 'raw_observations.jsonl'
@@ -518,23 +555,35 @@ class Bench:
         self._raw.close()
 
     def look(self):
-        o = observe_cube(self.cam, self.cv2, self.ref_xy)
-        if o and not o['clipped']:
-            self.ref_xy = (o['cx'], o['cy'])
+        """One observation; a frame with a bent edge (the robot still rocking, a reflection) is looked at again, up to LOOK_RETRIES
+        more times, before it counts. One such frame read as 'robot turned 0.54 rad' and stopped the first ras2 run."""
+        for attempt in range(LOOK_RETRIES + 1):
+            o = observe_cube(self.cam, self.cv2, self.ref_xy)
+            if o and not o['clipped']:
+                self.ref_xy = (o['cx'], o['cy'])
+            if self.valid(o) and o['edge']['rms_mm'] <= EDGE_RMS_LIMIT_MM:
+                break
+            if attempt < LOOK_RETRIES:
+                self.clock.sleep(0.15)
         return o
 
     def valid(self, o):
         return bool(o and not o['clipped'] and o['contact_m'] and o['edge'])
 
-    def drift(self, o):
-        if not self.valid(o) or self.home is None:
+    def good(self, o):
+        """Valid and its lower edge a straight line: a bent edge (reflection run into the mask, rocking robot) gives a false turn."""
+        return self.valid(o) and o['edge']['rms_mm'] <= EDGE_RMS_LIMIT_MM
+
+    def drift(self, o, ref=None):
+        ref = self.home if ref is None else ref
+        if not self.valid(o) or ref is None:
             return None
-        hx, hy = self.home['edge']['mid']
+        hx, hy = ref['edge']['mid']
         return ((o['edge']['mid'][0] - hx) * 1000.0, (o['edge']['mid'][1] - hy) * 1000.0,
-                self.home['edge']['tilt'] - o['edge']['tilt'])
+                ref['edge']['tilt'] - o['edge']['tilt'])
 
     def out_of_zone(self, o):
-        d = self.drift(o)
+        d = self.drift(o, self.zone)
         if d is None:
             return 'cube not measurable'
         if abs(d[0]) > DRIFT_LIMIT_MM or abs(d[1]) > DRIFT_LIMIT_MM:
@@ -568,8 +617,28 @@ class Bench:
             if abs(d[0]) <= 5.0 and abs(d[1]) <= 5.0 and abs(d[2]) <= 0.03:
                 break
             self.say(f'  still {d[0]:+.1f} / {d[1]:+.1f} mm, {d[2]:+.3f} rad off the first mark; tolerance 5 mm / 0.03 rad')
+        self.zone = None  # back on the first mark
         self.clock.sleep(1.0)  # hands away
         return o
+
+    def try_rehome(self, o):
+        """Take ``o`` as the new zone reference when it is still well inside the camera model's window; True if done.
+        The CSV drift columns stay relative to the first mark, and every rehome is logged with its absolute position."""
+        if not (self.rehome and self.window_mm and self.valid(o) and not self.square_problem(o)):
+            return False
+        x, y = o['edge']['mid'][0] * 1000.0, o['edge']['mid'][1] * 1000.0
+        if not (self.window_mm[0] <= x <= self.window_mm[1] and abs(y) <= REHOME_LATERAL_MM):
+            return False
+        self.zone = o
+        self.rehomes += 1
+        d = self.drift(o)
+        self.say(f'  rehome {self.rehomes}: cube now {x:.0f} mm ahead / {y:+.0f} mm left, face {o["edge"]["tilt"]:+.3f} rad '
+                 f'({d[0]:+.0f} / {d[1]:+.0f} mm, {d[2]:+.3f} rad from the first mark); no reset needed')
+        with (self.out / 'reference_views.jsonl').open('a') as f:
+            f.write(json.dumps({'unix_time': time.time(), 'rehome': self.rehomes, 'cx': o['cx'], 'cy': o['cy'], 'front_mm': x, 'left_mm': y,
+                                'face_tilt_rad': o['edge']['tilt'], 'edge_rms_mm': o['edge']['rms_mm'],
+                                'from_first_mark': {'x_mm': d[0], 'y_mm': d[1], 'yaw_rad': d[2]}}) + '\n')
+        return True
 
     def write(self, cell, direction, spd, o0, o1, cell_key, v, extra):
         dx, dy, dyaw = legacy_delta(o0, o1)
@@ -577,8 +646,9 @@ class Bench:
         if self.valid(o0) and self.valid(o1):
             rigid = rigid_motion(o0['edge'], o1['edge'])
         d = self.drift(o1)
-        ok = bool(rigid[0] is not None and d is not None)
-        why = 'ok' if ok else ('no_cube_before_pulse' if not self.valid(o0) else 'no_cube_after_pulse')
+        ok = bool(rigid[0] is not None and d is not None and self.good(o0) and self.good(o1))
+        why = 'ok' if ok else ('no_cube_before_pulse' if not self.valid(o0) else 'no_cube_after_pulse' if not self.valid(o1)
+                               else 'bent_edge_before_pulse' if not self.good(o0) else 'bent_edge_after_pulse')
         self.trial += 1
         row = {'trial': self.trial, 'split': 'holdout' if cell.rep % 3 == 0 else 'fit', 'direction': direction,
                'wheel_values': json.dumps(extra.get('board_speeds')), 'pulse_s': cell.pulse_s, 'dx_mm': dx, 'dy_mm': dy,
@@ -606,6 +676,8 @@ class Bench:
             return o1
         signs = (cell.first_sign, -cell.first_sign)
         for n, sign in enumerate(signs):
+            if not self.good(o0):
+                o0 = self.look()
             v = self.voltage()
             if cell.kind == 'anchor':
                 extra, spd = self.r.legacy(int(cell.speed_set[3:]), sign, cell.pulse_s), int(cell.speed_set[3:])
@@ -629,10 +701,14 @@ class Bench:
         self.say(f"reference view: cube centre pixel ({self.home['cx']:.0f}, {self.home['cy']:.0f}), front edge "
                  f"{e['mid'][0] * 1000:.0f} mm ahead / {e['mid'][1] * 1000:+.0f} mm left, face turned {e['tilt']:+.3f} rad, "
                  f"edge fit {e['rms_mm']:.2f} mm ({self.expect})")
+        with (self.out / 'reference_views.jsonl').open('a') as f:  # one line per start or resume: the face turn the run began with
+            f.write(json.dumps({'unix_time': time.time(), 'cx': self.home['cx'], 'cy': self.home['cy'], 'front_mm': e['mid'][0] * 1000,
+                                'left_mm': e['mid'][1] * 1000, 'face_tilt_rad': e['tilt'], 'edge_rms_mm': e['rms_mm'],
+                                'face_turn_limit_rad': SQUARE_LIMIT_RAD}) + '\n')
         sharp = edge_subpixel_fraction(self.home['contour'])
         if sharp < EDGE_SUBPIXEL_MIN:
             self.say(f'WARNING: only {sharp:.0%} of the edge columns have a soft (sub-pixel) transition. {SUBPIXEL_PROBLEM}. '
-                     'The edge tilt, and with it the rotation and sideways numbers, will be noisy.')
+                     'The edge tilt, and with it the rotation and sideways numbers, will be noisy (forward numbers are less affected).')
         pulses_done = 0
         try:
             for i, cell in enumerate(plan):
@@ -647,8 +723,10 @@ class Bench:
                     self.r.stop_all()
                     self.say(f'\nBATTERY {v / 1000.0:.2f} V < {MIN_VOLTAGE_V} V: swap/charge the battery, then rerun with --resume.')
                     return 'battery'
-                why = self.out_of_zone(o)
-                if why:
+                if not self.good(o):
+                    o = self.look()  # a bent-edge frame says nothing about where the robot is: look again, and skip the zone check if it stays bent
+                why = self.out_of_zone(o) if self.good(o) or not self.valid(o) else None
+                if why and not self.try_rehome(o):
                     o = self.reset(why)
                 o = self.run_cell(cell, o)
                 pulses_done += 0 if cell.kind == 'null' else 2
@@ -717,58 +795,73 @@ def print_plan(plan):
     return est
 
 
-WIDTH_TOL_MM = 2.0  # `look`: a bottom edge more than this far from 30 mm means the camera model is off at this posture
-
-
 def preview(runner, cam, cv2, voltage, out_dir, expect, say=print, place_mm=None):
     """`look`: no wheel command. Arm to POSE_BENCH, one look at the cube, placement and camera-model report. Returns an exit code."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     runner.init_servos()
-    o = observe_cube(cam, cv2, grabs=8)
+    o = observe_cube(cam, cv2, grabs=8, min_area=300)  # small floor: also look at a cube that is too far, to say so
     _, jpg, _, _ = cam.grab()
     (out / 'look.jpg').write_bytes(jpg)
     v = voltage()
     say(f"camera model: {camera_tag()}; battery {'unreadable' if v is None else f'{v / 1000.0:.2f} V (stop below {MIN_VOLTAGE_V} V)'}")
-    report = {'camera': dict(CAMERA), 'battery_mv': v, 'cube': None, 'problems': []}
+    report = {'camera': dict(CAMERA), 'mask': dict(OBSERVE), 'battery_mv': v, 'cube': None, 'problems': []}
     if o is None:
-        say('no red cube found in the frame (area >= 1500 px, below row 110): put the 30 mm cube in front of the robot, flat face toward it')
+        say('no red cube found in the frame (cube-like red blob, below row 110): put the 30 mm cube in front of the robot, flat face toward it')
         report['problems'].append('no cube')
     else:
         report['cube'] = {k: o[k] for k in ('cx', 'cy', 'w', 'h', 'y_bot', 'area', 'clipped', 'contact_m', 'edge')}
-        say(f"cube: centre pixel ({o['cx']:.0f}, {o['cy']:.0f}), {o['w']} x {o['h']} px, lowest row {o['y_bot']}"
+        say(f"cube: centre pixel ({o['cx']:.0f}, {o['cy']:.0f}), {o['w']} x {o['h']} px, area {o['area']}, lowest row {o['y_bot']}"
             + (', CLIPPED by the frame border' if o['clipped'] else ''))
         if o['clipped']:
             report['problems'].append('cube touches the frame border: move it so it is fully inside with margin')
-        if o['edge'] is None:
-            report['problems'].append('no edge fit')
-        else:
-            e = o['edge']
-            say(f"front edge {e['mid'][0] * 1000:.0f} mm ahead / {e['mid'][1] * 1000:+.0f} mm left, face turned {e['tilt']:+.3f} rad, "
-                f"fit rms {e['rms_mm']:.2f} mm   (expected {expect})")
+        # size-based and row-based range, and the cube size they imply (30 mm if the camera model is right)
+        core = np.array(o['contour'])
+        row = float(np.median(core[:, 1]))
+        lateral = 0.0 if o['edge'] is None else o['edge']['mid'][1]
+        turn = 1.0 if o['edge'] is None else turned_width_factor(o['edge']['tilt'])  # a cube turned by 7 deg looks 12% wider
+        r_row, r_width = range_from_row(row, lateral), range_from_width(o['w'], lateral, turn)
+        report['range_from_row_mm'] = None if r_row is None else r_row * 1000
+        report['range_from_width_mm'] = None if r_width is None else r_width * 1000
+        if r_row and r_width:
+            pw = abs(ground_to_pixel(r_row, lateral + CUBE_MM / 2000.0)[0] - ground_to_pixel(r_row, lateral - CUBE_MM / 2000.0)[0])
+            report['implied_cube_mm_raw'], report['implied_cube_mm'] = CUBE_MM * o['w'] / pw, CUBE_MM * o['w'] / (pw * turn)
+            say(f"range from the cube's lowest row {r_row * 1000:.0f} mm, from its width {r_width * 1000:.0f} mm "
+                f"(cube size implied by the row range {report['implied_cube_mm']:.1f} mm, {CUBE_MM:.0f} if the model is right; "
+                f"{report['implied_cube_mm_raw']:.1f} mm before the turn of the face, {turn:.2f}x, is taken out)")
+            if abs(math.log(r_row / r_width)) > RANGE_AGREE:
+                report['problems'].append(f'the two ranges differ by {abs(math.log(r_row / r_width)):.0%}: the camera model is off here, or the blob is not the cube')
+        if place_mm and r_row and not place_mm[0] <= r_row * 1000 <= place_mm[1]:
+            report['problems'].append(f"the cube is {r_row * 1000:.0f} mm ahead; put it between {place_mm[0]} and {place_mm[1]} mm "
+                                      f"({'closer' if r_row * 1000 > place_mm[1] else 'farther away'})")
+        if abs(lateral) > 0.08:
+            report['problems'].append(f"the cube is {lateral * 1000:+.0f} mm to the left; put it within 80 mm of straight ahead")
+        # frame-to-frame stability of the edge: LOOK_FRAMES looks at the still cube
+        if o['edge'] is not None and not o['clipped']:
+            tilts, subs = [], []
+            for _ in range(LOOK_FRAMES):
+                f = observe_cube(cam, cv2, ref_xy=(o['cx'], o['cy']), grabs=2, min_area=300)
+                if f and f['edge'] and not f['clipped']:
+                    tilts.append(f['edge']['tilt'])
+                    subs.append(edge_subpixel_fraction(f['contour']))
+            report['tilt_rad'] = tilts
+            if len(tilts) >= LOOK_FRAMES // 2:
+                std, sharp = float(np.std(tilts)), float(np.mean(subs))
+                report['tilt_std_rad'], report['edge_subpixel_fraction'] = std, sharp
+                say(f"edge over {len(tilts)} frames: tilt mean {np.mean(tilts):+.3f} rad, std {std:.3f} rad (need < {TILT_STD_MAX}); "
+                    f"columns with a soft sub-pixel transition {sharp:.0%} (need at least {EDGE_SUBPIXEL_MIN:.0%}); "
+                    f"front edge {o['edge']['mid'][0] * 1000:.0f} mm ahead / {lateral * 1000:+.0f} mm left, fit rms {o['edge']['rms_mm']:.2f} mm "
+                    f"(expected {expect})")
+                if std > TILT_STD_MAX:
+                    report['problems'].append(f'edge tilt not stable (std {std:.3f} rad over {len(tilts)} frames, limit {TILT_STD_MAX}): '
+                                              'the lower edge is blurred or merges with the floor')
+                if sharp < EDGE_SUBPIXEL_MIN:
+                    report['problems'].append(SUBPIXEL_PROBLEM)
+            else:
+                report['problems'].append('the cube was not seen cleanly in enough frames')
             problem = square_problem(o)
             if problem:
                 report['problems'].append(problem)
-            if place_mm and not place_mm[0] <= e['mid'][0] * 1000 <= place_mm[1]:
-                report['problems'].append(f"the cube's front edge is {e['mid'][0] * 1000:.0f} mm ahead; put it between {place_mm[0]} and "
-                                          f"{place_mm[1]} mm ({'closer' if e['mid'][0] * 1000 > place_mm[1] else 'farther away'})")
-            if abs(e['mid'][1]) > 0.08:
-                report['problems'].append(f"the cube is {e['mid'][1] * 1000:+.0f} mm to the left; put it within 80 mm of straight ahead")
-        sharp = edge_subpixel_fraction(o['contour'])
-        report['edge_subpixel_fraction'] = sharp
-        say(f"edge columns with a soft (sub-pixel) transition: {sharp:.0%} (need at least {EDGE_SUBPIXEL_MIN:.0%})")
-        if sharp < EDGE_SUBPIXEL_MIN:
-            report['problems'].append(SUBPIXEL_PROBLEM)
-        width = bottom_edge_width_mm(o['contour'])
-        report['bottom_edge_width_mm'] = width
-        if width is not None:
-            fit = pitch_for_cube_width(o['contour'])
-            report['pitch_for_30mm_width_deg'] = fit
-            hint = 'none in 0..30 deg' if fit is None else f"{fit:.1f} deg (model uses {CAMERA['pitch_offset_deg']:g}; good to about +-3 deg)"
-            say(f"bottom edge reads {width:.1f} mm for a {CUBE_MM:.0f} mm cube; pitch that makes it exactly {CUBE_MM:.0f} mm at "
-                f"this focal length: {hint}")
-            if abs(width - CUBE_MM) > WIDTH_TOL_MM and not o['clipped']:
-                report['problems'].append(f'bottom edge {width:.1f} mm vs {CUBE_MM:.0f}: the camera model is off at this posture')
     for why in report['problems']:
         say('PROBLEM: ' + why)
     say('look done: no wheel was commanded. ' + ('ready to `run`.' if not report['problems'] else 'fix the problems above, then look again.'))
@@ -788,8 +881,16 @@ def main(argv=None) -> int:
     ap.add_argument('--pitch-offset-deg', type=float, default=None, help='camera pitch offset (default: the robot_id row of ROBOT_BENCH)')
     ap.add_argument('--focal-px', type=float, default=None, help='camera focal length for fx = fy (default: the row; none = stock 620 px)')
     ap.add_argument('--floor', default='white_desk', help='surface name written to the CSV `floor` column')
+    ap.add_argument('--face-turn-limit-rad', type=float, default=SQUARE_LIMIT_DEFAULT_RAD,
+                    help='how far the cube face may be turned from the wheel axis before a reset asks to turn it (the turn at the start is '
+                         'written to reference_views.jsonl; the rigid solve uses tilt differences, so the start offset cancels)')
+    ap.add_argument('--rehome', action='store_true',
+                    help='when the cube leaves the +-20 mm zone but is still inside the robot row\'s placement window, keep going from the new '
+                         'position (logged in reference_views.jsonl) instead of asking for a reset')
     ap.add_argument('--resume', action='store_true')
     a = ap.parse_args(argv)
+    global SQUARE_LIMIT_RAD
+    SQUARE_LIMIT_RAD = a.face_turn_limit_rad
     plan = build_plan(a.seed, a.reps, speed_sets=tuple(a.sets))
     if a.mode == 'plan':
         print_plan(plan)
@@ -801,7 +902,7 @@ def main(argv=None) -> int:
         pitch, focal, entry = resolve_camera(robot_id, a.pitch_offset_deg, a.focal_px)
     except ValueError as err:
         ap.error(str(err))
-    set_camera_model(pitch, focal, (entry or {}).get('posture'))
+    set_camera_model(pitch, focal, (entry or {}).get('posture'), (entry or {}).get('mask'))
     import cv2
     calibrations = make_calibrations(a.calibration)
     anchors = (entry or {}).get('anchors_mm', {})
@@ -813,15 +914,17 @@ def main(argv=None) -> int:
     (out / 'run_config.json').write_text(json.dumps({
         'mode': a.mode, 'robot_id': robot_id, 'calibration': Path(a.calibration).name, 'argv': list(argv if argv is not None else sys.argv[1:]),
         'camera': {**CAMERA, 'K': np.asarray(gp.K).tolist(), 'source': (entry or {}).get('camera_source', 'command line')},
+        'mask': dict(OBSERVE),
         'posture': POSE_BENCH, 'anchors_mm': anchors, 'anchor_source': (entry or {}).get('anchor_source'), 'floor': a.floor,
         'sim_value': SIM_VALUE, 'exec_board_speeds': [calibrations['exec'].board_speed(i, SIM_VALUE) for i in range(4)],
-        'reps': a.reps, 'seed': a.seed, 'sets': a.sets}, indent=1))
+        'face_turn_limit_rad': SQUARE_LIMIT_RAD, 'rehome': a.rehome, 'reps': a.reps, 'seed': a.seed, 'sets': a.sets}, indent=1))
     if a.mode == 'dry-run':
-        from real_robot.bench_sim import make_rig  # synthetic robot + cube + camera, no hardware
-        rig = make_rig(calibrations['exec'], gp, pitch_offset_deg=pitch, posture=POSE_BENCH, cube_home=(entry or {}).get('home'))
+        from real_robot.bench_sim import RigParams, make_rig  # synthetic robot + cube + camera, no hardware
+        rig = make_rig(calibrations['exec'], gp, pitch_offset_deg=pitch, posture=POSE_BENCH, cube_home=(entry or {}).get('home'),
+                       params=RigParams(**(entry or {}).get('rig', {})))
         runner = PulseRunner(rig.board, calibrations, rig.clock, print)
         bench = Bench(runner, rig.camera, cv2, a.out, rig.clock, voltage=rig.voltage, ask=lambda _: rig.reset_to_home(), resume=a.resume,
-                      floor=a.floor, expect=expect)
+                      floor=a.floor, expect=expect, window_mm=(entry or {}).get('place_mm'), rehome=a.rehome)
     else:
         from real_robot.boards import I2CBoard
         from real_robot.camera import OpenCVSource
@@ -833,7 +936,8 @@ def main(argv=None) -> int:
             finally:
                 board.close()
                 cam.close()
-        bench = Bench(runner, cam, cv2, a.out, clock, voltage=lambda: battery_mv(board), resume=a.resume, floor=a.floor, expect=expect)
+        bench = Bench(runner, cam, cv2, a.out, clock, voltage=lambda: battery_mv(board), resume=a.resume, floor=a.floor, expect=expect,
+                      window_mm=(entry or {}).get('place_mm'), rehome=a.rehome)
     if a.mode == 'run':
         def hangup(signum, _frame):
             raise KeyboardInterrupt(f'signal {signum}')  # unwinds through Bench.run's finally: all four motors 0
