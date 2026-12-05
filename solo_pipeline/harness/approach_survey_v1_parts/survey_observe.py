@@ -184,26 +184,31 @@ class Survey:
             if i in used_tracks or j in used_detections:
                 continue
             item = detections[j]
-            self._tracks[i]["points"].append((item["x"], item["y"]))
+            self._tracks[i]["points"].append((item["x"], item["y"], self.evidence["frames"]))
             used_tracks.add(i)
             used_detections.add(j)
         for j, item in enumerate(detections):
             if j not in used_detections:
-                self._tracks.append({"kind": item["kind"], "points": [(item["x"], item["y"])]})
+                self._tracks.append({"kind": item["kind"],
+                                     "points": [(item["x"], item["y"], self.evidence["frames"])]})
         self.evidence["accepted"] += len(detections)
         self.evidence["merged"] += len(used_detections)
         self.evidence["new_tracks"] += len(detections)-len(used_detections)
 
-    def entries(self) -> list[dict]:
+    def entries(self, *, recent_frames=None) -> list[dict]:
         """Fresh plain-data snapshot in first-observed track order.
 
         observations counts matched frames (not pixels); dispersion is the median
         Euclidean residual in metres about the coordinate-wise median position.
-        Snapshot once after survey; later observations can change list indices.
+        If recent_frames is given, report only sightings in that many latest frames.
+        Later observations can change list indices.
         """
         result = []
         for track in self._tracks:
             points = track["points"]
+            if recent_frames is not None:
+                cutoff = self.evidence["frames"] - recent_frames
+                points = [point for point in points if point[2] > cutoff]
             if len(points) < 2:
                 continue
             x, y = median(p[0] for p in points), median(p[1] for p in points)
@@ -213,7 +218,7 @@ class Survey:
             result.append({"kind": track["kind"], "x": x, "y": y,
                            "bearing_rad": math.atan2(y, x), "distance_m": distance,
                            "observations": len(points),
-                           "dispersion": median(math.hypot(px-x, py-y) for px, py in points)})
+                           "dispersion": median(math.hypot(px-x, py-y) for px, py, _ in points)})
         return result
 
 

@@ -130,6 +130,7 @@ class PickBrain:
         self.executor = ChunkExecutor(predict, n_action_steps=c.CHUNK, temporal_ensemble_coeff=None)
         self.sequence = SoloSequence(with_release, grasp_rule=False)
         self.release_on, self.release_mod, self.release_code = with_release, None, None
+        self._finish_on_lift = not with_release and os.environ.get('UGRP_GRASP_STOP_AFTER_LIFT') == '1'
         if with_release:
             self.release_mod = _load('release_code_v1', ROOT / 'solo_pipeline' / 'harness' / 'release_code_v1.py')
         self.issued_hist, self.hold_pwm = [], None
@@ -287,7 +288,8 @@ class PickBrain:
             d_drive = approach.trace[-1]['d_est_m'] if approach.trace else None
             near_stop = d_drive is not None and abs(d_drive - self.D_STOP_M) <= 0.10
             if approach.reason in ('arrived', 'settled', 'act_only') or (approach.reason == 'handover_near_no_blob' and near_stop):
-                seq.rule = self.GraspTransitionRule()
+                # On a solo pickup, 15 stationary end-pose commands settle the lift before stopping.
+                seq.rule = self.GraspTransitionRule(hold_rows=15 if self._finish_on_lift else None)
                 self.rule_state.update(armed_at_handover=True, note='armed: approach %s' % approach.reason)
             else:
                 self.rule_state['note'] = 'off: approach %s' % approach.reason
