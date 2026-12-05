@@ -1,0 +1,34 @@
+{
+  "windows_commit": "fa0b53daeb284dffe7c487228a29048e7019040b",
+  "controller_revision": "12182161097b85aed6aed383c6c5fa4b62e255dc",
+  "robot": "ugrp1",
+  "environment": "Windows, Python 3.12 ACT environment, simulated link responses",
+  "source_run": {
+    "local_directory": "outputs/ras2-solo-pipeline/runs/pr733-20261206-003234-654685",
+    "reported_voltage_mv": [
+      4615,
+      4637
+    ],
+    "accepted_motion_rows": 0,
+    "observed_failure": "SSH server stopped responding during the first camera request; Windows reported EINVAL during cleanup.",
+    "ssh_stderr_sha256": "07005ad6c15c7aa59e9eed02714e72d6bd04d3ce821380345739a78df9f31575",
+    "result_sha256": "4c29ea9e6cb8a36abade52ea0af9b61fa162d31402df647fdf0b7c204e0987e9"
+  },
+  "previous_successful_run": {
+    "local_directory": "outputs/ras2-solo-pipeline/runs/pr733-20261205-234614-291294",
+    "reported_voltage_mv": [
+      7668,
+      7382
+    ]
+  },
+  "offline_verification": {
+    "low_voltage_prevents_rollout_and_command_requests": true,
+    "previous_success_voltages_reach_same_rollout": true,
+    "ssh_eof_recorded_after_windows_einval": true,
+    "survey_boundary_and_variant_checks": 615,
+    "three_behavior_regressions": "passed",
+    "installed_controller_cache": "verified",
+    "launcher_camera_source_and_pi_bridge_match_successful_version": true,
+    "live_commands_sent": 0
+  }
+}
