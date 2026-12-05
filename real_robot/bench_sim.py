@@ -55,7 +55,8 @@ class FakeClock:
 
 
 class Rig:
-    def __init__(self, calibration, gp, pitch_offset_deg: float, params: RigParams, seed: int, noise_px: float):
+    def __init__(self, calibration, gp, pitch_offset_deg: float, params: RigParams, seed: int, noise_px: float,
+                 posture=None, cube_home=None):
         import cv2
         gp.set_camera_pitch_offset_deg(pitch_offset_deg)  # the module instance the bench measures with
         self.cv2, self.gp = cv2, gp
@@ -64,7 +65,8 @@ class Rig:
         self.noise_px = noise_px
         self.clock = FakeClock()
         self.pose = np.zeros(3)  # robot x, y, yaw in the world
-        self.cube_world = np.array([HOME_CONTACT[0] + CUBE_M / 2, HOME_CONTACT[1]])
+        front, lateral = HOME_CONTACT if cube_home is None else cube_home  # front face distance and left offset, m
+        self.cube_world = np.array([front + CUBE_M / 2, lateral])
         self.cube_yaw = 0.0  # world yaw of the cube; 0 = a face looks straight at the robot
         self.truth = []
         self.pulses = 0
@@ -81,7 +83,7 @@ class Rig:
 
         self.board = Board(clock=self.clock.now)
         self.camera = self
-        self.posture = {1: 2000, 3: 500, 4: 2320, 5: 1320, 6: 1500}
+        self.posture = dict({1: 2000, 3: 500, 4: 2320, 5: 1320, 6: 1500} if posture is None else posture)
 
     # -- physics oracle ------------------------------------------------------------------------
     def _motor_write(self, motor, speed):
@@ -166,5 +168,7 @@ class Rig:
 
 
 def make_rig(calibration, gp, pitch_offset_deg: float = 8.0, params: RigParams = RigParams(), seed: int = 0,
-             noise_px: float = 0.0) -> Rig:
-    return Rig(calibration, gp, pitch_offset_deg, params, seed, noise_px)
+             noise_px: float = 0.0, posture=None, cube_home=None) -> Rig:
+    """``posture``: arm PWM dict the camera is mounted on (default ugrp1's bench posture); ``cube_home``: (front face
+    distance, left offset) in metres of the cube's start position (default ugrp1's T03 spot)."""
+    return Rig(calibration, gp, pitch_offset_deg, params, seed, noise_px, posture, cube_home)
