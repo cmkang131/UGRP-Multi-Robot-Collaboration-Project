@@ -409,3 +409,136 @@ def test_vm_pulse_check_script_formats_rows_without_mujoco():
              'dyaw_rad': 0.001} for e in range(-1, 5)]
     table = module.percentile_table(rows)
     assert '| forward | 0.04 | 5 |' in table  # the baseline episode -1 is not part of the DR percentiles
+
+
+# --- pulse stretch, named presets, and measured ras2+ugrp1 preset --------------------------------
+
+MEASURED_RANGES_PATH = ROOT / 'configs' / 'wheel_dr' / 'measured_ras2_ugrp1_20261205.json'
+
+
+def test_pulse_stretch_validation_and_optional_backward_compat():
+    base_data = json.loads(RANGES_PATH.read_text())
+    base_ranges = dr.load_ranges(base_data)
+    p_base = dr.sample_params(base_ranges, 42, 'r1')
+    assert p_base.pulse_stretch_s == 0.0
+
+    with_stretch = json.loads(RANGES_PATH.read_text())
+    with_stretch['ranges']['pulse_stretch_s'] = {'lo': 0.006, 'hi': 0.022, 'basis': 'unit test'}
+    stretch_ranges = dr.load_ranges(with_stretch)
+    p_stretch = dr.sample_params(stretch_ranges, 42, 'r1')
+    # Core 8 parameters stay bit-identical because core keys are drawn first in canonical order.
+    for field in ('gain_drive', 'gain_strafe', 'gain_rotate', 'leak_lateral',
+                  'leak_yaw', 'leak_strafe_yaw', 'start_fraction', 'dead_time_s'):
+        assert getattr(p_stretch, field) == getattr(p_base, field)
+    assert 0.006 <= p_stretch.pulse_stretch_s <= 0.022
+
+    for bad in ({'lo': -0.001, 'hi': 0.01, 'basis': 'neg'},
+                {'lo': 0.0, 'hi': dr.MAX_PULSE_STRETCH_S + 0.01, 'basis': 'too big'},
+                {'lo': 0.02, 'hi': 0.01, 'basis': 'inverted'}):
+        d = json.loads(RANGES_PATH.read_text())
+        d['ranges']['pulse_stretch_s'] = bad
+        with pytest.raises(ValueError):
+            dr.load_ranges(d)
+
+
+def test_pulse_stretch_holds_torque_and_respects_boundaries(relay):
+    dt = 0.005
+    # 8 ticks on (40 ms) + 6 ticks off (30 ms), pulse_stretch_s = 15 ms (3 ticks)
+    rows = [[0.35] * 4] * 8 + [[0.0] * 4] * 6
+    filt = dr.WheelDR(_fixed(pulse_stretch_s=0.015))
+    got = _run(filt, relay, rows, dt=dt)
+    nom_on = _nominal(relay, [[0.35] * 4])[0]
+    assert np.allclose(got[:8], nom_on)
+    assert np.allclose(got[8:11], nom_on)  # held for 3 ticks (0.015 s)
+    assert (got[11:] == 0.0).all()
+
+    # Opposite-sign command arriving during stretch cancels stretch immediately.
+    rows_rev = [[0.35] * 4] * 4 + [[0.0] * 4] * 1 + [[-0.35] * 4] * 3
+    got_rev = _run(dr.WheelDR(_fixed(pulse_stretch_s=0.015)), relay, rows_rev, dt=dt)
+    assert np.allclose(got_rev[4], nom_on)
+    assert (got_rev[5:] < 0.0).all()
+
+    # Dead-time-blocked or deadband-blocked pulse must NEVER fire during stretch.
+    rows_short = [[0.35] * 4] * 3 + [[0.0] * 4] * 6  # 15 ms < 30 ms dead_time
+    assert (_run(dr.WheelDR(_fixed(dead_time_s=0.03, pulse_stretch_s=0.015)), relay, rows_short, dt=dt) == 0.0).all()
+    rows_sub = [[0.335] * 4] * 4 + [[0.0] * 4] * 5  # below start_fraction=0.34
+    assert (_run(dr.WheelDR(_fixed(start_fraction=0.34, pulse_stretch_s=0.015)), relay, rows_sub, dt=dt) == 0.0).all()
+
+    # Additive interaction with dead_time_s: 8 on - 1 dead + 3 stretch = 10 active ticks.
+    got_both = _run(dr.WheelDR(_fixed(dead_time_s=0.005, pulse_stretch_s=0.015)), relay, rows, dt=dt)
+    assert (got_both[0] == 0.0).all()
+    assert np.allclose(got_both[1:11], nom_on)
+    assert (got_both[11:] == 0.0).all()
+
+    # reset() clears any in-flight stretch state.
+    filt2 = dr.WheelDR(_fixed(pulse_stretch_s=0.02))
+    _run(filt2, relay, [[0.35] * 4] * 3, dt=dt)
+    filt2.reset()
+    assert (_run(filt2, relay, [[0.0] * 4] * 4, dt=dt) == 0.0).all()
+
+
+def test_v7_world_pulse_stretch_follows_world_clock(v7, monkeypatch):
+    world, _ = _fake_world(v7, monkeypatch, dr.WheelDR(_fixed(pulse_stretch_s=0.015)))
+    rows = [[0.35] * 4] * 4 + [[0.0] * 4] * 6  # dt = 5 ms -> 4 on + 3 stretched + 3 zero
+    ctrl = _drive(world, rows, dt=0.005)
+    assert (ctrl[:7] > 0.0).all() and (ctrl[7:] == 0.0).all()
+
+
+def test_named_presets_resolve_and_default_remains_off(monkeypatch):
+    presets = dr.list_presets()
+    assert 'measured_ras2_ugrp1_20261205' in presets
+    assert 'ras2_forward_run4_20261205' in presets
+    assert 'ugrp1_fa7_placeholder' in presets
+    for name in presets:
+        assert dr.preset_path(name).is_file()
+    with pytest.raises(KeyError):
+        dr.preset_path('no_such_preset')
+
+    by_name = dr.load_ranges('measured_ras2_ugrp1_20261205')
+    by_path = dr.load_ranges(MEASURED_RANGES_PATH)
+    assert by_name == by_path
+
+    monkeypatch.delenv(dr.ENV_CONFIG, raising=False)
+    assert dr.make_wheel_dr(None, seed=7) is None
+    monkeypatch.setenv(dr.ENV_CONFIG, 'measured_ras2_ugrp1_20261205')
+    from_env = dr.make_wheel_dr(None, seed=7)
+    from_arg = dr.make_wheel_dr('measured_ras2_ugrp1_20261205', seed=7)
+    assert from_env is not None and from_env.record() == from_arg.record()
+
+
+def test_surrogate_pulse_stretch_matches_formula(cal):
+    t = 0.03  # below sim drive tau_s (31.1 ms), so nominal surrogate gives 0.0 mm
+    assert fid.surrogate_pulse(None, 'drive', t, cal)['forward_mm'] == 0.0
+    stretch = 0.015
+    got = fid.surrogate_pulse(_fixed(pulse_stretch_s=stretch), 'drive', t, cal)['forward_mm']
+    expected = cal['drive']['S'] * (fid.REFERENCE_VALUE - dr.KINETIC_FRACTION) * (t + stretch - cal['drive']['tau_s'])
+    assert got == pytest.approx(expected, rel=1e-9) and got > 0.0
+
+
+def test_measured_ras2_ugrp1_preset_covers_all_targets_and_cli_exits_zero(cal, tmp_path):
+    ranges = dr.load_ranges(MEASURED_RANGES_PATH)
+    assert ranges.robot == 'ras2+ugrp1' and ranges.status.startswith('MEASURED')
+    assert set(ranges.ranges) == set(dr.RANGE_KEYS) | {'pulse_stretch_s'}
+    assert all(ranges.basis[k] for k in ranges.ranges)
+    # Worst-case sum of leak magnitudes stays safely below MAX_LEAK_SUM.
+    worst_leak = sum(max(abs(ranges.ranges[k][0]), abs(ranges.ranges[k][1]))
+                     for k in ('leak_lateral', 'leak_yaw', 'leak_strafe_yaw'))
+    assert worst_leak <= dr.MAX_LEAK_SUM
+
+    with pytest.raises(ValueError, match='only valid'):
+        fid.check_targets(ranges, cal, n=10)
+
+    rows = fid.check_targets(ranges, cal, n=4000, allow_short=True)
+    assert len(rows) == 15
+    trusted = [r for r in rows if not r['suspect']]
+    assert len(trusted) == 15
+    assert all(r['covered'] for r in trusted), [r['id'] for r in trusted if not r['covered']]
+    primary = [r for r in trusted if r['quantity'] in ('forward_mm', 'lateral_mm', 'dyaw_rad')
+               and 'leak' not in r['id']]
+    assert len(primary) == 12
+    assert all(r['median_within_band'] for r in primary), [r['id'] for r in primary if not r['median_within_band']]
+
+    out = tmp_path / 'measured_fidelity.json'
+    code = fid.main(['--ranges', str(MEASURED_RANGES_PATH), '--reference', str(REFERENCE_PATH),
+                     '--allow-short-pulses', '-n', '2000', '--out', str(out)])
+    assert code == 0 and len(json.loads(out.read_text())['targets']) == 15

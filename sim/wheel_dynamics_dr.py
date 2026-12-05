@@ -22,6 +22,10 @@ untouched, so the default path stays byte-identical when the flag is off):
 * dead time: after a wheel command turns on (or flips sign) the torque is held at zero for
   ``dead_time_s`` of sim time. This is *added* to the intrinsic response of the sim, which the
   sim reference suggests is already about 30-40 ms.
+* pulse stretch (optional): after an active wheel command turns off, the last non-zero torque is
+  held for ``pulse_stretch_s`` of sim time. Models earlier real-robot onset relative to the sim
+  relay lag (``tau_sim - tau_real`` ~11-19 ms) plus executor pulse-end jitter (~0.4-2 ms). Defaults
+  to 0 when omitted from a v1 ranges file so existing configs stay byte-identical.
 
 No MuJoCo import here, so everything is testable offline. Ranges live in a JSON file
 (``configs/wheel_dr/ugrp1_fa7_placeholder.json``); until the short-pulse bench is run they are
@@ -50,9 +54,17 @@ DIAG = LEFT * YAW_LEFT  # (1, 1, -1, -1): moves nothing, makes strafe -> yaw cou
 MOTIONS = ('drive', 'strafe', 'rotate')
 RANGE_KEYS = ('gain_drive', 'gain_strafe', 'gain_rotate', 'leak_lateral', 'leak_yaw',
               'leak_strafe_yaw', 'deadband_start_fraction', 'dead_time_s')
+OPTIONAL_RANGE_KEYS = ('pulse_stretch_s',)
 KINETIC_FRACTION = 0.1 / 1.2  # v7: no_load_current_a / stall_current_a
 MAX_LEAK_SUM = 0.9  # |mL|+|mY|+|mD| must stay below 1 so no wheel gain turns negative
+MAX_PULSE_STRETCH_S = 0.10  # guard against unit mistakes (e.g. ms passed as s)
 _SIGN_PATTERNS = {'drive': FORWARD, 'strafe': LEFT, 'rotate': YAW_LEFT}
+CONFIG_DIR = Path(__file__).resolve().parents[1] / 'configs' / 'wheel_dr'
+PRESETS = {
+    'ugrp1_fa7_placeholder': 'ugrp1_fa7_placeholder.json',
+    'ras2_forward_run4_20261205': 'ras2_forward_run4_20261205.json',
+    'measured_ras2_ugrp1_20261205': 'measured_ras2_ugrp1_20261205.json',
+}
 
 
 @dataclass(frozen=True)
@@ -66,7 +78,8 @@ class WheelDRRanges:
 
     def __post_init__(self):
         missing = [k for k in RANGE_KEYS if k not in self.ranges]
-        extra = [k for k in self.ranges if k not in RANGE_KEYS]
+        allowed = set(RANGE_KEYS) | set(OPTIONAL_RANGE_KEYS)
+        extra = [k for k in self.ranges if k not in allowed]
         if missing or extra:
             raise ValueError(f'wheel DR ranges: missing {missing}, unknown {extra}')
         for key, (lo, hi) in self.ranges.items():
@@ -80,6 +93,10 @@ class WheelDRRanges:
             raise ValueError('deadband_start_fraction must lie in (kinetic fraction, 1)')
         if self.ranges['dead_time_s'][0] < 0.0:
             raise ValueError('dead_time_s must be >= 0')
+        if 'pulse_stretch_s' in self.ranges:
+            slo, shi = self.ranges['pulse_stretch_s']
+            if slo < 0.0 or shi > MAX_PULSE_STRETCH_S:
+                raise ValueError(f'pulse_stretch_s must lie in [0, {MAX_PULSE_STRETCH_S}], got {(slo, shi)}')
         worst = sum(max(abs(self.ranges[k][0]), abs(self.ranges[k][1]))
                     for k in ('leak_lateral', 'leak_yaw', 'leak_strafe_yaw'))
         if worst > MAX_LEAK_SUM:
@@ -99,6 +116,7 @@ class WheelDRParams:
     leak_strafe_yaw: float
     start_fraction: float
     dead_time_s: float
+    pulse_stretch_s: float = 0.0
 
     def class_gain(self, motion: str) -> float:
         return {'drive': self.gain_drive, 'strafe': self.gain_strafe, 'rotate': self.gain_rotate}[motion]
@@ -118,14 +136,27 @@ class WheelDRParams:
 
 # --- ranges file -------------------------------------------------------------------------------
 
+def list_presets() -> tuple[str, ...]:
+    """Return available named Wheel DR presets in deterministic order."""
+    return tuple(PRESETS)
+
+
+def preset_path(name: str) -> Path:
+    """Resolve a named Wheel DR preset to its JSON path under configs/wheel_dr/."""
+    if name not in PRESETS:
+        raise KeyError(f'unknown wheel DR preset {name!r}; available: {sorted(PRESETS)}')
+    return CONFIG_DIR / PRESETS[name]
+
+
 def load_ranges(source) -> WheelDRRanges:
-    """Read a ranges JSON (path or already parsed mapping)."""
+    """Read a ranges JSON (preset name, path, or already parsed mapping)."""
     if isinstance(source, WheelDRRanges):
         return source
     if isinstance(source, Mapping):
         data = source
     else:
-        data = json.loads(Path(source).read_text())
+        path = preset_path(source) if isinstance(source, str) and source in PRESETS else Path(source)
+        data = json.loads(path.read_text())
     if data.get('schema') != SCHEMA_RANGES:
         raise ValueError(f"wheel DR ranges: schema must be {SCHEMA_RANGES!r}")
     ranges, basis = {}, {}
@@ -142,13 +173,17 @@ def sample_params(ranges: WheelDRRanges, seed: int, robot_id: str = 'r1') -> Whe
     """Deterministic per-episode draw: same (seed, robot_id) -> same parameters on any machine."""
     seq = np.random.SeedSequence([int(seed) & 0xFFFFFFFF, zlib.crc32(robot_id.encode()) & 0xFFFFFFFF])
     rng = np.random.Generator(np.random.PCG64(seq))
-    draw = {key: float(rng.uniform(lo, hi)) for key, (lo, hi) in ranges.ranges.items()}
+    # Draw core RANGE_KEYS in canonical order first so configs without optional keys stay bit-identical.
+    draw = {key: float(rng.uniform(*ranges.ranges[key])) for key in RANGE_KEYS}
+    pulse_stretch_s = (float(rng.uniform(*ranges.ranges['pulse_stretch_s']))
+                       if 'pulse_stretch_s' in ranges.ranges else 0.0)
     return WheelDRParams(
         seed=int(seed), robot_id=str(robot_id),
         gain_drive=draw['gain_drive'], gain_strafe=draw['gain_strafe'], gain_rotate=draw['gain_rotate'],
         leak_lateral=draw['leak_lateral'], leak_yaw=draw['leak_yaw'],
         leak_strafe_yaw=draw['leak_strafe_yaw'],
-        start_fraction=draw['deadband_start_fraction'], dead_time_s=draw['dead_time_s'])
+        start_fraction=draw['deadband_start_fraction'], dead_time_s=draw['dead_time_s'],
+        pulse_stretch_s=pulse_stretch_s)
 
 
 # --- runtime filter ----------------------------------------------------------------------------
@@ -183,6 +218,9 @@ class WheelDR:
         self._onset = {}
         self._sign = {}
         self._motion = {}
+        self._off_time = {}
+        self._held_eff = {}
+        self._last_eff = {}
 
     def _params_for(self, rid: str) -> WheelDRParams:
         if rid in self.params:
@@ -230,6 +268,24 @@ class WheelDR:
         if p.dead_time_s > 0.0:
             waiting = np.isfinite(onset) & ((t - onset) < p.dead_time_s - 1e-9)
             effective = np.where(waiting, 0.0, effective)
+        if p.pulse_stretch_s > 0.0:
+            off_time = self._off_time.setdefault(rid, np.full(4, np.nan))
+            held_eff = self._held_eff.setdefault(rid, np.zeros(4))
+            last_eff = self._last_eff.setdefault(rid, np.zeros(4))
+            active = sign != 0.0
+            off_time[active] = np.nan
+            held_eff[active] = 0.0
+            last_eff[active] = effective[active]
+            just_off = (~active) & (last != 0.0)
+            start_stretch = just_off & (last_eff != 0.0)
+            off_time[start_stretch] = t
+            held_eff[start_stretch] = last_eff[start_stretch]
+            last_eff[just_off] = 0.0
+            stretching = (~active) & np.isfinite(off_time) & ((t - off_time) < p.pulse_stretch_s - 1e-9)
+            effective = np.where(stretching, held_eff, effective)
+            expired = (~active) & np.isfinite(off_time) & (~stretching)
+            off_time[expired] = np.nan
+            held_eff[expired] = 0.0
         return effective, state
 
     def record(self) -> dict:
