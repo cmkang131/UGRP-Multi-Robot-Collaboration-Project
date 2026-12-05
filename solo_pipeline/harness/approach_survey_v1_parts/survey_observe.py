@@ -68,14 +68,15 @@ def _validate_entry(entry):
 class Survey:
     """Observe every whole red/cyan component, without target selection.
 
-    Only pan (servo 6) may change during a survey. Posture contains issued PWM
-    integers for 3,4,5,6, optionally 1; it is not joint telemetry. This API has
+    By default, only pan (servo 6) may change. A tilted survey supplies the
+    allowed fixed servo settings. Posture is issued PWM, not joint telemetry. This API has
     no wheel input and cannot verify that the caller actually kept the base
     stationary. evidence counts all decoded-frame candidates, including rejects.
     """
 
-    def __init__(self, baseline_module):
+    def __init__(self, baseline_module, *, tilt_postures=()):
         self._baseline = baseline_module
+        self._tilt_postures = tuple({k: v for k, v in pose.items() if k != 6} for pose in tilt_postures)
         self._tracks = []
         self._fixed_posture = None
         self.evidence = {key: 0 for key in (
@@ -91,7 +92,10 @@ class Survey:
                        for k, v in posture.items())):
             raise ValueError("posture must contain only issued servo PWM integers")
         fixed = {k: v for k, v in posture.items() if k != 6}
-        if self._fixed_posture is not None and fixed != self._fixed_posture:
+        if self._tilt_postures:
+            if fixed not in self._tilt_postures:
+                raise ValueError("survey tilt is outside the planned postures")
+        elif self._fixed_posture is not None and fixed != self._fixed_posture:
             raise ValueError("stationary survey permits pan changes only")
 
         # Lazy imports keep the boundary self-test independent of vision packages.
