@@ -2,7 +2,7 @@
 import sys, json, math, time, importlib.util
 from pathlib import Path
 import numpy as np
-T = Path('/home/ubuntu/projects/ugrp/sim2real-work/wt/wheel-dr-prep')
+T = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(T)); sys.path.insert(0, str(T / 'solo_pipeline'))
 from real_robot.adapter import Sim2RealAdapter
 from real_robot.server import RobotLink
