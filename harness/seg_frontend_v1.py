@@ -15,6 +15,7 @@ Thresholds are those of the 2026-11-12 draft (OpenCV 8-bit HSV: H 0..179, S 0..2
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import os
 
 import numpy as np
@@ -33,6 +34,50 @@ _RED_HUE_MAX = None
 RED_SAT_MIN_DEFAULT = 150
 RED_SAT_MIN_ENV = 'UGRP_RED_SAT_MIN'
 _RED_SAT_MIN = None
+SEG5_SIM_RIM_ENV = 'UGRP_SEG5_SIM_RIM'
+
+# Archived simulator 640x480 fisheye intrinsics (sim/masterpi_camera_profile.py) used only
+# when opt-in UGRP_SEG5_SIM_RIM=1 restores the simulator's circular black lens rim on real frames.
+_SIM_RIM_W = 640
+_SIM_RIM_H = 480
+_SIM_RIM_K = (
+    (619.5194540517232, 0.0, 287.68910608896766),
+    (0.0, 622.1654884818748, 218.69686648455726),
+    (0.0, 0.0, 1.0),
+)
+_SIM_RIM_D = (-0.0199819517209417, -0.1707593617153504, -0.2568318201202376, 0.9650933421665181)
+
+
+@lru_cache(maxsize=1)
+def sim_rim_mask() -> np.ndarray:
+    """Return the (240, 320) bool mask of the simulator's fisheye circular black lens border.
+
+    Matches `sim.masterpi_camera_profile.raw_fisheye_remap(640, 480)` with borderValue=(0,0,0),
+    downsampled via INTER_AREA to (320, 240) and thresholded at V < 45 (13,391 corner pixels;
+    IoU 0.992 against rendered sim frames, 0 false positives in the active FOV).
+    """
+    import cv2
+
+    k = np.asarray(_SIM_RIM_K, dtype=np.float64)
+    d = np.asarray(_SIM_RIM_D, dtype=np.float64).reshape(4, 1)
+    ys, xs = np.indices((_SIM_RIM_H, _SIM_RIM_W), dtype=np.float64)
+    raw_pixels = np.stack((xs, ys), axis=-1).reshape(-1, 1, 2)
+    ideal = cv2.fisheye.undistortPoints(
+        raw_pixels, k, d, R=np.eye(3, dtype=np.float64), P=k
+    ).reshape(_SIM_RIM_H, _SIM_RIM_W, 2)
+    white = np.full((_SIM_RIM_H, _SIM_RIM_W), 255, dtype=np.uint8)
+    warped = cv2.remap(
+        white,
+        ideal[..., 0].astype(np.float32),
+        ideal[..., 1].astype(np.float32),
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    down = cv2.resize(warped, (320, 240), interpolation=cv2.INTER_AREA)
+    mask = down < 45
+    mask.setflags(write=False)
+    return mask
 
 
 def red_hue_max() -> int:
@@ -147,6 +192,8 @@ def segment(frame_chw, object_kind):
     out[target] = TARGET
     out[body] = BODY
     out[dark] = BLACK
+    if os.environ.get(SEG5_SIM_RIM_ENV) == '1':
+        out[sim_rim_mask()] = BLACK
     return np.ascontiguousarray(out.transpose(2, 0, 1))
 
 

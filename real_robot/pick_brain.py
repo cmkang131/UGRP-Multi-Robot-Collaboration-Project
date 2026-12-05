@@ -226,6 +226,7 @@ class PickBrain:
             self.rule_state['act_clock'] = {'rebased_at_s': now, 'approach_s': approach.approach_seconds()}
         reset_history = False
         if (code is None and approach.arrived and seq.skill == 'grasp' and not self.act_only
+                and getattr(approach, 'handover', None) != 'far'
                 and os.environ.get('UGRP_HANDOVER_PREWARM') == '1'
                 and approach.reason in ('arrived', 'settled') and self._handover_hold < HANDOVER_HOLD_TICKS):
             self._handover_hold += 1
