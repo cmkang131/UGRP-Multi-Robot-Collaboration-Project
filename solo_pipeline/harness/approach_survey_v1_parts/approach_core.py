@@ -79,6 +79,10 @@ COMMIT_ENTER_M = 0.25
 COMMIT_LOST_TICKS = 15
 COMMIT_JUMP_M = 0.08
 COMMIT_RELEASE_M = 0.40
+# With posture commit + contact mode the first floor-contact range is taken BEFORE the robot moves or the arm re-tilts: the
+# blob area depends on the arm posture (try 2: the area distance read 0.27 m at the near tilt and 0.37 m at the far tilt for
+# the same cube, so the tilt flipped every 2 ticks from tick 2). Up to FIRST_FIX_TICKS visible ticks are spent waiting.
+FIRST_FIX_TICKS = 25
 # Approach oscillation watchdog (opt-in UGRP_APPROACH_OSC_WATCHDOG=1): over the last OSC_WINDOW_TICKS ticks (3 s)
 #  - at least OSC_MIN_FWD_PULSES forward/back pulses with a net forward travel under OSC_PROGRESS_M, or
 #  - at least OSC_POSTURE_REVERSALS reversals of the tilt direction (steps of >= TILT_JUMP_PWM on servo 3), or
@@ -939,6 +943,8 @@ class ApproachServo:
                 a_scale = area_scale()
                 c_target = contact_target_m()
                 contact_ok = False
+                first_fix_wait = (c_target is not None and self._commit_enabled() and not self._contact_fixed
+                                  and whole and self.visible_ticks <= FIRST_FIX_TICKS)
                 # Contact mode: a blob cut only by the top edge (bottom row inside the image) still shows its lowest
                 # pixel, so its floor range is measurable (e2e-11: held at 568/2471 with the cube top-clipped at
                 # rows 0-120, lowest-pixel range 0.265 m, and stopped by the clip-hold limit, 13 cm short).
@@ -954,7 +960,9 @@ class ApproachServo:
                         d_hat = d_est
                     d_use = d_hat
                     self._commit_update(tick, d_use)
-                    if self._commit is not None:
+                    if first_fix_wait:
+                        pass                          # keep the arm where it is until the first contact range
+                    elif self._commit is not None:
                         self.posture = dict(self._commit['posture'])
                     elif c_target is not None and (self._contact_near or d_hat <= CONTACT_NEAR_M):
                         if self._near_posture is None:
@@ -1019,7 +1027,9 @@ class ApproachServo:
                     lat_tol = float(os.environ.get('UGRP_APPROACH_LAT_TOL_M') or LAT_TOL_M)
                     dist_tol = float(os.environ.get('UGRP_APPROACH_DIST_TOL_M') or DIST_TOL_M)
                     lat = d_use * math.tan(bearing)  # box offset from the heading line, metres, + = left
-                    if abs(lat) > lat_tol:            # keep bearing 0 by lateral pulses (heading unchanged)
+                    if first_fix_wait and not contact_ok:
+                        pulse = None                  # no motion until the first floor-contact range is measured
+                    elif abs(lat) > lat_tol:            # keep bearing 0 by lateral pulses (heading unchanged)
                         pulse = ('lat', 1.0 if lat > 0 else -1.0,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, abs(lat) / LAT_M_PER_PULSE)))
                     elif (c_target is not None and not contact_ok and

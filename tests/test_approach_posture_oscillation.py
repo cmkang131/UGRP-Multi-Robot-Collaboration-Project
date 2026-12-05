@@ -304,3 +304,29 @@ def test_watchdog_is_off_by_default(ac, contract, monkeypatch):
     monkeypatch.setattr(ap, '_osc_check', lambda *a: 'must not be called')
     ap.step(_jpg((235, 300, 345, 410)), 0.0)
     assert ap.reason != 'approach_oscillation'
+
+
+def test_first_contact_fix_comes_before_any_motion_or_tilt_change(ac, contract, monkeypatch):
+    """Try 2 on ras2: the area distance changed with the arm posture, so the tilt flipped from tick 2. With commit and
+    contact mode the robot first stands still at its start posture until a floor-contact range is measured."""
+    monkeypatch.setenv('UGRP_APPROACH_POSTURE_COMMIT', '1')
+    monkeypatch.setenv('UGRP_APPROACH_CONTACT_TARGET_M', '0.18')
+    ap = _servo(ac, contract, hint_m=0.34)
+    start = dict(ap.posture)
+    blob = _jpg((200, 250, 260, 330))               # whole cube at the far tilt, ~0.3 m
+    rows = [ap.step(blob, 0.1 * k) for k in range(ac.CONTACT_SETTLE_TICKS + 3)]
+    fixed_at = next(k for k, t in enumerate(ap.trace) if t.get('contact_m') is not None)
+    assert fixed_at >= ac.CONTACT_SETTLE_TICKS
+    for k in range(fixed_at):                        # still, arm unchanged until the first fix
+        assert all(w == 0.0 for w in rows[k]['wheels']), k
+        assert ap.trace[k]['posture'] == {3: start[3], 4: start[4]} or ap.trace[k]['posture'] == {'3': start[3], '4': start[4]}, k
+    assert ap._contact_fixed is True
+
+
+def test_first_fix_wait_is_off_without_the_flags(ac, contract, monkeypatch):
+    monkeypatch.delenv('UGRP_APPROACH_POSTURE_COMMIT', raising=False)
+    monkeypatch.setenv('UGRP_APPROACH_CONTACT_TARGET_M', '0.18')
+    ap = _servo(ac, contract, hint_m=0.34)
+    blob = _jpg((200, 250, 260, 330))
+    rows = [ap.step(blob, 0.1 * k) for k in range(4)]
+    assert any(any(w != 0.0 for w in r['wheels']) for r in rows)      # old behaviour: it moves at once
