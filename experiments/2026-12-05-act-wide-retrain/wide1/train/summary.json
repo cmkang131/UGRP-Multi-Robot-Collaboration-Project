@@ -1,0 +1,131 @@
+{
+  "status": "complete",
+  "complete": true,
+  "branch": "wide1-seg",
+  "image_frontend": "seg5_v1",
+  "steps_requested": 8000,
+  "steps_completed": 8000,
+  "seed": 20261015,
+  "init_weights": "<LOCAL_ROOT>/train/models/solo-act-model-gseg-step4000/actor",
+  "init_weights_sha256": "01a819cbb3dedd5071caae423fabea71bd3465cb33fa88401fff5e1dab3a1a6c",
+  "learning_rate": 5e-05,
+  "done_loss": "balanced_bce_v1",
+  "done_loss_weight": 0.1,
+  "batch_size": 8,
+  "checkpoint_every": 1000,
+  "device": "cuda",
+  "training_rows": 82958,
+  "training_episodes": 298,
+  "readback_verified": true,
+  "dataset_manifest_sha256": "e656496e72b2d6518de02f53f781507ba152b72676530567639c5931f9996339",
+  "photo_aug": {
+    "name": "photo_aug_v1",
+    "config": {
+      "p_clean": 0.3,
+      "gain": [
+        0.75,
+        1.3
+      ],
+      "bias": [
+        -20.0,
+        20.0
+      ],
+      "gamma": [
+        0.7,
+        1.4
+      ],
+      "rgb_gain": [
+        0.92,
+        1.08
+      ],
+      "blob_count": [
+        0,
+        3
+      ],
+      "blob_amp": [
+        50.0,
+        170.0
+      ],
+      "blob_sx": [
+        4.0,
+        18.0
+      ],
+      "blob_sy": [
+        3.0,
+        10.0
+      ],
+      "blob_tint": 0.1,
+      "blob_y": [
+        0.3,
+        1.0
+      ],
+      "frame_jitter_px": 3
+    }
+  },
+  "max_wall_s": 3600,
+  "normalization": "equals base adapter stats (verified)",
+  "latest": {
+    "step": 8000,
+    "loss": 0.15297463536262512,
+    "legacy_l1_loss": 0.486248254776001,
+    "movement_l1_loss": 0.14703091979026794,
+    "done_bce_loss": 0.017060985788702965,
+    "kld_loss": 0.0004237629473209381,
+    "gradient_norm": 4.576678276062012,
+    "wall_s": 1331.0146357500016,
+    "steps_per_s": 6.010452315944784
+  },
+  "last_checkpoint": "<LOCAL_ROOT>/train/out-wide1-main/step-008000",
+  "wall_s": 1335.3011633290043,
+  "artifacts": {
+    "progress.jsonl": "b589a4b3c06b722e7cdb4991556b745f3dae07433135d1ef8397a5b73775d759",
+    "step-008000/resume.json": "3783bbdfde129a5439fd96b9b00f567e579ae4aea5bbf165b342eea538670ffe",
+    "step-008000/optimizer.pt": "05578a6c3e94e7cf949898eecc96147a9517b0363d96cd5a3fc77e07f84a0490",
+    "step-002000/resume.json": "b6fff0c8e9017f257720387a64e77d7cba99f95227c1885dcd21fa4cbda57a33",
+    "step-002000/optimizer.pt": "e9e3758314fbbe39f0f4f9d351ba891d4ff2485c67f72f3f1c10668890740fac",
+    "step-006000/resume.json": "d63bd3407f3dc5dec710044b35af9491975ae0eee3d6b3911e2938988cd572f6",
+    "step-006000/optimizer.pt": "389952057c0cf2ffb82e067a98dda877c3171483dc8765d80fb535e03b1f0019",
+    "step-003000/resume.json": "6bf88e76a0328214c20e20281d03028cdd1bb7c46ffd8d02dc4f9bea3c9d1e3a",
+    "step-003000/optimizer.pt": "134e2d69d43074bc57db67091f8efae57cc39ac80d149242432868aab02d6fd5",
+    "step-004000/resume.json": "7429cb1f5082d9b218a3e47bb1267d228e31f87435d5266114dfa7cd1fc05695",
+    "step-004000/optimizer.pt": "11e321aa90870672db285108d664cd45ec91d48137c20f0420044f156583847d",
+    "step-005000/resume.json": "73c1424550939ce9c99a72a1051bec4313abbe24ccdb6dedf1a59708c33b435d",
+    "step-005000/optimizer.pt": "16588e4d84865dadc07ee088ab50b4399806bab12bd8f580f306307675923b9b",
+    "step-001000/resume.json": "75897d72d6c2cd30550d2f556b4873c8b76b336fd1e5d73e83eda2aa62f30265",
+    "step-001000/optimizer.pt": "fc35b94481e30801187722ee07b8b3c5c2c2bff241adc02bd75d17c0a8d2bc3b",
+    "step-007000/resume.json": "d56d8ac7cf6caa9147ae632282c4efaec950a76272e85875b952f8de0ca36622",
+    "step-007000/optimizer.pt": "bcae6237b5363e7b24b83eafe7aef2a995bfdc9798dae69274a1981d6e96b54e",
+    "step-008000/actor/SHA256.json": "c17f3716c82640d3889adb9ba768369a3d80dd3211f571261df0e968ab2dc107",
+    "step-008000/actor/model.safetensors": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+    "step-008000/actor/adapter.json": "e64458f2b952c771731689a799b35ff4833becfe92d6e7f474de1f3550b79a04",
+    "step-008000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f",
+    "step-002000/actor/SHA256.json": "5f16f799e0b828fe13cf7f6cd9519f57979617c0c52482714a628b9eda286bfa",
+    "step-002000/actor/model.safetensors": "89ce1ce9a974a11cd8cab05c747e51651fff475f2482aa2b66db01a354c9b1d6",
+    "step-002000/actor/adapter.json": "25e5b591e475f3ad878170fc382edfad06d14a769dceaaf5b4a16a7aaf491069",
+    "step-002000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f",
+    "step-006000/actor/SHA256.json": "16066ef81589e9d42f7b6871f95ed208801f571991dae2d0a92ed45ad0bcfa40",
+    "step-006000/actor/model.safetensors": "f82ce8180b8e953e1014768df02be75d1c8a1c22565dbd17a2386fedc6032306",
+    "step-006000/actor/adapter.json": "d8914b9b4c7279318270b68524ee8282c1fabe4db6b6456a1bd646bde31ed8b9",
+    "step-006000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f",
+    "step-003000/actor/SHA256.json": "6ab4299ce7550225d0281f817ed7caca4e84c449c4c4af5d28761f0870bee019",
+    "step-003000/actor/model.safetensors": "9d6c243b43b98644f4d2d57a0a3776d7926c1b7f9a826ab66dac32347a085b51",
+    "step-003000/actor/adapter.json": "cf5e33e7af9ec650a49f33a814264866549932ab962736ef57fe0c36dfb3f521",
+    "step-003000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f",
+    "step-004000/actor/SHA256.json": "dc98c6e89334206d80efd05c1f500a2a60415f523699e2a137dc6cb4dba11e89",
+    "step-004000/actor/model.safetensors": "76fdf1fe13fa3930f161831a16574088645890d297811cab1489a26e5899963f",
+    "step-004000/actor/adapter.json": "a162ca9961cd8a991d3ae1799a985bc91abe79cea06af92ca20909bd3e8e1020",
+    "step-004000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f",
+    "step-005000/actor/SHA256.json": "76443971a03032642825dba1ba6f383c5418ababb76d51b48340e4036b2a6838",
+    "step-005000/actor/model.safetensors": "d83379196c4bd1429a42d87eca8c926a64a9d9a69cb2fa1e87119bd5db5b66d0",
+    "step-005000/actor/adapter.json": "874822e04a8e39fa387c6f494c42da855f88db39064d9293557c8d973bd81a2c",
+    "step-005000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f",
+    "step-001000/actor/SHA256.json": "5c9f2ddc5bc6cb6c69881ba1fce067788dbfc4736aa0d9a7d58a69447541458a",
+    "step-001000/actor/model.safetensors": "67c610f6771e8b954378b1c62844a51b931b646af9ef9a2df32b7b3118cd5915",
+    "step-001000/actor/adapter.json": "06b940c2aac6a266ec92afebac1892f81886e34afe3389973698bddb119d9dc9",
+    "step-001000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f",
+    "step-007000/actor/SHA256.json": "f90e4f9dd24a23eb00753c593e8ac494215215de1c6e9dd4913082e1cb3ad1c4",
+    "step-007000/actor/model.safetensors": "b922e1d4e7aa48fcbbe389b2057bb443d66e13d18dd225124862091f27625501",
+    "step-007000/actor/adapter.json": "b109147cacb0c6f4c5144d030969f1ebbbd293ae0c08f62b654dbee957cb75da",
+    "step-007000/actor/config.json": "b63bc05fb84e5c0f53329336a7a147f18ca73f297ed25279b42b968e279f571f"
+  }
+}

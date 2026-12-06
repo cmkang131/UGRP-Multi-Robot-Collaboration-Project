@@ -1,0 +1,868 @@
+{
+ "tag": "new",
+ "episodes_planned": 40,
+ "episodes_with_summary": 40,
+ "lift_success": 6,
+ "physical_success_lift_and_release": 0,
+ "release_success": 0,
+ "by_kind": {
+  "red": {
+   "n": 20,
+   "lift": 3,
+   "full": 0
+  },
+  "cyan": {
+   "n": 20,
+   "lift": 3,
+   "full": 0
+  }
+ },
+ "failure_reasons": {
+  "lift_not_stable": 34,
+  "release_not_stable": 4,
+  "drop_detected": 2
+ },
+ "not_complete": [],
+ "episodes": [
+  {
+   "seed": 91000,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 81.39999999974864,
+   "done_times": {
+    "grasp": 19.900000000004006,
+    "release": 80.59999999982203
+   },
+   "termination": "student_done",
+   "wheel_rows": 67,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91001,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 76.09999999987397,
+   "done_times": {
+    "grasp": 13.799999999990513,
+    "release": 75.29999999994736
+   },
+   "termination": "student_done",
+   "wheel_rows": 14,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91002,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 73.99999999992363,
+   "done_times": {
+    "grasp": 12.499999999993543,
+    "release": 73.19999999999702
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91003,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": true,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "release_not_stable",
+   "sim_s": 76.29999999986924,
+   "done_times": {
+    "grasp": 13.999999999990047,
+    "release": 75.49999999994263
+   },
+   "termination": "student_done",
+   "wheel_rows": 16,
+   "max_stable_lift_s": 7.599999999990102,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91004,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": true,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "release_not_stable",
+   "sim_s": 74.99999999989998,
+   "done_times": {
+    "grasp": 13.499999999991212,
+    "release": 74.19999999997337
+   },
+   "termination": "student_done",
+   "wheel_rows": 13,
+   "max_stable_lift_s": 7.399999999987015,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91005,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.69999999990708,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.89999999998047
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91006,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 38.10000000010181,
+   "done_times": {
+    "grasp": 28.50000000004507,
+    "release": 37.30000000008709
+   },
+   "termination": "student_done",
+   "wheel_rows": 82,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91007,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.79999999990471,
+   "done_times": {
+    "grasp": 12.499999999993543,
+    "release": 73.9999999999781
+   },
+   "termination": "student_done",
+   "wheel_rows": 1,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91008,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 73.79999999992836,
+   "done_times": {
+    "grasp": 12.299999999994009,
+    "release": 73.00000000000175
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91009,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 76.19999999987161,
+   "done_times": {
+    "grasp": 13.89999999999028,
+    "release": 75.399999999945
+   },
+   "termination": "student_done",
+   "wheel_rows": 15,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91010,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 73.899999999926,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.09999999999938
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91011,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 76.29999999986924,
+   "done_times": {
+    "grasp": 13.999999999990047,
+    "release": 75.49999999994263
+   },
+   "termination": "student_done",
+   "wheel_rows": 18,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91012,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 73.899999999926,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.09999999999938
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91013,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.79999999990471,
+   "done_times": {
+    "grasp": 12.499999999993543,
+    "release": 73.9999999999781
+   },
+   "termination": "student_done",
+   "wheel_rows": 1,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91014,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": true,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "drop_detected",
+   "sim_s": 60.30000000020781,
+   "done_times": {
+    "grasp": 12.299999999994009,
+    "release": 59.50000000019309
+   },
+   "termination": "student_done",
+   "wheel_rows": 21,
+   "max_stable_lift_s": 7.499999999982875,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": true
+  },
+  {
+   "seed": 91015,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.69999999990708,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.89999999998047
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91016,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 63.000000000183746,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 62.20000000020598
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91017,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 76.29999999986924,
+   "done_times": {
+    "grasp": 13.999999999990047,
+    "release": 75.49999999994263
+   },
+   "termination": "student_done",
+   "wheel_rows": 18,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91018,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 41.10000000011613,
+   "done_times": {
+    "grasp": 23.000000000018808,
+    "release": 40.30000000010141
+   },
+   "termination": "student_done",
+   "wheel_rows": 88,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91019,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": true,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "release_not_stable",
+   "sim_s": 74.99999999989998,
+   "done_times": {
+    "grasp": 12.699999999993077,
+    "release": 74.19999999997337
+   },
+   "termination": "student_done",
+   "wheel_rows": 4,
+   "max_stable_lift_s": 7.499999999982521,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91020,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 75.5999999998858,
+   "done_times": {
+    "grasp": 14.099999999989814,
+    "release": 74.79999999995918
+   },
+   "termination": "student_done",
+   "wheel_rows": 17,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91021,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.69999999990708,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.89999999998047
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91022,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 75.39999999989053,
+   "done_times": {
+    "grasp": 13.89999999999028,
+    "release": 74.59999999996391
+   },
+   "termination": "student_done",
+   "wheel_rows": 1,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91023,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.79999999990471,
+   "done_times": {
+    "grasp": 12.499999999993543,
+    "release": 73.9999999999781
+   },
+   "termination": "student_done",
+   "wheel_rows": 1,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91024,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 78.59999999981486,
+   "done_times": {
+    "grasp": 17.099999999990636,
+    "release": 77.79999999988824
+   },
+   "termination": "student_done",
+   "wheel_rows": 15,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91025,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 76.19999999987161,
+   "done_times": {
+    "grasp": 13.89999999999028,
+    "release": 75.399999999945
+   },
+   "termination": "student_done",
+   "wheel_rows": 14,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91026,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 73.99999999992363,
+   "done_times": {
+    "grasp": 12.499999999993543,
+    "release": 73.19999999999702
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91027,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": true,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "release_not_stable",
+   "sim_s": 76.09999999987397,
+   "done_times": {
+    "grasp": 13.799999999990513,
+    "release": 75.29999999994736
+   },
+   "termination": "student_done",
+   "wheel_rows": 14,
+   "max_stable_lift_s": 7.499999999988914,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91028,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.29999999991654,
+   "done_times": {
+    "grasp": 12.799999999992844,
+    "release": 73.49999999998992
+   },
+   "termination": "student_done",
+   "wheel_rows": 4,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91029,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.99999999989998,
+   "done_times": {
+    "grasp": 12.699999999993077,
+    "release": 74.19999999997337
+   },
+   "termination": "student_done",
+   "wheel_rows": 4,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91030,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 75.69999999988343,
+   "done_times": {
+    "grasp": 14.199999999989581,
+    "release": 74.89999999995682
+   },
+   "termination": "student_done",
+   "wheel_rows": 8,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91031,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.69999999990708,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.89999999998047
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91032,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.09999999992127,
+   "done_times": {
+    "grasp": 12.59999999999331,
+    "release": 73.29999999999465
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91033,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 76.19999999987161,
+   "done_times": {
+    "grasp": 13.89999999999028,
+    "release": 75.399999999945
+   },
+   "termination": "student_done",
+   "wheel_rows": 15,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91034,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 53.40000000017486,
+   "done_times": {
+    "grasp": 12.299999999994009,
+    "release": 52.60000000016014
+   },
+   "termination": "student_done",
+   "wheel_rows": 54,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91035,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 76.19999999987161,
+   "done_times": {
+    "grasp": 13.89999999999028,
+    "release": 75.399999999945
+   },
+   "termination": "student_done",
+   "wheel_rows": 15,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91036,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 73.79999999992836,
+   "done_times": {
+    "grasp": 12.299999999994009,
+    "release": 73.00000000000175
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91037,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.69999999990708,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.89999999998047
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  },
+  {
+   "seed": 91038,
+   "kind": "red",
+   "status": "complete",
+   "complete": true,
+   "lift_success": true,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "drop_detected",
+   "sim_s": 73.79999999992836,
+   "done_times": {
+    "grasp": 12.299999999994009,
+    "release": 73.00000000000175
+   },
+   "termination": "student_done",
+   "wheel_rows": 20,
+   "max_stable_lift_s": 7.6999999999831195,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": true
+  },
+  {
+   "seed": 91039,
+   "kind": "cyan",
+   "status": "complete",
+   "complete": true,
+   "lift_success": false,
+   "release_success": false,
+   "physical_success": false,
+   "failure_reason": "lift_not_stable",
+   "sim_s": 74.69999999990708,
+   "done_times": {
+    "grasp": 12.399999999993776,
+    "release": 73.89999999998047
+   },
+   "termination": "student_done",
+   "wheel_rows": 0,
+   "max_stable_lift_s": 0.0,
+   "model_sha256": "f7e97890753bd0d855372f1ede5267e133f27b5192b19a3d104517fc4a4f6810",
+   "source_sha": "82686d15a3b9610a828c7c471bbf938894c39e0c",
+   "drop_detected": false
+  }
+ ]
+}

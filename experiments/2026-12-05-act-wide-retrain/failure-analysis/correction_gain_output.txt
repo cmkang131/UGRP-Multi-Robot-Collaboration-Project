@@ -1,0 +1,9 @@
+pwide {"lateral(left) m": {"n": 39, "need_rms": 0.0421, "left_rms": 0.0328, "gain": 0.41}, "forward m": {"n": 39, "need_rms": 0.0228, "left_rms": 0.0224, "gain": 0.31}, "yaw deg": {"n": 39, "need_rms": 14.1821, "left_rms": 10.4949, "gain": 0.43}}
+ptrain {"lateral(left) m": {"n": 10, "need_rms": 0.0413, "left_rms": 0.0294, "gain": 0.47}, "forward m": {"n": 10, "need_rms": 0.0224, "left_rms": 0.0219, "gain": 0.62}, "yaw deg": {"n": 10, "need_rms": 13.2926, "left_rms": 11.2789, "gain": 0.35}}
+preplay {"lateral(left) m": {"n": 8, "need_rms": 0.0391, "left_rms": 0.0062, "gain": 1.04}, "forward m": {"n": 8, "need_rms": 0.0242, "left_rms": 0.0021, "gain": 1.0}, "yaw deg": {"n": 8, "need_rms": 14.1205, "left_rms": 1.3732, "gain": 1.0}}
+pwide lateral: needed |2cm|+ in 28 eps; correction has the right sign in 25; corr(need, executed)=0.66; median executed/needed in those = 0.28
+pwide yaw: needed |8deg|+ in 25 eps; correction has the right sign in 23; corr(need, executed)=0.74; median executed/needed in those = 0.09
+ptrain lateral: needed |2cm|+ in 7 eps; correction has the right sign in 5; corr(need, executed)=0.70; median executed/needed in those = 0.18
+ptrain yaw: needed |8deg|+ in 7 eps; correction has the right sign in 5; corr(need, executed)=0.53; median executed/needed in those = 0.22
+preplay lateral: needed |2cm|+ in 5 eps; correction has the right sign in 5; corr(need, executed)=0.99; median executed/needed in those = 1.03
+preplay yaw: needed |8deg|+ in 5 eps; correction has the right sign in 5; corr(need, executed)=1.00; median executed/needed in those = 1.01

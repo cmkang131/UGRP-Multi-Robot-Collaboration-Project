@@ -1,0 +1,17 @@
+Console output of the offline sanity checks on TRAINING episodes (copied from the terminal; scripts: run/tools/offline_masked.py, run/tools/offline_first_move.py).
+Models: base4000 = solo-act-model-gseg-step4000, wide1_8000 = solo-act-model-wide1-seg-step8000 (no mask), mask1_1000 = smoke checkpoint of this run after 1000 steps.
+A row is "wheel active" if max |wheel| of the first action of the chunk > 0.2 (teacher label or model prediction, de-normalized).
+
+== offline_masked.py (12 episodes = 0,25,...,275; rows with in-episode index < 80 = 960 rows; "start<10" = first 10 rows of each = 120 rows)
+base4000   mask=off  start<10: teacher_active 4, pred_active 14, both 1 | approach<80: teacher_active 170, pred_active 133, both 111, same_sign 44, mean|wheel err| 0.2583
+wide1_8000 mask=off  start<10: teacher_active 4, pred_active 1,  both 1 | approach<80: teacher_active 170, pred_active 167, both 161, same_sign 128, mean|wheel err| 0.1097
+mask1_1000 mask=wheel_pulse_train_mean  start<10: teacher_active 4, pred_active 1, both 1 | approach<80: teacher_active 170, pred_active 73, both 73, same_sign 61, mean|wheel err| 0.2797
+(The teacher stands still for the first ~9-10 rows, so "start<10" has only 4 active rows and says little.)
+
+== offline_first_move.py (25 episodes = 0,12,...,288; teacher's first wheel-active row is always row 9-11)
+number of episodes (of 25) in which the model's first-step wheel command is active at row first+k:
+             first-3   first+0  first+1  first+2  first+3
+base4000       10        11       13       12        9
+wide1_8000      0        13       25       25       25     (25/25 from the 2nd row on: it copies the history it just produced)
+mask1_1000      0        15       15       14       14     (no history to copy; moves in 15/25 at the right row and never before it)
+(In all of these rows the teacher is active at first+0..+3, so "pred_wheel_active" = hits; first-3 rows are teacher-still rows, so pred_wheel_active there = false starts.)
