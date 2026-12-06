@@ -125,15 +125,28 @@ world = build_world(scene, drive_profile=PROFILE, seed=87000,
 
 ---
 
-## 6. 알려진 한계 및 다음 확인 항목
+## 6. 실제 MuJoCo 검증 결과 (2026-12-05 ~ 2026-12-06)
 
-1. **MuJoCo 실측 검증 미수행**: 본 호스트에는 MuJoCo가 없어 `sim/wheel_dr_fidelity.py`의 선형 대용 모델과 가짜 월드 단위 테스트로만 확인했다. MuJoCo 환경에서 다음 명령으로 `0.03–0.10 s` 실제 물리 변위를 확인해야 한다:
-   ```bash
-   python3 scripts/wheel_dr_pulse_check.py PLAN.json \
-     --wheel-dr configs/wheel_dr/measured_ras2_ugrp1_20261205.json \
-     --episodes 40 --out dr_pulse_rows_measured.jsonl
-   ```
-2. **실행기 수정 배포 전제**: `pulse_stretch_s`(`[0.006, 0.022] s`)는 PR #738의 `real_robot/executor.py` 정지 우선 순서 수정이 Pi에 배포된 정상 상태를 전제한다. 수정 전 `pick-08`의 `late_s = 25–90 ms` 버그는 Pi 측에서 먼저 해결해야 한다.
-3. **방향별 비대칭성**: `ras2` 옆걸음의 좌/우 비대칭(`9.66 mm` vs `8.17 mm`, ~18%)은 현재 에피소드당 단일 `gain_strafe` 스칼라로 포괄했다. 좌/우 별도 이득이 필요해지면 v2 스키마로 확장할 수 있다.
-4. **불감대 하한 미스윕**: `run4`와 `T03`은 속도 35/38/40만 측정했고 35 미만 이탈 문턱은 재지 않았으므로 `deadband_start_fraction = [0.30, 0.34]`는 v7 공칭값 `0.325` 주변 브래킷을 유지한다.
-5. **카메라 전진 척도 불확실성**: `run4` 앵커(`12.41` / `16.86 mm`)가 `T03-ras2` 면적 척도(`9.27` / `13.93 mm`)의 `1.34 / 1.21`배였으므로 `gain_drive` 상한에 ±20% 불확실성 마진을 유지했다.
+### 6.1 개방루프 펄스 검증 (`scripts/wheel_dr_pulse_check.py`, `mesh` 롤러)
+
+- **조건**: `configs/wheel_dr/measured_ras2_ugrp1_20261205.json`, DR-off 기준선 1회 + DR-on 40개 에피소드(`seeds 88000..88039`), 펄스 폭 `0.028 / 0.03 / 0.04 / 0.06 / 0.07 / 0.10 s`, 반복 2회(총 **1,476행**, 셀당 DR-on `n=80`).
+- **결과**: **`compare_rows` 15/15 실측 타깃 전부 포함(`covered=true`, `suspect=false`)**.
+  - `forward 0.10 s`: DR-off `+13.32 mm`, DR-on `P2.5/med/P97.5 = 6.48 / 14.71 / 22.74 mm` (실측 `ras2 15.18 mm`, `ugrp1 15.50 mm`).
+  - `left 0.10 s`: DR-off `+10.81 mm`, DR-on `2.67 / 9.75 / 21.48 mm` (실측 `ras2 14.01 mm`; `0.070 s` `1.46 / 7.59 / 14.91 mm` vs 실측 `8.92 mm`).
+  - `yaw_left 0.10 s`: DR-off `+0.1074 rad`, DR-on `0.0652 / 0.1187 / 0.1901 rad` (실측 `ras2 0.1255 rad`, `ugrp1 0.1370 rad`).
+  - `forward 0.10 s` 횡누설(`lat/fwd`): DR-off `+0.020`, DR-on `-0.487 / -0.020 / +0.294` (실측 `ras2 -0.144`).
+  - **발견 및 수정한 버그**: `scripts/wheel_dr_pulse_check.py:119`의 `WheelDR({rid: params})`는 3-로봇 월드(`r1`, `r2`, `r3`)에서 `default_robot=None`으로 인해 `KeyError: 'r2'`를 발생시켜 `WheelDR(params)`로 수정하고 회귀 단위 테스트를 추가했다.
+
+### 6.2 폐루프 종단간 픽업 검증 (Continuous WheelDR, `n=40`)
+
+- **조건**: 40개 wide-eval 플랜(`seeds 91000..91039`, 빨강 20 / 청록 20), `align_only_v1 far` + `histmask-seg-step8000` 정책, 매 에피소드 `UGRP_WHEEL_DR_CONFIG=configs/wheel_dr/measured_ras2_ugrp1_20261205.json` 연속 적용(`cap_s=200`).
+- **결과**: **리프트 `37/40` (92.5%, Wilson 95% `0.80–0.97`), 완전 성공(리프트+놓기) `37/40` (92.5%)** — 청록 `18/20`, 빨강 `19/20`, 인계 시 횡오차 중앙값 `|lat| = 3.84 mm`, 접근 충돌(`>5 mm`) **`0/40`**, ACT 전 핑거 접촉 **`0/40`**, 최대 핑거 힘 중앙값 `5.2 N`. (공칭 무-DR 기준선 `38/40`과 1에피소드 차 이내.)
+
+---
+
+## 7. 알려진 한계 및 참고 사항
+
+1. **실행기 수정 배포 전제**: `pulse_stretch_s`(`[0.006, 0.022] s`)는 PR #738의 `real_robot/executor.py` 정지 우선 순서 수정이 Pi에 배포된 정상 상태를 전제한다. 수정 전 `pick-08`의 `late_s = 25–90 ms` 버그는 Pi 측에서 먼저 해결해야 한다.
+2. **방향별 비대칭성**: `ras2` 옆걸음의 좌/우 비대칭(`9.66 mm` vs `8.17 mm`, ~18%)은 현재 에피소드당 단일 `gain_strafe` 스칼라로 포괄했다. 좌/우 별도 이득이 필요해지면 v2 스키마로 확장할 수 있다.
+3. **불감대 하한 미스윕**: `run4`와 `T03`은 속도 35/38/40만 측정했고 35 미만 이탈 문턱은 재지 않았으므로 `deadband_start_fraction = [0.30, 0.34]`는 v7 공칭값 `0.325` 주변 브래킷을 유지한다.
+4. **카메라 전진 척도 불확실성**: `run4` 앵커(`12.41` / `16.86 mm`)가 `T03-ras2` 면적 척도(`9.27` / `13.93 mm`)의 `1.34 / 1.21`배였으므로 `gain_drive` 상한에 ±20% 불확실성 마진을 유지했다.

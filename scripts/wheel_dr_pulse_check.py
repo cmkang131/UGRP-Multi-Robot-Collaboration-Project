@@ -116,7 +116,7 @@ def main(argv=None) -> int:
         world.wheel_dr = None
         if episode >= 0:
             params = sample_params(ranges, a.seed0 + episode, rid)
-            world.wheel_dr = WheelDR({rid: params})
+            world.wheel_dr = WheelDR(params)
         for direction, pattern in PATTERNS.items():
             for dur in a.durations:
                 for rep in range(a.reps):

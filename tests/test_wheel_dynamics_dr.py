@@ -542,3 +542,23 @@ def test_measured_ras2_ugrp1_preset_covers_all_targets_and_cli_exits_zero(cal, t
     code = fid.main(['--ranges', str(MEASURED_RANGES_PATH), '--reference', str(REFERENCE_PATH),
                      '--allow-short-pulses', '-n', '2000', '--out', str(out)])
     assert code == 0 and len(json.loads(out.read_text())['targets']) == 15
+
+
+def test_wheel_dr_single_params_covers_three_robot_world_and_pulse_check_wiring(relay):
+    # Regression for 3-robot MuJoCo worlds (r1, r2, r3): HysteresisWorld._physics_step_for steps
+    # every controller, so passing a single-robot dict WheelDR({rid: params}) with default_robot=None
+    # raises KeyError on 'r2'. Passing WheelDR(params) sets default_robot and steps all 3 robots cleanly.
+    params = _fixed(robot_id='r1', pulse_stretch_s=0.01)
+    with pytest.raises(KeyError, match='r2'):
+        bad = dr.WheelDR({'r1': params})
+        bad.step('r2', 0.0, np.zeros(4), np.zeros(4), relay)
+
+    good = dr.WheelDR(params)
+    for rid in ('r1', 'r2', 'r3'):
+        eff, state = good.step(rid, 0.0, np.array([0.35] * 4), np.zeros(4), relay)
+        assert eff.shape == (4,) and state.shape == (4,)
+        assert np.all(eff > 0.0)
+
+    src = (ROOT / 'scripts' / 'wheel_dr_pulse_check.py').read_text()
+    assert 'WheelDR(params)' in src
+    assert 'WheelDR({rid: params})' not in src
