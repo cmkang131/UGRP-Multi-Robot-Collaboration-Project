@@ -23,8 +23,16 @@
 2. **`PickBrain`의 `align_only='far'` + `UGRP_HANDOVER_PREWARM=1` 충돌 방지** (`real_robot/pick_brain.py`)
    - `--align-only-v1 far`는 정렬 후 `FAR_POSTURE` 복귀 및 `act_clock=0.1 s` 리베이스로 ACT에 인계하므로, 환경 변수 `UGRP_HANDOVER_PREWARM=1`이 켜져 있더라도 `handover == 'far'`인 경우에는 `ACT_HANDOVER_PWM (NEAR_POSTURE)` + `t=15.0 s` 덮어쓰기를 건너뛰도록 가드 추가 (`SurveyApproach` 및 `--align-only-v1 look_down` 동작은 변경 없음).
 
-## 3. 실로봇(30 mm 큐브) 권장 인계 설정
+## 3. 실로봇(30 mm 큐브) 권장 인계 설정 (2026-12-06 Suite 3 폐루프 검증 반영)
 
-- **정면 정렬 필수**: `align_only_v1` (`agy/align-de-fix` 포함) 또는 `FaceAligner`를 활성화하여 인계 시 큐브 yaw를 `±4°` 이내로 맞춤 (`skip_face_align: true` 지양).
-- **권장 인계 거리 (30 mm 실물 큐브)**: 기존 `20.4 cm` 대신 **`15.5–16.5 cm`** (`approach_contact_target_m ≈ 0.155–0.165`)에서 인계하면 30 mm 큐브의 겉보기 면적이 시뮬레이터 파지 준비 분포(`A ≈ 19–21k`, `cy ≈ 350–380`)와 일치함. *(주행 전 15.5–16.5 cm 정지 상태에서 그리퍼 팁-큐브 물리 간섭 여부를 반드시 사전 확인할 것.)*
-- **`histmask-8k` 실기 실행 시**: `UGRP_DARK_V_MAX=0`을 사용하는 목재 바닥 환경에서 `UGRP_SEG5_SIM_RIM=1`을 함께 활성화.
+> **중요 (단일 프레임 추정 정정)**: 초기 오프라인 단일 프레임 면적 추정에서는 30 mm 큐브의 겉보기 면적을 시뮬레이터(40 mm 박스)와 맞추기 위해 `15.5–16.5 cm`로 인계 거리를 당기는 방안을 검토했으나, **폐루프 MuJoCo Suite 3 (`30×30×30 mm` 큐브, 144/144 `rc=0`) 검증 결과 `16–17 cm` 인계는 ACT가 큐브를 `+26.5..+32.2 mm` 과전진(overshoot)하여 3개 모델/조건 모두 `0/12` 핑거 협지로 실패**했습니다. 반면 기존 **`19–20 cm` 인계 + `UGRP_SEG5_SIM_RIM=1` + `histmask-8k`** 조합이 **`12/12` 정중앙 협지(bullseye)**를 달성했습니다.
+
+- **정면 정렬 필수**: `align_only_v1` (D/E 복구 + 고이득 진동 억제 `align-osc-fix` 포함) 또는 `FaceAligner`를 활성화하여 인계 시 큐브 yaw를 `±4°` 이내로 맞춤 (`skip_face_align: true` 지양).
+- **권장 인계 거리 — `19–20 cm` 유지 (`16–17 cm` 단축 금지)**:
+  - **`20 cm` + `UGRP_SEG5_SIM_RIM=1` + `histmask-8k`**: `0/12` 접근 충돌, **`12/12` 핑거 협지** (`Fmed = 1.03 N`, `Fmax = 3.18 N`), 핑거-큐브 닫힘 오차 **`dx_past = -5.1 mm`, `|dy| = 0.1 mm`** (서브밀리미터 중앙 정렬). *(MuJoCo `sim/zone_cargo.py:39`의 29 mm 조 하한 때문에 물리 리프트는 0/12이나, 실로봇 MasterPi 그리퍼는 `<20 mm`까지 닫힘.)*
+  - **`18 cm` + `UGRP_SEG5_SIM_RIM=1` + `histmask-8k`**: `10/12` 핑거 협지 (`Fmed = 0.71 N`, `dx_past = +15.1 mm`, `|dy| = 1.8 mm`). 허용 하한이나 `19–20 cm` 대비 전진 오차가 큼.
+  - **`16–17 cm` (사용 금지)**: 접근 중 물리 충돌은 `0/12`이나, ACT 폐루프 파지 궤적이 30 mm 큐브 너머로 **`+26.5..+32.2 mm` 과전진**하여 `histmask_simrim`, `histmask_norim`, `step4000_norim` 모두 **`0/12` 핑거 협지**로 빗나감.
+- **`histmask-8k` 실기 실행 시 `UGRP_SEG5_SIM_RIM=1` 필수**:
+  - `20 cm`에서 rim을 끈 `histmask_gray_norim`은 `histmask-8k`가 **`+22.6 mm` 더 과전진**(`dx_past = +17.5 mm`, `|dy| = 4.5 mm`)하며 핑거 협지가 절반(`6/12`, `Fmed = 0.22 N`)으로 하락.
+  - `gseg-step4000` (no-rim)은 `20 cm`에서 바퀴 정체(`mov = 1.7%`) 및 과도한 팔 높이(`dz = +34.5 mm`, `dx_past = +49.9 mm`)로 `1/12` 협지에 그침.
+  - 따라서 목재 바닥 + `UGRP_DARK_V_MAX=0` 실로봇 환경에서는 **`19–20 cm` 인계 + `UGRP_SEG5_SIM_RIM=1` + `histmask-8k`** 조합을 표준으로 사용 (상세 수치는 `docs/sim2real/sim2real_stress_suite_20261206.md` 참조).
