@@ -26,6 +26,25 @@ def wrap90(a):
     return (a + math.pi / 4) % (math.pi / 2) - math.pi / 4
 
 
+# Discrete turn-pulse duration ladder: preserves existing 0.050-0.150 s steps for nominal/low gain,
+# while allowing sub-50 ms shortening (down to 0.020 s) when high rotation gain causes sign-flip oscillation.
+TURN_DURATION_LADDER = (0.020, 0.025, 0.035, 0.050, 0.075, 0.100, 0.125, 0.150)
+
+
+def _turn_step_down(duration_s):
+    for d in reversed(TURN_DURATION_LADDER):
+        if d < duration_s - 1e-9:
+            return d
+    return TURN_DURATION_LADDER[0]
+
+
+def _turn_step_up(duration_s):
+    for d in TURN_DURATION_LADDER:
+        if d > duration_s + 1e-9:
+            return d
+    return TURN_DURATION_LADDER[-1]
+
+
 def estimate(jpeg, kind, posture, previous=None):
     """Lower-envelope TLS, derived from main_yaw_feasibility. Returns rejects too."""
     import cv2
@@ -129,6 +148,11 @@ class FaceAligner:
         self.consecutive_recover_reverse = 0
         self.max_consecutive_recover_fwd = 3
         self.consecutive_recover_fwd = 0
+        self.last_turn_sign = 0.0
+        self.turn_flips = 0
+        self.turn_osc_at_min = 0
+        self.min_turn_step_px = 0.0
+        self.strafe_center_used = 0
 
     def step(self, jpeg, now):
         if type(jpeg) is not bytes or type(now) not in (int, float) or not math.isfinite(now):
@@ -169,7 +193,7 @@ class FaceAligner:
                     top_clipped = bool(h and h['y0'] <= 10 and h['y1'] < 470)
                     action = None
                     if h and (abs(off) > 120 or h['x0'] <= 2 or h['x1'] >= 638) and abs(off) > 40:
-                        action = ('turn', -math.copysign(1, off), .075)
+                        action = ('turn', -math.copysign(1, off), min(.075, max(.035, self.duration['turn'])))
                     elif (self.posture[3], self.posture[4]) != (500, 2500):
                         self.posture[3], self.posture[4] = 500, 2500
                         cmd['pwm'] = {str(k): v for k, v in self.posture.items()}
@@ -229,6 +253,7 @@ class FaceAligner:
                     row['aggregate'] = {'yaw_rad': mean, 'cx_error_px': cx,
                                         'contact_x_m': distance, 'area': area, 'frames': len(valid)}
                     pulse = None
+                    center_strafe = False
                     # Did the previous pulse move what it was meant to move? A 0.05 s pulse can be
                     # too short to overcome the wheel deadband (90800: 99 forward pulses, no motion),
                     # so a pulse that changes nothing is lengthened, and an overshoot is shortened.
@@ -238,11 +263,28 @@ class FaceAligner:
                         change = measure[mode0] - before
                         dead = {'turn': 3.0, 'fwd': .002, 'lat': math.radians(.6)}[mode0]
                         if abs(change) < dead:
-                            self.duration[mode0] = min(.15, self.duration[mode0] + .025)
-                        elif mode0 in ('turn', 'lat') and before * measure[mode0] < 0:
-                            self.duration[mode0] = max(.05, self.duration[mode0] - .025)
+                            if mode0 == 'turn':
+                                self.duration['turn'] = _turn_step_up(self.duration['turn'])
+                                self.turn_osc_at_min = 0
+                            else:
+                                self.duration[mode0] = min(.15, self.duration[mode0] + .025)
+                        elif mode0 == 'turn' and before * measure['turn'] < 0:
+                            cur_turn = self.duration['turn']
+                            if cur_turn > .05 + 1e-9:
+                                self.duration['turn'] = _turn_step_down(cur_turn)
+                            elif self.turn_flips >= 1 or abs(cx) > 30 or abs(change) > 60:
+                                next_turn = _turn_step_down(cur_turn)
+                                if next_turn < cur_turn - 1e-9:
+                                    self.duration['turn'] = next_turn
+                                    self.turn_osc_at_min = 0
+                                    self.strafe_center_used = 0
+                                else:
+                                    self.turn_osc_at_min += 1
+                                    self.min_turn_step_px = max(self.min_turn_step_px, abs(change))
+                        elif mode0 == 'lat' and before * measure['lat'] < 0:
+                            self.duration['lat'] = max(.05, self.duration['lat'] - .025)
                         elif mode0 == 'fwd' and (before - .203) * (distance - .203) < 0:
-                            self.duration[mode0] = max(.05, self.duration[mode0] - .025)
+                            self.duration['fwd'] = max(.05, self.duration['fwd'] - .025)
                         self.last = None
                     # Order: keep the box in view, orbit to the face, centre, then fix the range.
                     # A 0.05 s wheel pulse barely moves the base and a 0.10 s turn moves the box
@@ -264,40 +306,66 @@ class FaceAligner:
                         self.force_prev = mean
                         if self.wrapped and -math.radians(25) < self.force * mean < 0:
                             self.force, self.long_edges = 0, []
+                            self.turn_osc_at_min, self.strafe_center_used = 0, 0
+                    turn_stalled = self.turn_osc_at_min >= 2
+                    min_turn_tol = min(60.0, 0.55 * self.min_turn_step_px) if turn_stalled else 30.0
                     if self.force:
                         if abs(cx) > 60:
                             pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
                         else:
                             pulse = ('lat', float(self.force), self.duration['lat'])
                     elif abs(cx) > 60:
-                        pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
+                        if turn_stalled and abs(cx) <= max(60.0, 0.55 * self.min_turn_step_px) and self.strafe_center_used < 2:
+                            pulse = ('lat', -math.copysign(1, cx), .05)
+                            center_strafe = True
+                            self.strafe_center_used += 1
+                        else:
+                            pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
                     elif abs(mean) > math.radians(4):
                         pulse = ('lat', -math.copysign(1, mean), self.duration['lat'])
-                    elif abs(cx) > 30:
-                        pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
+                    elif abs(cx) > 30 and not (turn_stalled and self.strafe_center_used >= 2 and abs(cx) <= min_turn_tol):
+                        if turn_stalled and self.strafe_center_used < 2:
+                            pulse = ('lat', -math.copysign(1, cx), .05)
+                            center_strafe = True
+                            self.strafe_center_used += 1
+                        else:
+                            pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
                     elif distance < .196 or distance > .210:
                         pulse = ('fwd', math.copysign(1, distance-.203), self.duration['fwd'])
+                        self.turn_osc_at_min, self.strafe_center_used = 0, 0
                     else:
                         width = median(self.long_edges) if len(self.long_edges) >= 3 else None
                         row['face_check'] = {'long_edge_m': width, 'samples': len(self.long_edges)}
                         if width is not None and width < .039 and not self.quarter_used:
                             self.quarter_used, self.force, self.force_prev = True, 1, mean
                             self.face = 'narrow_seen'
+                            self.turn_osc_at_min, self.strafe_center_used = 0, 0
                             pulse = ('lat', 1.0, self.duration['lat'])
                         else:
                             self.face = ('unverified' if width is None else
                                          'wide' if width >= .039 else 'narrow_after_quarter')
                             self.done, self.reason = True, 'aligned_' + self.face + '_face'
                     if pulse:
-                        self.last = (pulse[0], measure[pulse[0]], pulse[1])
-                        if pulse[0] == 'lat':
-                            self.last_lat = pulse[1]
+                        if not center_strafe:
+                            self.last = (pulse[0], measure[pulse[0]], pulse[1])
+                            if pulse[0] == 'lat':
+                                self.last_lat = pulse[1]
+                        if pulse[0] == 'turn':
+                            if self.last_turn_sign and pulse[1] != self.last_turn_sign:
+                                self.turn_flips += 1
+                            else:
+                                self.turn_flips = 0
+                                self.turn_osc_at_min = 0
+                                self.strafe_center_used = 0
+                            self.last_turn_sign = pulse[1]
                     if pulse:
                         mode, sign, duration = pulse
                         pattern = {'fwd': [1,1,1,1], 'lat': [-1,1,1,-1], 'turn': [-1,1,-1,1]}[mode]
                         cmd['wheels'] = [.35*sign*p for p in pattern]
                         cmd['duration_s'] = [duration]*4
                         row['pulse'] = {'mode': mode, 'sign': sign, 'duration_s': duration}
+                        if center_strafe:
+                            row['pulse']['center_strafe'] = True
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
                         if mode == 'turn':
                             self.previous = None

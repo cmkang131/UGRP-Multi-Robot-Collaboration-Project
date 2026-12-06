@@ -437,3 +437,179 @@ def test_face_aligner_bottom_clip_reverses_then_recovers_and_resets_counter():
     rev_pulses = [p for p in aligner.pulses if p['mode'] == 'fwd' and p['sign'] < 0]
     assert len(rev_pulses) == 1
     assert aligner.consecutive_recover_reverse == 0
+
+
+# --- High-gain turn oscillation convergence & nominal non-regression tests ---
+
+def _run_kinematic_align(fa, monkeypatch, *, cx0: float, yaw_deg0: float, dist0: float,
+                         rot_gain: float, strafe_gain: float = 1.0, fwd_gain: float = 1.0,
+                         lat_leak: float = 0.0, strafe_px_per_01s: float = 34.0,
+                         init_turn_dur: float | None = None, turn_yaw_scale: float = 1.0,
+                         max_ticks: int = 400):
+    """Drive FaceAligner closed-loop against a MuJoCo-calibrated kinematic surrogate."""
+    import math
+
+    state = {'cx': float(cx0), 'yaw': math.radians(yaw_deg0), 'dist': float(dist0)}
+
+    def fake_estimate(jpeg, kind, posture, previous=None):
+        return {
+            'valid': True,
+            'yaw_rad': state['yaw'],
+            'two_edges': True,
+            'lengths_m': [0.042, 0.035],
+            'residual_m': 0.001,
+            'long_edge_m': 0.042,
+            'contact_x_m': state['dist'],
+            'contact_y_m': 0.0,
+            'cx': 286.9 + state['cx'],
+            'cy': 270.0,
+            'area': 9000,
+            'face_type': 'see FaceAligner.face',
+        }
+
+    monkeypatch.setattr(fa, 'estimate', fake_estimate)
+    aligner = _make_aligner(fa, 'cyan')
+    if init_turn_dur is not None:
+        aligner.duration['turn'] = float(init_turn_dur)
+    jpg = _encode_jpeg(_floor_bgr())
+    t = 0.0
+    prev_pulses = 0
+
+    for _ in range(max_ticks):
+        t = round(t + 0.1, 3)
+        aligner.step(jpg, t)
+        if len(aligner.pulses) > prev_pulses:
+            p = aligner.pulses[-1]
+            prev_pulses = len(aligner.pulses)
+            mode, sign, dur = p['mode'], float(p['sign']), float(p['duration_s'])
+            if mode == 'turn':
+                # MuJoCo calibrated curve (sim_pulse_reference.jsonl): ~74 deg/s after ~26 ms onset;
+                # at rot=2.5x: 0.05s -> 7.3 deg (~95 px), 0.035s -> 4.6 deg (~60 px),
+                # 0.025s -> 3.4 deg (~44 px), 0.020s -> 2.8 deg (~36 px).
+                eff = dur * rot_gain
+                dyaw_deg = max(0.0, 74.0 * (eff - 0.026)) if eff > 0.026 else 0.0
+                # sign > 0 turns left -> cube shifts right (+cx) and face yaw decreases (-yaw)
+                state['cx'] += sign * dyaw_deg * 13.0
+                state['yaw'] = fa.wrap90(state['yaw'] - sign * math.radians(dyaw_deg * turn_yaw_scale))
+            elif mode == 'lat':
+                # Strafe left (sign > 0) shifts cube right (+cx) and increases apparent yaw (+yaw)
+                frac = (dur / 0.10) * strafe_gain
+                state['cx'] += sign * strafe_px_per_01s * frac
+                if not p.get('center_strafe'):
+                    state['yaw'] = fa.wrap90(state['yaw'] + sign * math.radians(3.0 * frac))
+                else:
+                    state['yaw'] = fa.wrap90(state['yaw'] + sign * math.radians(0.8 * frac))
+            elif mode == 'fwd':
+                # Forward (sign > 0) reduces distance and applies optional lateral leak
+                df = 0.0062 * (dur / 0.05) * fwd_gain
+                state['dist'] -= sign * df
+                state['cx'] += sign * lat_leak * df * 2800.0
+        if aligner.done:
+            break
+    return aligner, state
+
+
+def test_face_aligner_shortens_turn_below_50ms_on_rot25x_ping_pong(monkeypatch):
+    fa = _load_align_face_mod()
+    # Mirrors p5e_fix seed 91017: already at old 0.05 s turn floor with rot=2.5x,
+    # pure turn ping-pong across +-30 px (-47 px <-> +48 px) that previously timed out at 115 pulses.
+    aligner, state = _run_kinematic_align(
+        fa, monkeypatch, cx0=-47.0, yaw_deg0=3.5, dist0=0.209,
+        rot_gain=2.5, init_turn_dur=0.05,
+    )
+    assert aligner.done is True
+    assert aligner.reason == 'aligned_wide_face'
+    assert aligner.duration['turn'] < 0.05
+    assert any(p['mode'] == 'turn' and p['duration_s'] < 0.05 for p in aligner.pulses)
+    assert len(aligner.pulses) <= 15
+    assert abs(state['cx']) <= 30.0
+
+
+def test_face_aligner_breaks_coupled_turn_lat_limit_cycle_at_rot25x(monkeypatch):
+    fa = _load_align_face_mod()
+    # Mirrors p5d_fix seed 91015 / p5e_fix 91037: 4-step turn+ -> lat+ -> turn- -> lat- cycle
+    for leak in (0.14, -0.14):
+        aligner, state = _run_kinematic_align(
+            fa, monkeypatch, cx0=15.0, yaw_deg0=-7.1, dist0=0.261,
+            rot_gain=2.5, strafe_gain=1.5, fwd_gain=1.5, lat_leak=leak,
+        )
+        assert aligner.done is True, f'failed to converge for lat_leak={leak}'
+        assert aligner.reason == 'aligned_wide_face'
+        assert aligner.duration['turn'] < 0.05
+        assert len(aligner.pulses) <= 35
+        assert abs(state['cx']) <= 30.0
+        assert abs(state['yaw']) <= 0.075
+        assert 0.196 <= state['dist'] <= 0.210
+
+
+def test_face_aligner_extreme_rot_uses_strafe_centering_and_half_step_fallback(monkeypatch):
+    fa = _load_align_face_mod()
+    # Extreme rot=6.2x already at TURN_DURATION_LADDER[0] (0.020 s): each turn jumps ~94 px (> 60 px band).
+    # Case A: small strafe centering step brings |cx| <= 30 px cleanly
+    aligner_a, state_a = _run_kinematic_align(
+        fa, monkeypatch, cx0=-47.0, yaw_deg0=1.0, dist0=0.203,
+        rot_gain=6.2, strafe_gain=1.0, strafe_px_per_01s=50.0,
+        init_turn_dur=0.020, turn_yaw_scale=0.25,
+    )
+    assert aligner_a.done is True
+    assert aligner_a.reason == 'aligned_wide_face'
+    assert aligner_a.duration['turn'] == fa.TURN_DURATION_LADDER[0]
+    assert any(p.get('center_strafe') for p in aligner_a.pulses)
+    assert abs(state_a['cx']) <= 30.0
+    assert len(aligner_a.pulses) <= 20
+
+    # Case B: strafe barely moves cx -> accepts centering once within smallest turn half-step
+    aligner_b, state_b = _run_kinematic_align(
+        fa, monkeypatch, cx0=-47.0, yaw_deg0=0.5, dist0=0.203,
+        rot_gain=6.2, strafe_gain=1.0, strafe_px_per_01s=4.0,
+        init_turn_dur=0.020, turn_yaw_scale=0.25,
+    )
+    assert aligner_b.done is True
+    assert aligner_b.reason == 'aligned_wide_face'
+    assert aligner_b.duration['turn'] == fa.TURN_DURATION_LADDER[0]
+    assert aligner_b.strafe_center_used == 2
+    assert abs(state_b['cx']) <= 50.0
+    assert len(aligner_b.pulses) <= 20
+
+
+@pytest.mark.parametrize('rot_gain', [1.0, 0.7])
+@pytest.mark.parametrize('cx0,yaw_deg0', [(-85.0, -6.0), (42.0, 2.0), (35.0, 0.0)])
+def test_face_aligner_nominal_and_low_gain_never_drop_below_50ms(monkeypatch, rot_gain, cx0, yaw_deg0):
+    fa = _load_align_face_mod()
+    aligner, state = _run_kinematic_align(
+        fa, monkeypatch, cx0=cx0, yaw_deg0=yaw_deg0, dist0=0.220,
+        rot_gain=rot_gain, strafe_gain=rot_gain, fwd_gain=rot_gain,
+    )
+    assert aligner.done is True
+    assert aligner.reason == 'aligned_wide_face'
+    assert aligner.duration['turn'] >= 0.05
+    assert all(p['duration_s'] >= 0.05 for p in aligner.pulses if p['mode'] == 'turn')
+    assert not any(p.get('center_strafe') for p in aligner.pulses)
+    assert abs(state['cx']) <= 30.0
+
+
+def test_face_aligner_turn_deadband_steps_up_smoothly_along_ladder(monkeypatch):
+    fa = _load_align_face_mod()
+    # Start already at minimum turn duration 0.020 s with frozen cx (simulates hitting deadband):
+    # should climb smoothly 0.020 -> 0.025 -> 0.035 -> 0.050 rather than jumping +0.025 to 0.045.
+    def fake_estimate(jpeg, kind, posture, previous=None):
+        return {
+            'valid': True, 'yaw_rad': 0.0, 'two_edges': True, 'lengths_m': [0.042, 0.035],
+            'residual_m': 0.001, 'long_edge_m': 0.042, 'contact_x_m': 0.203, 'contact_y_m': 0.0,
+            'cx': 286.9 + 45.0, 'cy': 270.0, 'area': 9000, 'face_type': 'see FaceAligner.face',
+        }
+
+    monkeypatch.setattr(fa, 'estimate', fake_estimate)
+    aligner = _make_aligner(fa, 'cyan')
+    aligner.duration['turn'] = 0.020
+    jpg = _encode_jpeg(_floor_bgr())
+    seen = []
+    t = 0.0
+    for _ in range(45):
+        t = round(t + 0.1, 3)
+        aligner.step(jpg, t)
+        if aligner.pulses and len(aligner.pulses) > len(seen):
+            seen.append(aligner.pulses[-1]['duration_s'])
+            if len(seen) == 5:
+                break
+    assert seen == [0.020, 0.025, 0.035, 0.050, 0.075]
