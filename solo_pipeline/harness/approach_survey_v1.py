@@ -34,6 +34,8 @@ POSE_SETTLE_TICKS = 5  # 0.5 s after each pan command
 POSE_FRAMES = 3        # three own images per pan pose
 RESTORE_TICKS = 7      # back to the far posture, 0.7 s
 ALIGN_LIMIT = 1600
+RECHECK_DOWN_MAX_M = 0.27  # <=0.27 m centers cleanly in down (0.20) tilt; 0.27..RELOOK_DIST_M in mid (0.25)
+RECHECK_PAN_DEADBAND_PWM = 15  # snap tiny (<~1.3 deg) bearings to 1500 to avoid unnecessary pan restore
 
 
 def _load(name):
@@ -98,6 +100,28 @@ class SurveyApproach:
         self._issued = {int(k): int(v) for k, v in value['pwm'].items()}
         return value
 
+    def _recheck_posture(self, target):
+        """Aim recheck pan toward the target's observed bearing and pick the non-clipping tilt posture."""
+        down_posture = self.baseline.posture_for(.20)
+        mid_posture = self.baseline.posture_for(.25)
+        down_fixed = {k: v for k, v in down_posture.items() if k != 6}
+        mid_fixed = {k: v for k, v in mid_posture.items() if k != 6}
+        seen = self.survey.observed_postures(target) if hasattr(self.survey, 'observed_postures') else []
+        down_hits = sum(1 for p in seen if p == down_fixed)
+        mid_hits = sum(1 for p in seen if p == mid_fixed)
+        if target['distance_m'] <= RECHECK_DOWN_MAX_M or (down_hits > 0 and mid_hits == 0):
+            base_posture = down_posture
+            pan_lo, pan_hi = min(NEAR_PAN_SEQUENCE), max(NEAR_PAN_SEQUENCE)
+        else:
+            base_posture = mid_posture
+            pan_lo, pan_hi = min(MID_PAN_SEQUENCE), max(MID_PAN_SEQUENCE)
+        raw_pan = int(round(FAR_POSTURE[6] + target['bearing_rad'] * 2000.0 / math.pi))
+        if abs(raw_pan - FAR_POSTURE[6]) <= RECHECK_PAN_DEADBAND_PWM:
+            aim_pan = FAR_POSTURE[6]
+        else:
+            aim_pan = max(pan_lo, min(pan_hi, raw_pan))
+        return {**base_posture, 6: aim_pan}
+
     def _start_approach(self, now, entries, index, *, survey_pose=None):
         self.entries = entries
         self.index = index
@@ -110,7 +134,7 @@ class SurveyApproach:
         self.servo = self.student.Approach(self.baseline, self.c, [dict(e) for e in entries], index)
         target = entries[index]
         if self.look_down and target['distance_m'] < self.baseline.RELOOK_DIST_M:
-            posture = self.baseline.posture_for(target['distance_m'])
+            posture = self._recheck_posture(target)
             self._recheck = self.student.Survey(self.baseline, tilt_postures=(posture,))
             self.stage, self._count = 'recheck', 0
             self._ticks['recheck'] = 0
@@ -183,6 +207,10 @@ class SurveyApproach:
                 self.stage_log.append({'stage': 'recheck', 'confirmed': confirmed,
                                        'pwm': dict(self._issued), 'evidence': dict(self._recheck.evidence)})
                 if confirmed:
+                    if self._issued[6] != FAR_POSTURE[6]:
+                        # Re-center pan to 1500 (wheels stopped) before handing off to ApproachServo.
+                        self.stage, self._count = 'restore', 0
+                        return self._hold(now, FAR_POSTURE)
                     self.stage = 'approach'
                 else:
                     self.arrived, self.reason = True, 'near_target_not_reconfirmed'

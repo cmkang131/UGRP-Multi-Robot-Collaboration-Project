@@ -456,3 +456,174 @@ def test_pick_brain_grasp_stop_after_lift_sets_15_row_hold(monkeypatch):
     b_rel.step(empty, 0.1)
     assert b_rel.sequence.rule is not None
     assert b_rel.sequence.rule.hold_rows == 45
+
+
+# ---- 5. Suite 4 bug fixes: aimed-pan/posture recheck & sim cyan color rule -------------------------------------
+
+def _render_projected_cube_jpg(gp_mod, posture: dict[int, int], cube_xy: tuple[float, float], *,
+                               color_bgr=(30, 20, 235), bg_bgr=(168, 144, 126), with_rim: bool = True) -> bytes:
+    """Render a 3D floor-resting 34x40x32 mm cube projected through the real fisheye camera model for `posture`."""
+    cv2 = pytest.importorskip('cv2')
+    import numpy as np
+
+    img = np.full((480, 640, 3), bg_bgr, dtype=np.uint8)
+    origin, axes = gp_mod.camera_extrinsics(posture)
+    cx, cy = cube_xy
+    hx, hy, hz = 0.017, 0.020, 0.032
+    corners = np.array([
+        [cx + sx * hx, cy + sy * hy, sz * hz]
+        for sx in (-1.0, 1.0) for sy in (-1.0, 1.0) for sz in (0.0, 1.0)
+    ], dtype=float)
+    cam = (corners - origin) @ axes.T
+    if np.all(cam[:, 2] > 0.02):
+        norm = cam[:, :2] / cam[:, 2:3]
+        uv = cv2.fisheye.distortPoints(norm[:, None, :], gp_mod.K, gp_mod.D).reshape(-1, 2)
+        hull = cv2.convexHull(np.round(uv).astype(np.int32))
+        cv2.fillConvexPoly(img, hull, color_bgr)
+    if with_rim:
+        yy, xx = np.ogrid[:480, :640]
+        # Match sim fisheye lens surround (black outside the image circle, bottom rim near row 462).
+        outside = ((xx - 310.0) ** 2 + (yy - 235.0) ** 2) > (245.0 ** 2)
+        img[outside] = (0, 0, 0)
+    ok, enc = cv2.imencode('.jpg', img)
+    assert ok
+    return enc.tobytes()
+
+
+def test_offcenter_near_target_recheck_aims_pan_and_down_posture_and_confirms(
+    survey_mod, gp_mod, ac_mod, contract, monkeypatch
+):
+    """Suite 4 Bug 1 (e.g. seed 91004): off-center near cube rescued in `down` posture must NOT fail recheck
+    by aiming fixed pan=1500 at an intermediate tilt (which clipped at the fisheye rim)."""
+    pytest.importorskip('cv2')
+    monkeypatch.setenv('UGRP_SURVEY_LOOK_DOWN', '1')
+
+    # Off-center near cube matching Suite 4 seed 91004 (d ~ 0.245 m, bearing ~ +17 deg).
+    cube_xy = (0.234, 0.071)
+    down_post = ac_mod.posture_for(0.20)
+
+    # Confirm the old buggy recheck posture (posture_for(0.245) with pan=1500) clips at the fisheye rim.
+    old_recheck_post = ac_mod.posture_for(0.245)
+    old_jpg = _render_projected_cube_jpg(gp_mod, old_recheck_post, cube_xy)
+    old_survey = survey_mod._load('survey_observe').Survey(ac_mod, tilt_postures=(old_recheck_post,))
+    old_survey.observe(old_jpg, old_recheck_post)
+    assert old_survey.evidence['whole'] == 0
+
+    sa = survey_mod.SurveyApproach(contract, lambda entries: 0 if entries else None)
+    applied_pwm = dict(survey_mod.FAR_POSTURE)
+    stages_visited = []
+    t = 0.0
+
+    while sa.stage != 'approach' and not sa.arrived:
+        if not stages_visited or stages_visited[-1] != sa.stage:
+            stages_visited.append(sa.stage)
+        frame = _render_projected_cube_jpg(gp_mod, applied_pwm, cube_xy)
+        cmd = sa.step(frame, t)
+        t = round(t + 0.1, 3)
+        _assert_zero_wheels(cmd)
+        applied_pwm = {int(k): int(v) for k, v in cmd['pwm'].items()}
+
+    assert not sa.arrived
+    assert sa.stage == 'approach'
+    # After aimed-pan recheck confirms, SurveyApproach restores pan back to 1500 with 0 wheel cmds before approach.
+    assert stages_visited == ['init', 'survey', 'restore', 'recheck', 'restore']
+    assert applied_pwm == survey_mod.FAR_POSTURE
+
+    recheck_logs = [e for e in sa.stage_log if e['stage'] == 'recheck']
+    assert len(recheck_logs) == 1
+    rc = recheck_logs[0]
+    assert rc['confirmed'] is True
+    assert rc['evidence']['whole'] == survey_mod.POSE_FRAMES
+    assert rc['pwm'][3] == down_post[3] and rc['pwm'][4] == down_post[4]
+    assert min(survey_mod.NEAR_PAN_SEQUENCE) <= rc['pwm'][6] <= max(survey_mod.NEAR_PAN_SEQUENCE)
+    assert rc['pwm'][6] > 1600  # aimed left toward +17 deg bearing
+
+
+def test_offcenter_mid_target_recheck_aims_pan_and_mid_posture_and_confirms(
+    survey_mod, gp_mod, ac_mod, contract, monkeypatch
+):
+    """Suite 4 Bug 1 (e.g. seed 91010): off-center mid-range cube (< RELOOK_DIST_M) uses `mid` tilt + aimed pan."""
+    pytest.importorskip('cv2')
+    monkeypatch.setenv('UGRP_SURVEY_LOOK_DOWN', '1')
+
+    cube_xy = (0.339, -0.065)  # d ~ 0.345 m, bearing ~ -11 deg
+    mid_post = ac_mod.posture_for(0.25)
+
+    sa = survey_mod.SurveyApproach(contract, lambda entries: 0 if entries else None)
+    applied_pwm = dict(survey_mod.FAR_POSTURE)
+    t = 0.0
+
+    while sa.stage != 'approach' and not sa.arrived:
+        frame = _render_projected_cube_jpg(gp_mod, applied_pwm, cube_xy)
+        cmd = sa.step(frame, t)
+        t = round(t + 0.1, 3)
+        _assert_zero_wheels(cmd)
+        applied_pwm = {int(k): int(v) for k, v in cmd['pwm'].items()}
+
+    assert not sa.arrived and sa.stage == 'approach'
+    assert applied_pwm == survey_mod.FAR_POSTURE
+    recheck_logs = [e for e in sa.stage_log if e['stage'] == 'recheck']
+    assert len(recheck_logs) == 1
+    rc = recheck_logs[0]
+    assert rc['confirmed'] is True
+    assert rc['pwm'][3] == mid_post[3] and rc['pwm'][4] == mid_post[4]
+    assert min(survey_mod.MID_PAN_SEQUENCE) <= rc['pwm'][6] <= max(survey_mod.MID_PAN_SEQUENCE)
+    assert rc['pwm'][6] < 1450  # aimed right toward -11 deg bearing
+
+
+def test_sim_cyan_detected_and_sim_floor_rejected_across_survey_approach_and_align(
+    survey_mod, gp_mod, ac_mod
+):
+    """Suite 4 Bug 2: simulated cyan RGB (68, 209, 226) is detected cleanly while floor RGB (126, 144, 168)
+    produces zero false detections in survey_observe, approach_core, and face_align."""
+    pytest.importorskip('cv2')
+    student = survey_mod._load('survey_observe')
+    align_mod = survey_mod._load('face_align')
+
+    sim_floor_bgr = (168, 144, 126)   # RGB (126, 144, 168)
+    sim_cyan_bgr = (226, 209, 68)     # RGB (68, 209, 226)
+    legacy_blue_bgr = (220, 40, 20)   # RGB (20, 40, 220)
+    down_post = ac_mod.posture_for(0.20)
+    cube_xy = (0.21, 0.0)
+
+    # 1. Pure sim-floor background: zero detections everywhere.
+    import cv2, numpy as np
+    floor_img = np.full((480, 640, 3), sim_floor_bgr, dtype=np.uint8)
+    ok, enc = cv2.imencode('.jpg', floor_img)
+    assert ok
+    floor_only_jpg = enc.tobytes()
+
+    s_floor = student.Survey(ac_mod, tilt_postures=(down_post,))
+    s_floor.observe(floor_only_jpg, down_post)
+    assert s_floor.evidence['components'] == 0 and s_floor.entries() == []
+    assert ac_mod.components(floor_only_jpg, 'cyan') == []
+    assert align_mod.estimate(floor_only_jpg, 'cyan', down_post)['valid'] is False
+
+    # 2. Sim cyan cube RGB (68, 209, 226) on sim floor RGB (126, 144, 168): detected cleanly in all 3 modules.
+    cyan_jpg = _render_projected_cube_jpg(
+        gp_mod, down_post, cube_xy, color_bgr=sim_cyan_bgr, bg_bgr=sim_floor_bgr, with_rim=True
+    )
+    s_cyan = student.Survey(ac_mod, tilt_postures=(down_post,))
+    for _ in range(3):
+        s_cyan.observe(cyan_jpg, down_post)
+    entries = s_cyan.entries()
+    assert len(entries) == 1
+    assert entries[0]['kind'] == 'cyan'
+    assert entries[0]['observations'] == 3
+    assert entries[0]['distance_m'] == pytest.approx(0.21, abs=0.03)
+
+    ac_blobs = ac_mod.components(cyan_jpg, 'cyan')
+    assert len(ac_blobs) == 1 and ac_blobs[0]['A'] > 500
+
+    est = align_mod.estimate(cyan_jpg, 'cyan', down_post)
+    assert est['valid'] is True
+
+    # 3. Legacy deep-blue target RGB (20, 40, 220) also still detected cleanly.
+    blue_jpg = _render_projected_cube_jpg(
+        gp_mod, down_post, cube_xy, color_bgr=legacy_blue_bgr, bg_bgr=sim_floor_bgr, with_rim=True
+    )
+    s_blue = student.Survey(ac_mod, tilt_postures=(down_post,))
+    for _ in range(2):
+        s_blue.observe(blue_jpg, down_post)
+    assert len(s_blue.entries()) == 1 and s_blue.entries()[0]['kind'] == 'cyan'
+    assert len(ac_mod.components(blue_jpg, 'cyan')) == 1

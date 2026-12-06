@@ -434,7 +434,12 @@ def components(jpeg, object_kind):
         raise ValueError('own RGB frame must decode to 640x480')
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    mask = _HSV_RANGES[object_kind](h, s, v).astype(np.uint8)
+    if object_kind == 'cyan':
+        b_ch, g_ch, r_ch = (frame[..., i].astype(int) for i in range(3))
+        mask = (((np.minimum(g_ch, b_ch) - r_ch > 60) & (b_ch > 90))
+                | _HSV_RANGES[object_kind](h, s, v)).astype(np.uint8)
+    else:
+        mask = _HSV_RANGES[object_kind](h, s, v).astype(np.uint8)
     # The fisheye image circle ends at about row 460-464 in the centre; the black lens surround outside it is the rim.
     lens = (frame.max(axis=2) < LENS_BLACK_MAX).astype(np.uint8)
     k = 2 * CLIP_DILATE_PX + 1

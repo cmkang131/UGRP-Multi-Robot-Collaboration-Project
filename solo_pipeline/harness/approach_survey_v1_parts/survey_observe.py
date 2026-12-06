@@ -79,6 +79,7 @@ class Survey:
         self._tilt_postures = tuple({k: v for k, v in pose.items() if k != 6} for pose in tilt_postures)
         self._tracks = []
         self._fixed_posture = None
+        self._last_fixed = None
         self.evidence = {key: 0 for key in (
             "frames", "components", "whole", "projection_rejected",
             "range_rejected", "accepted", "merged", "new_tracks")}
@@ -110,15 +111,24 @@ class Survey:
         if frame is None or frame.shape[:2] != (480, 640):
             raise ValueError("own RGB frame must decode to 640x480")
         self._fixed_posture = fixed
+        self._last_fixed = dict(fixed)
         self.evidence["frames"] += 1
         base = self._baseline
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        b_ch, g_ch, r_ch = (frame[..., i].astype(int) for i in range(3))
         lens = (frame.max(axis=2) < base.LENS_BLACK_MAX).astype(np.uint8)
         k = 2 * base.CLIP_DILATE_PX + 1
         rim = cv2.dilate(lens, np.ones((k, k), np.uint8)) > 0
         detections = []
         for kind in ("red", "cyan"):
-            mask = base._HSV_RANGES[kind](hsv[..., 0], hsv[..., 1], hsv[..., 2]).astype(np.uint8)
+            if kind == "cyan":
+                # Match harness/approach_align_only_parts/face_align.py cyan rule (g and b both > r + 60, b > 90)
+                # so simulated cyan (68, 209, 226) is detected while floor (126, 144, 168) is rejected, while
+                # preserving the legacy HSV blue band for deep-blue real-robot targets.
+                mask = (((np.minimum(g_ch, b_ch) - r_ch > 60) & (b_ch > 90))
+                        | base._HSV_RANGES[kind](hsv[..., 0], hsv[..., 1], hsv[..., 2])).astype(np.uint8)
+            else:
+                mask = base._HSV_RANGES[kind](hsv[..., 0], hsv[..., 1], hsv[..., 2]).astype(np.uint8)
             n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
             for label in range(1, n):
                 area = int(stats[label, cv2.CC_STAT_AREA])
@@ -185,15 +195,35 @@ class Survey:
                 continue
             item = detections[j]
             self._tracks[i]["points"].append((item["x"], item["y"], self.evidence["frames"]))
+            if self._last_fixed is not None:
+                self._tracks[i].setdefault("postures", []).append(dict(self._last_fixed))
             used_tracks.add(i)
             used_detections.add(j)
         for j, item in enumerate(detections):
             if j not in used_detections:
-                self._tracks.append({"kind": item["kind"],
-                                     "points": [(item["x"], item["y"], self.evidence["frames"])]})
+                track = {"kind": item["kind"],
+                         "points": [(item["x"], item["y"], self.evidence["frames"])]}
+                if self._last_fixed is not None:
+                    track["postures"] = [dict(self._last_fixed)]
+                self._tracks.append(track)
         self.evidence["accepted"] += len(detections)
         self.evidence["merged"] += len(used_detections)
         self.evidence["new_tracks"] += len(detections)-len(used_detections)
+
+    def observed_postures(self, target: dict) -> list[dict[int, int]]:
+        """Fixed tilt postures (servos != 6) that observed the track matching target."""
+        best = None
+        for track in self._tracks:
+            if track["kind"] != target.get("kind") or len(track["points"]) < 2:
+                continue
+            tx = median(p[0] for p in track["points"])
+            ty = median(p[1] for p in track["points"])
+            d = math.hypot(tx - target["x"], ty - target["y"])
+            if d <= MERGE_RADIUS_M and (best is None or d < best[0]):
+                best = (d, track)
+        if best is None:
+            return []
+        return [dict(p) for p in best[1].get("postures", ())]
 
     def entries(self, *, recent_frames=None) -> list[dict]:
         """Fresh plain-data snapshot in first-observed track order.

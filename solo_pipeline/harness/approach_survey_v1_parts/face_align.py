@@ -31,7 +31,7 @@ def estimate(jpeg, kind, posture, previous=None):
         raise ValueError('expected own 640x480 JPEG')
     b, g, r = [img[:, :, i].astype(int) for i in range(3)]
     m = ((r - np.maximum(g, b) > 60) & (r > 90) if kind == 'red'
-         else (b - np.maximum(g, r) > 60) & (b > 90)).astype(np.uint8)
+         else ((np.minimum(g, b) - r > 60) | (b - np.maximum(g, r) > 60)) & (b > 90)).astype(np.uint8)
     if kind == 'red':
         import os
         raw_rm = os.environ.get('UGRP_RED_HUE_MAX')
