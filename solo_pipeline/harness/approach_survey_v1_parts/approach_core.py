@@ -434,7 +434,12 @@ def components(jpeg, object_kind):
         raise ValueError('own RGB frame must decode to 640x480')
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    mask = _HSV_RANGES[object_kind](h, s, v).astype(np.uint8)
+    if object_kind == 'cyan':
+        b_ch, g_ch, r_ch = (frame[..., i].astype(int) for i in range(3))
+        mask = (((np.minimum(g_ch, b_ch) - r_ch > 60) & (b_ch > 90))
+                | _HSV_RANGES[object_kind](h, s, v)).astype(np.uint8)
+    else:
+        mask = _HSV_RANGES[object_kind](h, s, v).astype(np.uint8)
     # The fisheye image circle ends at about row 460-464 in the centre; the black lens surround outside it is the rim.
     lens = (frame.max(axis=2) < LENS_BLACK_MAX).astype(np.uint8)
     k = 2 * CLIP_DILATE_PX + 1
@@ -664,6 +669,8 @@ class ApproachServo:
         self._osc_alt = 0             # length of the current run of alternating forward/back pulses
         self._osc_last_sign = 0
         self.oscillation = None
+        self._stable_corrections = os.environ.get('UGRP_APPROACH_STABLE_CORRECTIONS') == '1'
+        self._pending_correction = None
 
     def _odo(self, kind, sgn, secs):
         if kind == 'fwd':
@@ -874,6 +881,7 @@ class ApproachServo:
                 self.reanchors += 1
         state, blob = self.tracker.update(comps, tick, b_est, sector=(d_est >= RELOOK_DIST_M))
         crit = False
+        correction_wait = False
         pulse = None                 # (kind, sign, seconds) or None for rest/hold
         bearing = None
         d_hat = None
@@ -969,7 +977,11 @@ class ApproachServo:
                             self._near_posture = posture_for(D_STOP_M)
                         self.posture = dict(self._near_posture)
                     else:
-                        self.posture = posture_for(d_use)
+                        candidate_posture = posture_for(d_use)
+                        # Ignore small changes in estimated tilt while the cube is fully visible.
+                        if (not self._stable_corrections
+                                or max(abs(candidate_posture[s] - self.posture[s]) for s in (3, 4)) >= 24):
+                            self.posture = candidate_posture
                 elif top_only:
                     # Keep the tilt (re-tilting moves the cube out of view; e2e-11 frames 426-432). Inside the
                     # near range the handover posture is kept.
@@ -982,7 +994,9 @@ class ApproachServo:
                     # odometry distance (the schedule does not lift a clipped box: measured clipped at 0.33-0.38 m
                     # true at every tried posture), and the robot creeps forward on the drive record until whole.
                     d_use = d_est
-                    if os.environ.get('UGRP_APPROACH_VISUAL_CLOSED_LOOP') == '1' and blob['y0'] <= 4 and blob['y1'] < 440:
+                    if self._stable_corrections and self._near_posture is not None:
+                        self.posture = dict(self._near_posture)
+                    elif os.environ.get('UGRP_APPROACH_VISUAL_CLOSED_LOOP') == '1' and blob['y0'] <= 4 and blob['y1'] < 440:
                         # Top-edge clipped only: keep the arm tilted down (never lift back up and oscillate 510<->628).
                         pass
                     else:
@@ -1023,22 +1037,35 @@ class ApproachServo:
                 else:
                     crit = whole and (abs(cx - CX_REF_PX) <= TOL_CX_PX
                                       and A_LO_PX * a_scale <= blob['A'] <= A_HI_PX * a_scale)
+                correction = None
                 if not self.rest_next:
                     lat_tol = float(os.environ.get('UGRP_APPROACH_LAT_TOL_M') or LAT_TOL_M)
                     dist_tol = float(os.environ.get('UGRP_APPROACH_DIST_TOL_M') or DIST_TOL_M)
                     lat = d_use * math.tan(bearing)  # box offset from the heading line, metres, + = left
+                    waiting_contact = (c_target is not None and not contact_ok and
+                                       ((whole and (self._contact_near or
+                                                    (d_hat is not None and d_hat <= CONTACT_NEAR_M)))
+                                        or (top_only and not contact_tried)))
                     if first_fix_wait and not contact_ok:
                         pulse = None                  # no motion until the first floor-contact range is measured
-                    elif abs(lat) > lat_tol:            # keep bearing 0 by lateral pulses (heading unchanged)
-                        pulse = ('lat', 1.0 if lat > 0 else -1.0,
+                        if self._stable_corrections:
+                            correction_wait = True
+                    elif self._stable_corrections and self._near_posture is not None and waiting_contact:
+                        correction_wait = True        # Settle the close view before moving either axis.
+                    elif abs(lat) > lat_tol:          # keep bearing 0 by lateral pulses (heading unchanged)
+                        direction = 1.0 if lat > 0 else -1.0
+                        pulse = ('lat', direction,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, abs(lat) / LAT_M_PER_PULSE)))
-                    elif (c_target is not None and not contact_ok and
-                          ((whole and (self._contact_near or (d_hat is not None and d_hat <= CONTACT_NEAR_M)))
-                           or (top_only and not contact_tried))):
-                        pulse = None              # contact mode: hold still until the view settles, then measure
+                        if abs(lat) <= 2 * lat_tol:
+                            correction = ('lat', direction)
+                    elif waiting_contact:
+                        pulse = None                  # contact mode: hold still until the view settles, then measure
                     elif (whole or contact_ok) and abs(e_d) > dist_tol:
-                        pulse = ('fwd', 1.0 if e_d > 0 else -1.0,
+                        direction = 1.0 if e_d > 0 else -1.0
+                        pulse = ('fwd', direction,
                                  min(PULSE_MAX_S, max(PULSE_MIN_S, K_FWD_S_PER_M * abs(e_d))))
+                        if contact_ok and abs(e_d) <= 2 * dist_tol:
+                            correction = ('fwd', direction)
                     elif not whole and d_est > CLIP_CREEP_STOP_M + dist_tol:
                         pulse = ('fwd', 1.0, PULSE_MAX_S)     # creep toward the box on the drive record
                     elif not whole and os.environ.get('UGRP_APPROACH_VISUAL_CLOSED_LOOP') == '1' and self._clip_visual_creeps < 10:
@@ -1060,10 +1087,21 @@ class ApproachServo:
                         self.clip_hold += 1                   # at the creep stop and still clipped
                         if self.clip_hold > CLIP_HOLD_MAX:
                             clip_exhausted = True
+                if self._stable_corrections:
+                    if correction is not None and correction != self._pending_correction:
+                        self._pending_correction = correction
+                        pulse = None
+                        crit = False
+                        correction_wait = True
+                    else:
+                        self._pending_correction = None
             elif state == 'held':
                 self.track_run = 0
                 if not self._commit_hold_lost(tick):
-                    self.posture = posture_for(d_est)
+                    if self._stable_corrections and self._near_posture is not None:
+                        self.posture = dict(self._near_posture)
+                    else:
+                        self.posture = posture_for(d_est)
                 pulse = None if self.rest_next else self._blind_creep(d_est)
             elif d_est < RELOOK_DIST_M:
                 # Near range, box lost: first close on the drive record (the posture follows the odometry distance, so
@@ -1098,12 +1136,14 @@ class ApproachServo:
                     else:
                         pulse = res
                         self.search_pulses += 1 if res is not None else 0
+            if state not in ('acquired', 'tracked'):
+                self._pending_correction = None
             self.rest_next = pulse is not None and cmd_src != 'nav'
 
         if clip_exhausted:
             exhausted = True
         idle_tracked = (self.stage == 'approach' and state in ('acquired', 'tracked') and blob is not None
-                        and _is_whole(blob) and pulse is None)
+                        and _is_whole(blob) and pulse is None and not correction_wait)
         self.settled_run = self.settled_run + 1 if idle_tracked else 0
         if (contact_target_m() is not None and self._prev_posture is not None
                 and abs(self.posture[3] - self._prev_posture[3]) >= TILT_JUMP_PWM):

@@ -9,6 +9,7 @@ import argparse
 import base64
 import json
 import math
+import os
 from pathlib import Path
 import selectors
 import subprocess
@@ -16,12 +17,17 @@ import time
 
 import sys
 
-if str(Path(__file__).resolve().parents[1]) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (str(_REPO_ROOT), str(Path(__file__).resolve().parents[1])):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import importlib.util as _ilu
 # solo_green_v1 hook (default off): loaded by file path, stdlib only, before the dependency_modules() swap.
-_SOLO_APPEARANCE_SPEC = _ilu.spec_from_file_location('solo_appearance_v1', str(Path(__file__).resolve().parent / 'solo_appearance_v1.py'))
+_APPEARANCE_PATH = Path(__file__).resolve().parent / 'solo_appearance_v1.py'
+if not _APPEARANCE_PATH.is_file():
+    _APPEARANCE_PATH = _REPO_ROOT / 'scripts' / 'solo_appearance_v1.py'
+_SOLO_APPEARANCE_SPEC = _ilu.spec_from_file_location('solo_appearance_v1', str(_APPEARANCE_PATH))
 solo_appearance_v1 = _ilu.module_from_spec(_SOLO_APPEARANCE_SPEC)
 _SOLO_APPEARANCE_SPEC.loader.exec_module(solo_appearance_v1)
 from harness import grasp_act_contract as c
@@ -53,8 +59,13 @@ def validate_plan(plan, protocol, *, teacher_start_v1=False):
     # ACT14 reuses the frozen 6f057f7e make_solo_teacher_plan.START_RANGE_M;
     # this is setup parity, not a new acceptance tolerance. Legacy stays default.
     low, high = (.6, 1.1) if teacher_start_v1 else (.4, .8)
+    variant = plan.get('start_variant')
+    if variant == 'wide_start_v1':
+        low, high = (.10, .40)
+    elif variant == 'full_range_v1':
+        low, high = (.14, .80)
     if not low <= distance <= high:
-        raise ValueError('staged near-field initial distance must be 0.4..0.8 m')
+        raise ValueError(f'staged near-field initial distance must be {low:.2f}..{high:.2f} m (got {distance:.3f} m)')
 
 
 def response(process, timeout=120.):
@@ -78,7 +89,7 @@ def run(plan, protocol, model, output, *, actor_python, cap_s=60., n_action_step
         temporal_ensemble_coeff=None, actor_threads=1, teacher_start_v1=False,
         diagnostic_observer_factory=None, actor_server_url=None,
         grasp_transition_rule=False, gaze_code_v1=False, approach_code_v1=False, release_code_v1=False,
-        approach_survey_v1=False, carry_test_v1=False):
+        approach_survey_v1=False, carry_test_v1=False, wheel_dr=None):
     if actor_threads not in (1, 2, 4, 8, 16):
         raise ValueError('bounded actor thread setting required')
     ChunkExecutor(None, n_action_steps=n_action_steps, temporal_ensemble_coeff=temporal_ensemble_coeff)
@@ -102,6 +113,13 @@ def run(plan, protocol, model, output, *, actor_python, cap_s=60., n_action_step
         'input_audit': {'forbidden_input_fields': 0, 'teacher_input_fields': 0, 'requests': 0},
         'execution': {'actor_threads': actor_threads, 'chunk_size': c.CHUNK, 'n_action_steps': n_action_steps,
                       'temporal_ensemble_coeff': temporal_ensemble_coeff,
+                      'wheel_dr': None if wheel_dr is None else str(wheel_dr),
+                      'survey_env': ({k: os.environ[k] for k in (
+                          'UGRP_SURVEY_LOOK_DOWN', 'UGRP_SURVEY_EARLY_STOP', 'UGRP_SURVEY_SIZE_RATIO_MIN',
+                          'UGRP_APPROACH_STABLE_CORRECTIONS', 'UGRP_APPROACH_POSTURE_COMMIT',
+                          'UGRP_APPROACH_OSC_WATCHDOG', 'UGRP_APPROACH_CONTACT_TARGET_M',
+                          'UGRP_SKIP_FACE_ALIGN', 'UGRP_GRASP_STOP_AFTER_LIFT',
+                      ) if k in os.environ} if approach_survey_v1 else {}),
                       'ensemble_mode': 'off' if temporal_ensemble_coeff is None else
                           'dense_v1' if n_action_steps == 1 else 'strided_v1'},
         'completion_confirmation': 'unknown', 'gate_promotion_authorized_if_all_conditions_pass': False}
@@ -177,7 +195,9 @@ def run(plan, protocol, model, output, *, actor_python, cap_s=60., n_action_step
         scene.robot_transform = transform
         world = build_world(scene, drive_profile=PROFILE, seed=plan['seed'], width=640, height=480,
             render=True, warehouse_layout=scene.engine_layout, warehouse_cargo_ids=None,
-            roller_collision='mesh', idle_robot_contacts='off')
+            roller_collision='mesh', idle_robot_contacts='off', wheel_dr=wheel_dr)
+        if world.wheel_dr is not None:
+            report['wheel_dr'] = world.drive_profile_record.get('wheel_dr')
         for controller in world.controllers.values():
             bind_camera(controller)
         scene.setup(world)
@@ -215,7 +235,7 @@ def run(plan, protocol, model, output, *, actor_python, cap_s=60., n_action_step
                 pairs = []
                 for index, entry in enumerate(entries):
                     for key, bid in _bodies.items():
-                        if _objects[key]['kind'] != entry['kind']:
+                        if {'green': 'red'}.get(_objects[key]['kind'], _objects[key]['kind']) != entry['kind']:
                             continue
                         dx = float(world.data.xpos[bid][0] - xyz[0])
                         dy = float(world.data.xpos[bid][1] - xyz[1])
@@ -328,6 +348,14 @@ def run(plan, protocol, model, output, *, actor_python, cap_s=60., n_action_step
                 # While the approach servo owns the tick, ACT is not called (no chunk is consumed)
                 # and the learned done bit is ignored. The first ACT call is on the tick after arrival.
                 code = approach.step(jpeg, now) if approach is not None and not approach.arrived else None
+                if approach_survey_v1 and approach.arrived and approach.index is None:
+                    report['no_selection'] = {'at_s': now - origin, 'entries': len(approach.entries or ()),
+                                              'reason': approach.reason}
+                    break
+                if approach_survey_v1 and approach.arrived and approach.reason in (
+                        'near_target_not_reconfirmed', 'approach_oscillation'):
+                    report['approach_abort'] = {'at_s': now - origin, 'reason': approach.reason}
+                    break
                 if approach_survey_v1 and approach.arrived and 'act_clock' not in rule_state:
                     # The actor reads two own clocks: time since the skill started and time since the issued arm
                     # posture last changed. The taught skill has no look-around and no squaring-up stage, so at the
@@ -492,6 +520,10 @@ def run(plan, protocol, model, output, *, actor_python, cap_s=60., n_action_step
                 if approach_survey_v1 and done and sequence.skill == 'grasp' and sequence.rule is not None:
                     rule_state['learned_done_ignored_rows'] = rule_state.get('learned_done_ignored_rows', 0) + 1
                     done = False
+                    if getattr(executor, 'done_requested', False):
+                        executor.done_requested = False
+                        executor.pending = []
+                        rule_state['learned_done_latch_released'] = rule_state.get('learned_done_latch_released', 0) + 1
                 if sequence.update(now, done, issued=value):
                     sequence_finished = True
                     break
@@ -615,6 +647,8 @@ def main():
     p.add_argument('--release-code-v1', action='store_true',
                    help='EXPERIMENTAL opt-in (default off): replay the teacher median release table (87 rows, 140 demos) '
                         'as the release skill commands instead of ACT. Also on by plan key release_code_v1.')
+    p.add_argument('--wheel-dr', type=Path,
+                   help='opt-in (default off): wheel-dynamics DR ranges JSON (configs/wheel_dr/...)')
     p.add_argument('--scene-source', type=Path, help='frozen 6f057f7e scene/physics package; no teacher policy')
     a = p.parse_args()
     from contextlib import nullcontext
@@ -631,7 +665,8 @@ def main():
             teacher_start_v1=a.teacher_start_v1, actor_server_url=a.actor_server_url,
             grasp_transition_rule=a.grasp_transition_rule, gaze_code_v1=a.gaze_code_v1,
             approach_code_v1=a.approach_code_v1, release_code_v1=a.release_code_v1,
-            approach_survey_v1=a.approach_survey_v1, carry_test_v1=a.carry_test_v1)
+            approach_survey_v1=a.approach_survey_v1, carry_test_v1=a.carry_test_v1,
+            wheel_dr=a.wheel_dr)
 
 
 if __name__ == '__main__':
