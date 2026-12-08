@@ -33,6 +33,7 @@ INIT_TICKS = 10        # explicit fixed posture, then 1.0 s
 POSE_SETTLE_TICKS = 5  # 0.5 s after each pan command
 POSE_FRAMES = 3        # three own images per pan pose
 RESTORE_TICKS = 7      # back to the far posture, 0.7 s
+HANDOVER_FAR_TICKS = 10  # opt-in UGRP_SURVEY_FAR_HANDOVER=1 restore to FAR_POSTURE before ACT
 ALIGN_LIMIT = 1600
 RECHECK_DOWN_MAX_M = 0.27  # <=0.27 m centers cleanly in down (0.20) tilt; 0.27..RELOOK_DIST_M in mid (0.25)
 RECHECK_PAN_DEADBAND_PWM = 15  # snap tiny (<~1.3 deg) bearings to 1500 to avoid unnecessary pan restore
@@ -63,6 +64,8 @@ class SurveyApproach:
         self.D_STOP_M = self.baseline.D_STOP_M
         self.look_down = os.environ.get('UGRP_SURVEY_LOOK_DOWN') == '1'
         self.early_stop = os.environ.get('UGRP_SURVEY_EARLY_STOP') == '1'
+        self.far_handover = os.environ.get('UGRP_SURVEY_FAR_HANDOVER') == '1'
+        self.handover = 'far' if self.far_handover else 'near'
         sweeps = [('level', FAR_POSTURE, PAN_SEQUENCE)]
         if self.look_down:
             sweeps += [('mid', self.baseline.posture_for(.25), MID_PAN_SEQUENCE),
@@ -248,15 +251,27 @@ class SurveyApproach:
                 self.align_reason = self.aligner.reason or 'alignment_budget'
                 if self.approach_reason.startswith('handover_near') and self.align_reason.startswith('aligned_'):
                     self.reason = 'arrived'  # recovered and squared up: same handover state as an arrival
-                self.arrived = True
                 self.stage_log.append({'stage': 'align', 'reason': self.align_reason,
                                        'ticks': self._ticks['align'], 'pulses': len(self.aligner.pulses)})
+                if self.far_handover and self.align_reason.startswith('aligned_'):
+                    self.stage, self._count = 'handover_far', 0
+                    self._ticks['handover_far'] = 0
+                    return self._hold(now, FAR_POSTURE)
+                self.arrived = True
                 return self._hold(now, self._issued)
             return self._track(value)
+        if self.stage == 'handover_far':
+            self._count += 1
+            if self._count >= HANDOVER_FAR_TICKS:
+                self.arrived = True
+                self.stage_log.append({'stage': 'handover_far', 'ticks': self._ticks['handover_far']})
+            return self._hold(now, FAR_POSTURE)
         raise RuntimeError('unknown stage')
 
     def approach_seconds(self):
         """Own clock time spent in the approach stage only (0.1 s control ticks)."""
+        if self.far_handover and self._ticks.get('handover_far', 0) > 0:
+            return 0.1
         return 0.1 * self._ticks['approach']
 
     def record(self):
