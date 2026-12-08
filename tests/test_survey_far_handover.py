@@ -234,3 +234,46 @@ def test_align_only_face_align_honors_yaw_tol_deg_env(monkeypatch):
         assert mod._yaw_tol_deg() == pytest.approx(4.0)
         monkeypatch.setenv('UGRP_FACE_ALIGN_YAW_TOL_DEG', '10.0')
         assert mod._yaw_tol_deg() == pytest.approx(10.0)
+
+
+def test_blob_tracker_reset_for_approach_recenters_expected_cx_for_offaxis_hint():
+    import math
+    with _isolated_survey_modules() as mods:
+        ac = mods['approach_core']
+        # Off-axis +52 deg survey hint puts initial expected cx far off-screen (< 0 px).
+        hint = {'bearing_rad': math.radians(52.0), 'distance_m': 0.48}
+        tracker = ac.BlobTracker(hint)
+        orig_area = tracker.expected['A']
+        assert tracker.expected['cx'] < 0.0
+        centered_blob = {'cx': 295.0, 'cy': 320.0, 'A': orig_area, 'x0': 270, 'y0': 295, 'x1': 320, 'y1': 345}
+        # Before reset_for_approach(), off-screen expected cx rejects the centered cube.
+        assert tracker._initial([centered_blob], tick=0) is None
+        # After nav turns to face the cube, reset_for_approach() recenters expected cx -> acquires cleanly.
+        tracker.reset_for_approach()
+        assert tracker.expected['cx'] == pytest.approx(ac.CX_REF_PX)
+        assert tracker.expected['A'] == pytest.approx(orig_area)
+        acquired = tracker._initial([centered_blob], tick=1)
+        assert acquired == ('acquired', centered_blob)
+
+
+def test_survey_approach_seconds_never_zero_on_early_abort_in_pick_brain(monkeypatch):
+    monkeypatch.setenv('UGRP_ABORT_ON_APPROACH_FAIL', '1')
+    monkeypatch.delenv('UGRP_SURVEY_FAR_HANDOVER', raising=False)
+    jpeg = _encode_bgr(np.full((480, 640, 3), 128, dtype=np.uint8))
+    from real_robot.pick_brain import PickBrain
+
+    with _isolated_survey_modules():
+        brain = PickBrain(lambda obs, jpegs: [[0.0] * 14] * 8, kind='red')
+        brain.begin(0.0)
+        # Simulate early recheck failure before approach ever ran (_ticks['approach'] == 0).
+        brain.approach._ticks['approach'] = 0
+        brain.approach.arrived = True
+        brain.approach.reason = 'near_target_not_reconfirmed'
+        brain.approach.stage = 'recheck'
+        assert brain.approach.approach_seconds() == pytest.approx(0.1)
+
+        # Must cleanly abort without raising ValueError: nonnegative issued-command clock required.
+        cmd, src = brain.step(jpeg, 0.1)
+        assert src == 'abort'
+        assert brain.abort_reason == 'approach_failed:near_target_not_reconfirmed'
+        assert cmd['wheels'] == [0.0] * 4

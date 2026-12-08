@@ -272,7 +272,7 @@ class SurveyApproach:
         """Own clock time spent in the approach stage only (0.1 s control ticks)."""
         if self.far_handover and self._ticks.get('handover_far', 0) > 0:
             return 0.1
-        return 0.1 * self._ticks['approach']
+        return max(0.1, 0.1 * self._ticks['approach'])
 
     def record(self):
         base = self.servo.record() if self.servo is not None else {}

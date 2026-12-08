@@ -518,6 +518,8 @@ class BlobTracker:
     def reset_for_approach(self):
         self.track = None
         self.lost = 0
+        if self.expected is not None:
+            self.expected = dict(self.expected, cx=CX_REF_PX)
 
     def _accept(self, blob, tick):
         self.track = blob
