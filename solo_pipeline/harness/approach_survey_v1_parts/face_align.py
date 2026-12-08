@@ -11,8 +11,96 @@ from statistics import median
 from survey_observe import _validate_entry
 
 
+def _red_hsv_mask(img_bgr):
+    """Wood-floor-safe HSV red mask matching approach_core._red_mask (opt-in via UGRP_RED_*)."""
+    import cv2
+
+    hm = int(os.environ.get('UGRP_RED_HUE_MAX', '8'))
+    if not 0 <= hm <= 8:
+        raise ValueError(f'UGRP_RED_HUE_MAX must be in 0..8, got {hm!r}')
+    hmh = int(os.environ.get('UGRP_RED_HUE_MIN_HIGH') or 172)
+    if not 150 <= hmh <= 179:
+        raise ValueError(f'UGRP_RED_HUE_MIN_HIGH must be in 150..179, got {hmh!r}')
+    sm = int(os.environ.get('UGRP_RED_SAT_MIN') or 150)
+    if not 0 <= sm <= 255:
+        raise ValueError(f'UGRP_RED_SAT_MIN must be in 0..255, got {sm!r}')
+    vm = int(os.environ.get('UGRP_RED_V_MIN') or 90)
+    if not 0 <= vm <= 255:
+        raise ValueError(f'UGRP_RED_V_MIN must be in 0..255, got {vm!r}')
+    gv = int(os.environ.get('UGRP_RED_GLARE_V_MIN') or 256)
+    if not 180 <= gv <= 256:
+        raise ValueError(f'UGRP_RED_GLARE_V_MIN must be in 180..256, got {gv!r}')
+    gs = int(os.environ.get('UGRP_RED_GLARE_SAT_MIN') or 60)
+    if not 0 <= gs <= 255:
+        raise ValueError(f'UGRP_RED_GLARE_SAT_MIN must be in 0..255, got {gs!r}')
+
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    base = ((h <= hm) | (h >= hmh)) & (s > sm) & (v > vm)
+    if gv <= 255:
+        base = base | ((h >= hmh) & (s > gs) & (v >= gv))
+    return base
+
+
+def _cx_target_px() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_CX_TARGET') or 286.9)
+
+
+def _target_dist_m() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_TARGET_M') or 0.203)
+
+
+def _cx_tol_px() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_CX_TOL_PX') or 30.0)
+
+
+def _wide_edge_m() -> float:
+    raw = os.environ.get('UGRP_FACE_ALIGN_WIDE_EDGE_M')
+    return 0.039 if (raw is None or raw == '') else float(raw)
+
+
+def _yaw_tol_deg() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_YAW_TOL_DEG') or 4.0)
+
+
+def _ortho_max() -> float:
+    raw = os.environ.get('UGRP_FACE_ALIGN_ORTHO_MAX')
+    if raw:
+        return float(raw)
+    # Pitch-table shifted real-robot ground projections stretch depth vs lateral, shearing a
+    # true 90-deg cube corner at 15-45 deg yaw up to |d1@d2| ~ 0.69. Keep 0.35 default for sim.
+    return 0.75 if os.environ.get('UGRP_CAMERA_PITCH_TABLE') else 0.35
+
+
+def box_mask(r, g, b, kind):
+    """Colour mask for red/cyan targets (sim cyan + legacy real deep-blue unioned for cyan)."""
+    import numpy as np
+    if kind == 'red':
+        return (r - np.maximum(g, b) > 60) & (r > 90)
+    return ((np.minimum(g, b) - r > 60) | (b - np.maximum(g, r) > 60)) & (b > 90)
+
+
 def wrap90(a):
     return (a + math.pi / 4) % (math.pi / 2) - math.pi / 4
+
+
+# Discrete turn-pulse duration ladder: preserves existing 0.050-0.150 s steps for nominal/low gain,
+# while allowing sub-50 ms shortening (down to 0.020 s) when high rotation gain causes sign-flip oscillation.
+TURN_DURATION_LADDER = (0.020, 0.025, 0.035, 0.050, 0.075, 0.100, 0.125, 0.150)
+
+
+def _turn_step_down(duration_s):
+    for d in reversed(TURN_DURATION_LADDER):
+        if d < duration_s - 1e-9:
+            return d
+    return TURN_DURATION_LADDER[0]
+
+
+def _turn_step_up(duration_s):
+    for d in TURN_DURATION_LADDER:
+        if d > duration_s + 1e-9:
+            return d
+    return TURN_DURATION_LADDER[-1]
 
 
 def estimate(jpeg, kind, posture, previous=None):
@@ -29,49 +117,25 @@ def estimate(jpeg, kind, posture, previous=None):
     img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if img is None or img.shape != (480, 640, 3):
         raise ValueError('expected own 640x480 JPEG')
-    b, g, r = [img[:, :, i].astype(int) for i in range(3)]
-    m = ((r - np.maximum(g, b) > 60) & (r > 90) if kind == 'red'
-         else ((np.minimum(g, b) - r > 60) | (b - np.maximum(g, r) > 60)) & (b > 90)).astype(np.uint8)
-    if kind == 'red':
-        import os
-        raw_rm = os.environ.get('UGRP_RED_HUE_MAX')
-        raw_rmh = os.environ.get('UGRP_RED_HUE_MIN_HIGH')
-        raw_rs = os.environ.get('UGRP_RED_SAT_MIN')
-        raw_gv = os.environ.get('UGRP_RED_GLARE_V_MIN')
-        raw_gs = os.environ.get('UGRP_RED_GLARE_SAT_MIN')
-        rm = 8
-        if raw_rm:
-            rm = int(raw_rm)
-            if not 0 <= rm <= 8:
-                raise ValueError(f'UGRP_RED_HUE_MAX must be in 0..8, got {raw_rm!r}')
-        rmh = int(raw_rmh) if raw_rmh else 172
-        rs = None
-        if raw_rs:
-            rs = int(raw_rs)
-            if not 0 <= rs <= 255:
-                raise ValueError(f'UGRP_RED_SAT_MIN must be in 0..255, got {raw_rs!r}')
-        gv = int(raw_gv) if raw_gv else 256
-        gs = int(raw_gs) if raw_gs else 60
-        if rm < 8 or rmh != 172 or (rs is not None and rs > 150) or gv <= 255:
-            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-            hh, ss, vv = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-            if rm < 8 or rmh != 172:
-                m = (m & ((hh <= rm) | (hh >= rmh))).astype(np.uint8)
-            if rs is not None and rs > 150:
-                sat_ok = (ss > rs) | ((hh >= rmh) & (ss > gs) & (vv >= gv)) if gv <= 255 else (ss > rs)
-                m = (m & sat_ok).astype(np.uint8)
-            elif gv <= 255:
-                m = (m | ((hh >= rmh) & (ss > 60) & (vv >= gv))).astype(np.uint8)
+    if kind == 'red' and os.environ.get('UGRP_RED_HUE_MAX') is not None:
+        m = _red_hsv_mask(img).astype(np.uint8)
+    else:
+        b, g, r = [img[:, :, i].astype(int) for i in range(3)]
+        m = box_mask(r, g, b, kind).astype(np.uint8)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(m, 8)
     big = max(range(1, n), key=lambda k: stats[k, 4]) if n > 1 else None
     hint = None
     if big is not None and stats[big, 4] > 150:
         hx, hy, hw, hh = (int(stats[big, i]) for i in range(4))
         hint = {'cx': float(cents[big, 0]), 'x0': hx, 'y0': hy, 'x1': hx + hw, 'y1': hy + hh}
+    cx_ref = _cx_target_px()
     candidates = [k for k in range(1, n) if stats[k, 4] > 300
-                  and abs(cents[k, 0] - 286.9) < 120]
+                  and abs(cents[k, 0] - cx_ref) < 120]
     if previous is not None:
-        candidates = [k for k in candidates if math.dist(cents[k], previous) < 80]
+        near = [k for k in candidates if math.dist(cents[k], previous) < 80]
+        # Use the 80 px gate to disambiguate multiple central candidates, but do not drop a
+        # sole unambiguous central target after a high-gain turn/strafe jump (95-120+ px).
+        candidates = near if (near or len(candidates) != 1) else candidates
     if len(candidates) != 1:
         return {'valid': False, 'hint': hint, 'reject': 'missing_or_ambiguous_component'}
     k = candidates[0]
@@ -100,12 +164,24 @@ def estimate(jpeg, kind, posture, previous=None):
         if best is None or cost < best[0]:
             best = cost, d1, r1, l1, d2, r2, l2
     cost, d1, r1, l1, d2, r2, l2 = best
+    pitch_table = bool(os.environ.get('UGRP_CAMERA_PITCH_TABLE'))
     two = r0*len(hits) >= 1.6*cost + 1e-4*len(hits)
-    d, residual, length = ((d1, r1, l1) if l1 >= l2 else (d2, r2, l2)) if two else (d0, r0, l0)
-    orthogonal = abs(float(d1 @ d2)) < .35
+    # On pitch-table shifted real 30 mm cubes, do not split a flat front face (l0 < 36 mm, r0 <= 5.5 mm)
+    # into noisy collinear sub-segments, and pick the crisper edge on true corners to avoid l1~l2 yaw flips.
+    if pitch_table and two and r0 <= .0055 and l0 < .036:
+        two = False
+    if two:
+        if pitch_table and min(l1, l2) >= .012:
+            d, residual, length = (d1, r1, l1) if r1 <= r2 else (d2, r2, l2)
+        else:
+            d, residual, length = (d1, r1, l1) if l1 >= l2 else (d2, r2, l2)
+    else:
+        d, residual, length = d0, r0, l0
+    orthogonal = abs(float(d1 @ d2)) < _ortho_max()
     # 2x was too strict: 39 mm against 21 mm was rejected for ever while the robot stood still (90820).
     dominant = max(l1, l2) >= 1.4 * min(l1, l2)
-    if length < .018 or residual > .004 or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
+    res_cap = .006 if (pitch_table and not two) else .004
+    if length < .018 or residual > res_cap or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
         return {'valid': False, 'hint': hint, 'reject': 'edge_quality', 'lengths_m': [l1, l2], 'residual_m': residual}
     contact = (np.median(hits[:3], axis=0)+np.median(hits[-3:], axis=0))/2
     return {'valid': True, 'yaw_rad': wrap90(math.atan2(d[1], d[0])-math.pi/2),
@@ -142,6 +218,15 @@ class FaceAligner:
         self.wrapped = False
         self.last_lat = 0.0
         self.recover_budget, self.recover_used = 16, 0
+        self.max_consecutive_recover_reverse = 3
+        self.consecutive_recover_reverse = 0
+        self.max_consecutive_recover_fwd = 3
+        self.consecutive_recover_fwd = 0
+        self.last_turn_sign = 0.0
+        self.turn_flips = 0
+        self.turn_osc_at_min = 0
+        self.min_turn_step_px = 0.0
+        self.strafe_center_used = 0
         self._lost_ticks = 0
 
     def step(self, jpeg, now):
@@ -181,38 +266,60 @@ class FaceAligner:
                 self.samples = []
                 mean = math.atan2(sum(math.sin(4*v['yaw_rad']) for v in valid),
                                   sum(math.cos(4*v['yaw_rad']) for v in valid))/4 if valid else 0
-                stable = len(valid) >= 2 and max(abs(wrap90(v['yaw_rad']-mean)) for v in valid) < math.radians(3)
+                spread_tol_deg = max(3.0, 0.7 * _yaw_tol_deg())
+                stable = len(valid) >= 2 and max(abs(wrap90(v['yaw_rad']-mean)) for v in valid) < math.radians(spread_tol_deg)
                 recovered = False
                 if not valid and self.recover_budget > 0:
-                    # Nothing usable in view: the approach can hand over with the box cut off by the image
-                    # edge (5 of 18 development runs). Bring it back into view with own commands only:
-                    # turn towards the colour if it sits off to one side, else look down, else back up.
+                    # Nothing usable in view: bring the box back with own commands only.
+                    # Turn toward off-centre colour; look down if not already in look-down posture;
+                    # step forward if clipped at the top edge (box too far); otherwise back up,
+                    # capped at max_consecutive_recover_reverse to prevent blind reverse runaways.
                     hints = [v['hint'] for v in batch if v.get('hint')]
                     h = hints[-1] if hints else None
-                    off = (h['cx'] - 286.9) if h else 0.
+                    cx_ref = _cx_target_px()
+                    off = (h['cx'] - cx_ref) if h else 0.
+                    top_clipped = bool(h and h['y0'] <= 10 and h['y1'] < 470)
+                    unclipped_edge_reject = bool(
+                        h and h['y0'] > 20 and h['y1'] < 460
+                        and all(v.get('reject') == 'edge_quality' for v in batch)
+                    )
                     action = None
                     if h and (abs(off) > 120 or h['x0'] <= 2 or h['x1'] >= 638) and abs(off) > 40:
-                        action = ('turn', -math.copysign(1, off), .075)
+                        action = ('turn', -math.copysign(1, off), min(.075, max(.035, self.duration['turn'])))
                     elif (self.posture[3], self.posture[4]) != (500, 2500):
                         self.posture[3], self.posture[4] = 500, 2500
                         cmd['pwm'] = {str(k): v for k, v in self.posture.items()}
                         row['recover'] = 'look_down'
                         self.rest = 5
-                    else:
+                        self.consecutive_recover_reverse = 0
+                        self.consecutive_recover_fwd = 0
+                        recovered = True
+                    elif top_clipped:
+                        if self.consecutive_recover_fwd < self.max_consecutive_recover_fwd:
+                            action = ('fwd', 1.0, .075)
+                            self.consecutive_recover_fwd += 1
+                            self.consecutive_recover_reverse = 0
+                    elif not unclipped_edge_reject and self.consecutive_recover_reverse < self.max_consecutive_recover_reverse:
                         action = ('fwd', -1.0, .10)
+                        self.consecutive_recover_reverse += 1
+                        self.consecutive_recover_fwd = 0
                     if action:
                         mode, sign, duration = action
+                        if mode == 'turn':
+                            self.consecutive_recover_reverse = 0
+                            self.consecutive_recover_fwd = 0
                         pattern = {'fwd': [1, 1, 1, 1], 'turn': [-1, 1, -1, 1]}[mode]
                         cmd['wheels'] = [.35 * sign * q for q in pattern]
                         cmd['duration_s'] = [duration] * 4
                         row['pulse'] = {'mode': mode, 'sign': sign, 'duration_s': duration, 'recover': True}
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
                         self.rest = 3
-                    self.recover_budget -= 1
-                    self.recover_used += 1
-                    self.previous = None
-                    row['state'] = 'recover'
-                    recovered = True
+                        recovered = True
+                    if recovered:
+                        self.recover_budget -= 1
+                        self.recover_used += 1
+                        self.previous = None
+                        row['state'] = 'recover'
                 if recovered:
                     pass
                 elif not stable:
@@ -230,12 +337,17 @@ class FaceAligner:
                         self.done, self.reason = True, 'quality_exhausted'
                 else:
                     self.bad_batches = 0
-                    cx = median(v['cx'] for v in valid)-286.9
+                    self.consecutive_recover_reverse = 0
+                    self.consecutive_recover_fwd = 0
+                    cx_ref = _cx_target_px()
+                    target_m = _target_dist_m()
+                    cx = median(v['cx'] for v in valid) - cx_ref
                     distance = median(v['contact_x_m'] for v in valid)
                     area = median(v['area'] for v in valid)
                     row['aggregate'] = {'yaw_rad': mean, 'cx_error_px': cx,
                                         'contact_x_m': distance, 'area': area, 'frames': len(valid)}
                     pulse = None
+                    center_strafe = False
                     # Did the previous pulse move what it was meant to move? A 0.05 s pulse can be
                     # too short to overcome the wheel deadband (90800: 99 forward pulses, no motion),
                     # so a pulse that changes nothing is lengthened, and an overshoot is shortened.
@@ -245,69 +357,106 @@ class FaceAligner:
                         change = measure[mode0] - before
                         dead = {'turn': 3.0, 'fwd': .002, 'lat': math.radians(.6)}[mode0]
                         if abs(change) < dead:
-                            self.duration[mode0] = min(.15, self.duration[mode0] + .025)
-                        elif mode0 in ('turn', 'lat') and before * measure[mode0] < 0:
-                            self.duration[mode0] = max(.05, self.duration[mode0] - .025)
-                        elif mode0 == 'fwd' and (before - .203) * (distance - .203) < 0:
-                            self.duration[mode0] = max(.05, self.duration[mode0] - .025)
+                            if mode0 == 'turn':
+                                self.duration['turn'] = _turn_step_up(self.duration['turn'])
+                                self.turn_osc_at_min = 0
+                            else:
+                                self.duration[mode0] = min(.15, self.duration[mode0] + .025)
+                        elif mode0 == 'turn' and before * measure['turn'] < 0:
+                            cur_turn = self.duration['turn']
+                            if cur_turn > .05 + 1e-9:
+                                self.duration['turn'] = _turn_step_down(cur_turn)
+                            elif self.turn_flips >= 1 or abs(cx) > 30 or abs(change) > 60:
+                                next_turn = _turn_step_down(cur_turn)
+                                if next_turn < cur_turn - 1e-9:
+                                    self.duration['turn'] = next_turn
+                                    self.turn_osc_at_min = 0
+                                    self.strafe_center_used = 0
+                                else:
+                                    self.turn_osc_at_min += 1
+                                    self.min_turn_step_px = max(self.min_turn_step_px, abs(change))
+                        elif mode0 == 'lat' and before * measure['lat'] < 0:
+                            self.duration['lat'] = max(.05, self.duration['lat'] - .025)
+                        elif mode0 == 'fwd' and (before - target_m) * (distance - target_m) < 0:
+                            self.duration['fwd'] = max(.05, self.duration['fwd'] - .025)
                         self.last = None
                     # Order: keep the box in view, orbit to the face, centre, then fix the range.
-                    # A 0.05 s wheel pulse barely moves the base and a 0.10 s turn moves the box
-                    # by about 65 px, so the centring band is 30 px, not 16 (90810 oscillated).
-                    # The range estimate reads about 5 mm short of the true base-to-box distance when squared up
-                    # (13 runs), and the grasp held at 0.206-0.220 m true distance but not always at 0.219 m, so the
-                    # target is 0.203 m estimated (0.208 m true) with a 0.196-0.210 m band.
-                    # The range band was +/-1 cm: 90810 stood 3 cm too far with a +/-2 cm band and
-                    # the grasp failed; with range pulses it stood 1.3 cm off and the grasp held.
                     if self.force:
-                        # Quarter orbit towards the next face: keep stepping sideways in one direction.
-                        # The tilt estimate climbs to 45 deg and wraps to -45 deg. Right at the diagonal the
-                        # estimate flips sign from frame to frame (90800: -42 deg, then +41 deg), and the
-                        # nearest-face rule then walked back to the narrow face. So the forced direction is
-                        # kept until the estimate is clearly past the diagonal: wrapped, and within 25 deg of
-                        # the next face on its far side.
                         if self.force_prev is not None and self.force * (mean - self.force_prev) < -.5:
                             self.wrapped = True
                         self.force_prev = mean
                         if self.wrapped and -math.radians(25) < self.force * mean < 0:
                             self.force, self.long_edges = 0, []
+                            self.turn_osc_at_min, self.strafe_center_used = 0, 0
+                    turn_stalled = self.turn_osc_at_min >= 2
+                    min_turn_tol = min(60.0, 0.55 * self.min_turn_step_px) if turn_stalled else 30.0
+                    cx_tol = _cx_tol_px()
                     if self.force:
                         if abs(cx) > 60:
                             pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
                         else:
                             pulse = ('lat', float(self.force), self.duration['lat'])
                     elif abs(cx) > 60:
-                        pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
-                    elif abs(mean) > math.radians(float(os.environ.get('UGRP_FACE_ALIGN_YAW_TOL_DEG') or 4.0)):
+                        if turn_stalled and abs(cx) <= max(60.0, 0.55 * self.min_turn_step_px) and self.strafe_center_used < 2:
+                            pulse = ('lat', -math.copysign(1, cx), .05)
+                            center_strafe = True
+                            self.strafe_center_used += 1
+                        else:
+                            pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
+                    elif abs(mean) > math.radians(_yaw_tol_deg()):
                         pulse = ('lat', -math.copysign(1, mean), self.duration['lat'])
-                    elif abs(cx) > 30:
-                        pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
-                    elif distance < .196 or distance > .210:
-                        pulse = ('fwd', math.copysign(1, distance-.203), self.duration['fwd'])
+                    elif abs(cx) > 30 and not (turn_stalled and self.strafe_center_used >= 2 and abs(cx) <= min_turn_tol):
+                        if turn_stalled and self.strafe_center_used < 2:
+                            pulse = ('lat', -math.copysign(1, cx), .05)
+                            center_strafe = True
+                            self.strafe_center_used += 1
+                        else:
+                            pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
+                    elif cx_tol < 30.0 and cx_tol < abs(cx) <= 30.0 and self.strafe_center_used < 6:
+                        pulse = ('lat', -math.copysign(1, cx), .075 if abs(cx) > 18 else .06)
+                        center_strafe = True
+                        self.strafe_center_used += 1
+                    elif distance < (target_m - .007) or distance > (target_m + .007):
+                        pulse = ('fwd', math.copysign(1, distance - target_m), self.duration['fwd'])
+                        self.turn_osc_at_min, self.strafe_center_used = 0, 0
                     else:
-                        raw_wide = os.environ.get('UGRP_FACE_ALIGN_WIDE_EDGE_M')
-                        wide_thresh = float(raw_wide) if raw_wide else .039
+                        wide_thresh = _wide_edge_m()
                         width = median(self.long_edges) if len(self.long_edges) >= 3 else None
-                        row['face_check'] = {'long_edge_m': width, 'samples': len(self.long_edges), 'wide_thresh_m': wide_thresh}
+                        row['face_check'] = {'long_edge_m': width, 'samples': len(self.long_edges),
+                                             'wide_thresh_m': wide_thresh}
                         if wide_thresh > 0.0 and width is not None and width < wide_thresh and not self.quarter_used:
                             self.quarter_used, self.force, self.force_prev = True, 1, mean
                             self.face = 'narrow_seen'
+                            self.turn_osc_at_min, self.strafe_center_used = 0, 0
                             pulse = ('lat', 1.0, self.duration['lat'])
                         else:
                             self.face = ('unverified' if width is None else
                                          'wide' if width >= wide_thresh else 'narrow_after_quarter')
                             self.done, self.reason = True, 'aligned_' + self.face + '_face'
                     if pulse:
-                        self.last = (pulse[0], measure[pulse[0]], pulse[1])
-                        if pulse[0] == 'lat':
-                            self.last_lat = pulse[1]
+                        if not center_strafe:
+                            self.last = (pulse[0], measure[pulse[0]], pulse[1])
+                            if pulse[0] == 'lat':
+                                self.last_lat = pulse[1]
+                        if pulse[0] == 'turn':
+                            if self.last_turn_sign and pulse[1] != self.last_turn_sign:
+                                self.turn_flips += 1
+                            else:
+                                self.turn_flips = 0
+                                self.turn_osc_at_min = 0
+                                self.strafe_center_used = 0
+                            self.last_turn_sign = pulse[1]
                     if pulse:
                         mode, sign, duration = pulse
                         pattern = {'fwd': [1,1,1,1], 'lat': [-1,1,1,-1], 'turn': [-1,1,-1,1]}[mode]
                         cmd['wheels'] = [.35*sign*p for p in pattern]
                         cmd['duration_s'] = [duration]*4
                         row['pulse'] = {'mode': mode, 'sign': sign, 'duration_s': duration}
+                        if center_strafe:
+                            row['pulse']['center_strafe'] = True
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
+                        if mode == 'turn':
+                            self.previous = None
                         self.rest = 3
         if len(self.pulses) >= 260 or self.ticks >= 1600:
             self.done, self.reason = True, 'alignment_budget'

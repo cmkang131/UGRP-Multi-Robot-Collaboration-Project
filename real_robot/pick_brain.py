@@ -248,6 +248,10 @@ class PickBrain:
                      or approach.reason == 'approach_oscillation')):
             ok_reasons = ('arrived', 'settled', 'act_only')
             align_aborted = approach.align_reason in ('lost_target_abort',)
+            if (getattr(approach, 'far_handover', False)
+                    and approach.align_reason is not None
+                    and not str(approach.align_reason).startswith('aligned_')):
+                align_aborted = True
             if approach.reason not in ok_reasons or align_aborted:
                 why = approach.align_reason if align_aborted else approach.reason
                 self.abort_reason = f'approach_failed:{why}'

@@ -60,6 +60,17 @@ def _wide_edge_m() -> float:
     return 0.039 if (raw is None or raw == '') else float(raw)
 
 
+def _yaw_tol_deg() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_YAW_TOL_DEG') or 4.0)
+
+
+def _ortho_max() -> float:
+    raw = os.environ.get('UGRP_FACE_ALIGN_ORTHO_MAX')
+    if raw:
+        return float(raw)
+    return 0.75 if os.environ.get('UGRP_CAMERA_PITCH_TABLE') else 0.35
+
+
 def box_mask(r, g, b, kind):
     """COPY of harness/approach_survey_v1_parts/face_align.py with ONE change, this colour rule (p5, 2026-12-05).
     red: unchanged. cyan: the simulated cyan box renders as about (68, 209, 226) (blue only 17 above green), so the
@@ -156,12 +167,22 @@ def estimate(jpeg, kind, posture, previous=None):
         if best is None or cost < best[0]:
             best = cost, d1, r1, l1, d2, r2, l2
     cost, d1, r1, l1, d2, r2, l2 = best
+    pitch_table = bool(os.environ.get('UGRP_CAMERA_PITCH_TABLE'))
     two = r0*len(hits) >= 1.6*cost + 1e-4*len(hits)
-    d, residual, length = ((d1, r1, l1) if l1 >= l2 else (d2, r2, l2)) if two else (d0, r0, l0)
-    orthogonal = abs(float(d1 @ d2)) < .35
+    if pitch_table and two and r0 <= .0055 and l0 < .036:
+        two = False
+    if two:
+        if pitch_table and min(l1, l2) >= .012:
+            d, residual, length = (d1, r1, l1) if r1 <= r2 else (d2, r2, l2)
+        else:
+            d, residual, length = (d1, r1, l1) if l1 >= l2 else (d2, r2, l2)
+    else:
+        d, residual, length = d0, r0, l0
+    orthogonal = abs(float(d1 @ d2)) < _ortho_max()
     # 2x was too strict: 39 mm against 21 mm was rejected for ever while the robot stood still (90820).
     dominant = max(l1, l2) >= 1.4 * min(l1, l2)
-    if length < .018 or residual > .004 or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
+    res_cap = .006 if (pitch_table and not two) else .004
+    if length < .018 or residual > res_cap or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
         return {'valid': False, 'hint': hint, 'reject': 'edge_quality', 'lengths_m': [l1, l2], 'residual_m': residual}
     contact = (np.median(hits[:3], axis=0)+np.median(hits[-3:], axis=0))/2
     return {'valid': True, 'yaw_rad': wrap90(math.atan2(d[1], d[0])-math.pi/2),
@@ -234,7 +255,8 @@ class FaceAligner:
                 self.samples = []
                 mean = math.atan2(sum(math.sin(4*v['yaw_rad']) for v in valid),
                                   sum(math.cos(4*v['yaw_rad']) for v in valid))/4 if valid else 0
-                stable = len(valid) >= 2 and max(abs(wrap90(v['yaw_rad']-mean)) for v in valid) < math.radians(3)
+                spread_tol_deg = max(3.0, 0.7 * _yaw_tol_deg())
+                stable = len(valid) >= 2 and max(abs(wrap90(v['yaw_rad']-mean)) for v in valid) < math.radians(spread_tol_deg)
                 recovered = False
                 if not valid and self.recover_budget > 0:
                     # Nothing usable in view: bring the box back with own commands only.
@@ -245,6 +267,10 @@ class FaceAligner:
                     h = hints[-1] if hints else None
                     off = (h['cx'] - 286.9) if h else 0.
                     top_clipped = bool(h and h['y0'] <= 10 and h['y1'] < 470)
+                    unclipped_edge_reject = bool(
+                        h and h['y0'] > 20 and h['y1'] < 460
+                        and all(v.get('reject') == 'edge_quality' for v in batch)
+                    )
                     action = None
                     if h and (abs(off) > 120 or h['x0'] <= 2 or h['x1'] >= 638) and abs(off) > 40:
                         action = ('turn', -math.copysign(1, off), min(.075, max(.035, self.duration['turn'])))
@@ -261,7 +287,7 @@ class FaceAligner:
                             action = ('fwd', 1.0, .075)
                             self.consecutive_recover_fwd += 1
                             self.consecutive_recover_reverse = 0
-                    elif self.consecutive_recover_reverse < self.max_consecutive_recover_reverse:
+                    elif not unclipped_edge_reject and self.consecutive_recover_reverse < self.max_consecutive_recover_reverse:
                         action = ('fwd', -1.0, .10)
                         self.consecutive_recover_reverse += 1
                         self.consecutive_recover_fwd = 0
@@ -377,7 +403,7 @@ class FaceAligner:
                             self.strafe_center_used += 1
                         else:
                             pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
-                    elif abs(mean) > math.radians(4):
+                    elif abs(mean) > math.radians(_yaw_tol_deg()):
                         pulse = ('lat', -math.copysign(1, mean), self.duration['lat'])
                     elif abs(cx) > 30 and not (turn_stalled and self.strafe_center_used >= 2 and abs(cx) <= min_turn_tol):
                         if turn_stalled and self.strafe_center_used < 2:

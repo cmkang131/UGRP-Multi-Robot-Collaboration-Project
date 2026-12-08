@@ -125,16 +125,16 @@
   "vision": {
     "red_hue_max": 0,
     "red_hue_min_high": 158,
-    "red_sat_min": 185,
+    "red_sat_min": 150,
     "red_v_min": 150,
     "red_glare_v_min": 240,
-    "red_glare_sat_min": 24,
+    "red_glare_sat_min": 35,
     "blue_v_min": 140,
     "dark_v_max": 0,
     "body_sat_min": 230,
     "seg5_clean": true,
     "survey_early_stop": true,
-    "skip_face_align": true,
+    "skip_face_align": false,
     "abort_on_approach_fail": true,
     "lost_stop_ticks": 6,
     "act_max_drive_ticks": 12,
@@ -146,7 +146,7 @@
     "approach_visual_closed_loop": true,
     "face_align_wide_edge_m": 0.0,
     "face_align_yaw_tol_deg": 10.0,
-    "area_scale": 0.4,
+    "area_scale": 0.5,
     "camera_pitch_offset_deg": -3.0,
     "camera_pitch_table": [
       [
@@ -192,7 +192,7 @@
     ],
     "approach_posture_commit": true,
     "approach_oscillation_watchdog": true,
-    "approach_contact_target_m": 0.18,
+    "approach_contact_target_m": 0.22,
     "handover_prewarm": true
   }
 }

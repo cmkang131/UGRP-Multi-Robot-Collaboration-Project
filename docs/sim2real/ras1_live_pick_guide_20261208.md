@@ -85,6 +85,33 @@ python3 scripts/real_skill_test.py pick \
 > `--align-only-v1 far` 정렬(41 pulses, `aligned_wide_face`) → `restore` → `histmask-8k` ACT 도달·파지·리프트까지
 > 완전 자율 집기 성공 (`finished=true`, `abort_reason=null`, `act_drive_ticks=0`, `grasp=37.2 s`, 리프트 후 집게 고정 유지 확인).
 
+### Out-of-FOV / Non-Front Pick (`SurveyApproach`)
+
+큐브가 정면 카메라 시야 밖(예: 좌우 ±40°~±60°, 거리 ~35~50 cm)에 놓여 있어도 `--align-only-v1 far`를 빼고 `SurveyApproach` + `UGRP_SURVEY_FAR_HANDOVER=1`을 켜면 **360° 팬 탐색 → 회전·접근 → 정면 정렬 → `FAR` 인계 → `histmask-8k` 파지·리프트** 전 과정을 자동으로 수행합니다.
+
+```bash
+UGRP_SURVEY_LOOK_DOWN=1 \
+UGRP_SURVEY_FAR_HANDOVER=1 \
+UGRP_FACE_ALIGN_TARGET_M=0.198 \
+UGRP_FACE_ALIGN_CX_TARGET=305.0 \
+UGRP_FACE_ALIGN_CX_TOL_PX=14.0 \
+UGRP_SEG5_SIM_RIM=1 \
+python3 scripts/real_skill_test.py pick \
+  --side real \
+  --host <pi-host> \
+  --calibration configs/real_robot/ras1.json \
+  --kind red \
+  --model models/solo-act-model-wide1-histmask-seg-step8000/actor \
+  --actor-python <path-to-act-venv-python> \
+  --actor-threads 4 \
+  --cap-s 150 \
+  --out runs/ras1-pick-survey
+```
+
+> **실물 검증 결과 (`ras1_pick_08m_survey`, 2026-12-08)**: 정면 카메라 `0 red px`의 완전 시야 밖(`-59.6°` 우측, `0.447 m`) 상태에서
+> `survey`(56 ticks, 나무 바닥 오검출 0) → `approach`(201 ticks, `arrived`) → `align`(330 ticks, 44 pulses) → `handover_far`(10 ticks) → `histmask-8k` ACT 파지·리프트까지
+> 5단계 전 과정 자율 집기 성공 (`finished=true`, `abort_reason=null`, `act_drive_ticks=0`, `grasp=68.6 s`, 리프트 후 집게 고정 유지 확인).
+
 ---
 
 ## 4. 핵심 보정값 및 안전 가드 요약
@@ -94,7 +121,8 @@ python3 scripts/real_skill_test.py pick \
 | 바퀴 매핑 | `M1=FL:+1, M2=FR:+1, M3=RL:+1, M4=RR:+1`, 보드 속도 `35` | 실측 16쌍 단펄스 벤치 검증 (직진 11.45 mm / 횡이동 11.43 mm / 회전 4.43° per 0.10 s) |
 | 팔꿈치 서보 오프셋 (T04) | `servos.4.offset_pwm = -100` (`2065 -> 1965`) | 시뮬 URDF 대비 짧은 `ras1` 실물 팔꿈치 도달 거리를 +1.8 cm 보정 (18.3 cm 정지 핀치·리프트 검증) |
 | 카메라 피치 테이블 | `camera_pitch_table` (`[500, 2500, -9.8]` 등 8개 자세) | `FaceAligner` 기본 목표 `0.203 m`로 실물 18.3 cm 최적 인계 지점(`y1≈454`)에 정지 (`ras1_pick_06` 자율 리프트 검증) |
-| 나무 바닥 오검출 방지 | `red_hue_max = 0`, `red_hue_min_high = 158`, `red_sat_min = 185`, `red_v_min = 150` | 기존 RGB 규칙이 붉은 나무 바닥 82k px를 오검출하던 문제를 HSV 필터로 제거 (시뮬 기본값 불변) |
+| 나무 바닥 오검출 방지 | `red_hue_max = 0`, `red_hue_min_high = 158`, `red_sat_min = 150`, `red_v_min = 150`, `red_glare_sat_min = 35` | 기존 RGB 규칙의 나무 바닥 82k px 오검출을 제거하면서 천장 반사광에서도 큐브 윗면 유지 (시뮬 기본값 불변) |
+| 시야 밖 탐색·접근 (Stage 2) | `skip_face_align = false`, `area_scale = 0.5`, `approach_contact_target_m = 0.22`, `UGRP_SURVEY_FAR_HANDOVER=1`, `UGRP_FACE_ALIGN_TARGET_M=0.198` | 시야 밖(`-59.6° / 0.45 m`) 탐색 → `approach` → `FaceAligner` → `FAR` 인계 → ACT 리프트 전 과정 연동 (`ras1_pick_08m_survey` 검증) |
 | 정밀 중앙 정렬 | `UGRP_FACE_ALIGN_CX_TARGET=305.0`, `UGRP_FACE_ALIGN_CX_TOL_PX=14.0`, `face_align_wide_edge_m=0.0` | 30 mm 큐브 기준 횡오차를 ±14 px 이내로 축소, 정사각형 큐브에서 불필요한 90° 공전 비활성화 |
 | ACT `seg5` 입력 정합 | `UGRP_SEG5_SIM_RIM=1`, `dark_v_max = 0`, `seg5_clean = true` | `histmask-8k`가 학습한 검정 어안 테두리 분포를 실물 워프 프레임에 일치 |
 | 안전 가드 (PR #738) | `executor.py` 바퀴 우선 정지, `act_max_lateral_run=3`, `act_max_cube_shift_px=40`, `lost_stop_ticks=6`, `act_max_drive_ticks=12`, `abort_on_approach_fail=true` | ACT 이탈·폭주·정렬 실패 시 즉시 바퀴 정지 및 중단 |

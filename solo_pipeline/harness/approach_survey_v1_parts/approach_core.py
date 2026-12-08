@@ -518,6 +518,8 @@ class BlobTracker:
     def reset_for_approach(self):
         self.track = None
         self.lost = 0
+        if self.expected is not None:
+            self.expected = dict(self.expected, cx=CX_REF_PX)
 
     def _accept(self, blob, tick):
         self.track = blob
@@ -1075,10 +1077,17 @@ class ApproachServo:
                             self.clip_hold = 0
                             pulse = ('fwd', 1.0, 0.08)
                         elif blob['y1'] >= 474 and blob['y0'] > 20:
-                            # Bottom-edge clipped only -> cube is slightly too close; step back visually.
-                            self._clip_visual_creeps += 1
-                            self.clip_hold = 0
-                            pulse = ('fwd', -1.0, 0.07)
+                            if self.posture[3] > 520:
+                                # Bottom-clipped while still tilted up: switch down to NEAR posture instead of backing up.
+                                self._near_posture = posture_for(D_STOP_M)
+                                self._contact_near = True
+                                self.posture = dict(self._near_posture)
+                                self.clip_hold = 0
+                            else:
+                                # Bottom-edge clipped only -> cube is slightly too close; step back visually.
+                                self._clip_visual_creeps += 1
+                                self.clip_hold = 0
+                                pulse = ('fwd', -1.0, 0.07)
                         else:
                             self.clip_hold += 1
                             if self.clip_hold > CLIP_HOLD_MAX:
