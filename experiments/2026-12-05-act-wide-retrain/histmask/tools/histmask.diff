@@ -1,0 +1,89 @@
+--- grasp_act_policy.orig.py	2026-12-05 09:06:28.460225630 +0000
++++ grasp_act_policy.py	2026-12-05 09:06:28.483348721 +0000
+@@ -63,8 +63,24 @@
+     return batch
+ 
+ 
+-def save_actor(policy, output, stats, provenance, *, blank=False, done_mode='legacy_l1', image_frontend=None):
++HISTMASK_SCHEMA = 'ugrp.grasp_act.adapter.v2.histmask1'
++
++
++def histmask_transform(mode):
++    """Provenance of the opt-in history input mask (harness.beamact_input, shared by training and deployment)."""
++    from harness import beamact_input as b
++    return {'history': b.HISTORY, 'stride': b.STRIDE, 'columns': list(b.MASK_COLUMNS) if mode != 'off' else [],
++            'replacement': 'TRAIN mean in normalized coordinates', 'train_inference_identical': True}
++
++
++def save_actor(policy, output, stats, provenance, *, blank=False, done_mode='legacy_l1', image_frontend=None,
++               history_mask='off'):
+     from harness.grasp_act_loss import DONE_MODES
++    from harness.beamact_input import MODES as HISTORY_MASKS
++    if history_mask not in HISTORY_MASKS:
++        raise ValueError('unknown history mask')
++    if history_mask != 'off' and done_mode != 'balanced_bce_v1':
++        raise ValueError('history mask is only defined for the balanced_bce_v1 adapter')
+     if done_mode not in DONE_MODES:
+         raise ValueError('unknown completion output mode')
+     if image_frontend not in (None, SEG_FRONTEND):
+@@ -76,7 +92,11 @@
+     save_file({k: v.detach().cpu().contiguous() for k, v in policy.state_dict().items()},
+               str(output / 'model.safetensors'))
+     write_json(output / 'config.json', draccus.encode(policy.config))
+-    write_json(output / 'adapter.json', {'schema': 'ugrp.grasp_act.adapter.v1' if done_mode == 'legacy_l1' else 'ugrp.grasp_act.adapter.v2',
++    # A masked model gets its own schema string so a stock loader rejects it instead of silently feeding full history.
++    write_json(output / 'adapter.json', {'schema': HISTMASK_SCHEMA if history_mask != 'off' else
++        'ugrp.grasp_act.adapter.v1' if done_mode == 'legacy_l1' else 'ugrp.grasp_act.adapter.v2',
++        **({'history_causal_split_v1': history_mask, 'input_transform': histmask_transform(history_mask)}
++           if history_mask != 'off' else {}),
+         **({'done_mode': done_mode} if done_mode != 'legacy_l1' else {}),
+         'contract_sha256': sha256(Path(c.__file__)), 'upstream_sha': UPSTREAM_SHA,
+         'image_hw': list(IMAGE_HW), 'model_image_hw': list(MODEL_IMAGE_HW),
+@@ -88,8 +108,10 @@
+ 
+ 
+ class GraspActor:
+-    def __init__(self, policy, stats, *, blank=False, device='cpu', done_mode='legacy_l1', image_frontend=None):
++    def __init__(self, policy, stats, *, blank=False, device='cpu', done_mode='legacy_l1', image_frontend=None,
++                 history_mask='off'):
+         self.policy, self.stats, self.blank, self.device = policy.eval(), stats, blank, device
++        self.history_mask = history_mask
+         self.done_mode = done_mode
+         if image_frontend not in (None, SEG_FRONTEND):
+             raise ValueError('unknown image frontend')
+@@ -108,6 +130,9 @@
+         import torch
+         batch = observation_batch(observation, jpegs, self.stats, blank=self.blank,
+                                   image_frontend=self.image_frontend)
++        if self.history_mask != 'off':   # same function and normalized coordinates as the training batches
++            from harness.beamact_input import transform_batch
++            batch = transform_batch(batch, self.history_mask)
+         batch = {k: torch.from_numpy(v.copy()).unsqueeze(0).to(self.device) for k, v in batch.items()}
+         with torch.inference_mode():
+             values = self.policy.predict_action_chunk(batch)[0].cpu().numpy()
+@@ -129,9 +154,15 @@
+                 raise ValueError('checkpoint artifact hash mismatch')
+         meta = json.loads((root / 'adapter.json').read_text())
+         done_mode = meta.get('done_mode', 'legacy_l1')
++        history_mask = meta.get('history_causal_split_v1', 'off')
++        if history_mask != 'off' or meta['schema'] == HISTMASK_SCHEMA:
++            if (meta['schema'], done_mode, history_mask) != (HISTMASK_SCHEMA, 'balanced_bce_v1', 'wheel_pulse_train_mean') \
++                    or meta.get('input_transform') != histmask_transform(history_mask):
++                raise ValueError('history mask provenance mismatch')
+         if ((meta['schema'], done_mode) not in (
+                 ('ugrp.grasp_act.adapter.v1', 'legacy_l1'),
+-                ('ugrp.grasp_act.adapter.v2', 'balanced_bce_v1')) or meta['upstream_sha'] != UPSTREAM_SHA
++                ('ugrp.grasp_act.adapter.v2', 'balanced_bce_v1'),
++                (HISTMASK_SCHEMA, 'balanced_bce_v1')) or meta['upstream_sha'] != UPSTREAM_SHA
+                 or meta['contract_sha256'] != sha256(Path(c.__file__))
+                 or meta['image_hw'] != list(IMAGE_HW) or meta['model_image_hw'] != list(MODEL_IMAGE_HW)
+                 or meta['history_layout'] != '2x2_row_major_oldest_to_newest'
+@@ -149,7 +180,7 @@
+             raise ValueError('checkpoint differs from audited ACT configuration')
+         policy.load_state_dict(load_file(str(root / 'model.safetensors')), strict=True)
+         return cls(policy, meta['stats'], blank=meta['blank_images'], device=device, done_mode=done_mode,
+-                   image_frontend=frontend)
++                   image_frontend=frontend, history_mask=history_mask)
+ 
+ 
+ class ChunkExecutor:
