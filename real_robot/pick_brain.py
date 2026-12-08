@@ -52,6 +52,39 @@ def _target_visible(jpeg: bytes, kind: str) -> bool:
     return False
 
 
+def _target_cx(jpeg: bytes, kind: str):
+    """Centroid column (640 px scale) of the largest target-class component of the 320x240 seg5_v1 mask, or None."""
+    import cv2
+    import numpy as np
+    from harness.seg_frontend_v1 import segment
+
+    arr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if arr is None:
+        return None
+    rgb = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
+    rgb320 = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_AREA)
+    seg = segment(np.ascontiguousarray(rgb320.transpose(2, 0, 1)), kind).transpose(1, 2, 0)
+    mask = ((seg[:, :, 0] == 255) & (seg[:, :, 1] == 0) & (seg[:, :, 2] == 0)).astype(np.uint8)
+    n_cc, _, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
+    best = None
+    for i in range(1, n_cc):
+        a = int(stats[i, cv2.CC_STAT_AREA])
+        if a >= TARGET_VISIBLE_MIN_CC_PX and (best is None or a > best[0]):
+            best = (a, float(cents[i][0]) * 2.0)
+    return None if best is None else best[1]
+
+
+def _lateral_sign(wheels) -> int:
+    """+1 / -1 for a strafe pattern (w0 and w3 one sign, w1 and w2 the other), 0 otherwise."""
+    t = ACT_EFFECTIVE_WHEEL_THRESHOLD
+    w0, w1, w2, w3 = (float(w) for w in wheels)
+    if min(abs(w0), abs(w1), abs(w2), abs(w3)) <= t:
+        return 0
+    if w0 * w3 > 0 and w1 * w2 > 0 and w0 * w1 < 0:
+        return 1 if w0 > 0 else -1
+    return 0
+
+
 def _load(name, path):
     spec = importlib.util.spec_from_file_location(name, str(path))
     mod = importlib.util.module_from_spec(spec)
@@ -130,6 +163,7 @@ class PickBrain:
         self.executor = ChunkExecutor(predict, n_action_steps=c.CHUNK, temporal_ensemble_coeff=None)
         self.sequence = SoloSequence(with_release, grasp_rule=False)
         self.release_on, self.release_mod, self.release_code = with_release, None, None
+        self._finish_on_lift = not with_release and os.environ.get('UGRP_GRASP_STOP_AFTER_LIFT') == '1'
         if with_release:
             self.release_mod = _load('release_code_v1', ROOT / 'solo_pipeline' / 'harness' / 'release_code_v1.py')
         self.issued_hist, self.hold_pwm = [], None
@@ -141,6 +175,10 @@ class PickBrain:
         self.abort_reason = None
         self._act_lost_ticks = 0
         self._act_drive_ticks = 0
+        self._act_lat_sign = 0
+        self._act_lat_run = 0
+        self._act_cx0 = None
+        self._act_wheel_ticks = 0
         # Opt-in (env UGRP_HANDOVER_PREWARM=1, default off): after a successful approach, hold still at
         # ACT_HANDOVER_PWM for HANDOVER_HOLD_TICKS, then restart ACT's own history exactly as --act-only does.
         # Basis (real ugrp1, 2026-12-04): --act-only (prewarmed, still history) grasped 1/1; the integrated
@@ -194,8 +232,10 @@ class PickBrain:
         c.validate_observation(obs)
         code = approach.step(jpeg, now) if not approach.arrived else None
         # Opt-in real-robot safety: never enter ACT blindly after a failed approach/align.
+        # An approach oscillation (watchdog) always aborts: handing a hunting robot to ACT is never right.
         if (code is None and approach.arrived and seq.skill == 'grasp'
-                and os.environ.get('UGRP_ABORT_ON_APPROACH_FAIL') == '1'):
+                and (os.environ.get('UGRP_ABORT_ON_APPROACH_FAIL') == '1'
+                     or approach.reason == 'approach_oscillation')):
             ok_reasons = ('arrived', 'settled', 'act_only')
             align_aborted = approach.align_reason in ('lost_target_abort',)
             if approach.reason not in ok_reasons or align_aborted:
@@ -244,6 +284,24 @@ class PickBrain:
                 self._act_drive_ticks += 1
                 if self._act_drive_ticks > drive_limit:
                     self.abort_reason = 'act_drive_limit'
+            # Opt-in: the same strafe direction more than N ticks in a row, or the cube sliding more than M px sideways
+            # from where ACT took over while the wheels were driving, means ACT is driving away from the cube.
+            lat_limit = int(os.environ.get('UGRP_ACT_MAX_LATERAL_RUN') or 0)
+            shift_limit = float(os.environ.get('UGRP_ACT_MAX_CUBE_SHIFT_PX') or 0.0)
+            lat = _lateral_sign(value['wheels'])
+            self._act_lat_run = (self._act_lat_run + 1) if (lat and lat == self._act_lat_sign) else (1 if lat else 0)
+            self._act_lat_sign = lat
+            if driving:
+                self._act_wheel_ticks += 1
+            if self.abort_reason is None and lat_limit > 0 and self._act_lat_run > lat_limit:
+                self.abort_reason = 'act_lateral_run'
+            if self.abort_reason is None and shift_limit > 0:
+                cx = _target_cx(jpeg, self.kind)
+                if cx is not None:
+                    if self._act_cx0 is None:
+                        self._act_cx0 = cx
+                    elif self._act_wheel_ticks >= 2 and abs(cx - self._act_cx0) > shift_limit:
+                        self.abort_reason = 'act_cube_shift'
             if self.abort_reason is None and lost_limit > 0:
                 gripper_open = int(value['pwm']['1']) >= ACT_GRIPPER_OPEN_PWM
                 # During stationary arm reach-down (s3 raises from 500 -> ~680, tilting the wrist camera up
@@ -287,7 +345,8 @@ class PickBrain:
             d_drive = approach.trace[-1]['d_est_m'] if approach.trace else None
             near_stop = d_drive is not None and abs(d_drive - self.D_STOP_M) <= 0.10
             if approach.reason in ('arrived', 'settled', 'act_only') or (approach.reason == 'handover_near_no_blob' and near_stop):
-                seq.rule = self.GraspTransitionRule()
+                # On a solo pickup, 15 stationary end-pose commands settle the lift before stopping.
+                seq.rule = self.GraspTransitionRule(hold_rows=15 if self._finish_on_lift else None)
                 self.rule_state.update(armed_at_handover=True, note='armed: approach %s' % approach.reason)
             else:
                 self.rule_state['note'] = 'off: approach %s' % approach.reason

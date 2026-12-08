@@ -482,6 +482,8 @@ TEST_PATTERNS = (
     "tests/test_pick_match*.py",
     "tests/test_replay_pick_match.py",
     "tests/test_masterpi_model_v3.py",
+    "tests/test_wheel_dynamics_dr.py",  # opt-in per-episode wheel randomization; fake world, no MuJoCo
+    "tests/test_real_camera_pulse_bench.py",  # short-pulse camera bench on a synthetic rig, no robot
     "tests/test_masterpi_drive_friction.py",
     "tests/test_masterpi_drive_friction_v2.py",
     "tests/test_masterpi_drive_friction_v3.py",

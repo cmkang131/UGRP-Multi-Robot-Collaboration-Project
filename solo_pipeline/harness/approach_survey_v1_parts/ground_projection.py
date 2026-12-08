@@ -3,6 +3,7 @@
 Adapted from ground_geometry_v4.py without rectangle fitting or half-depth.
 Assumes settled commanded joints, a level base and a flat floor. No sim inputs.
 """
+import json
 import math
 import os
 
@@ -17,14 +18,72 @@ D = np.array([-.0199819517209417, -.1707593617153504,
 TOOL_OFFSET = np.array([(407.5-283)*343/806/1000, 0.,
                         (831.5-765)*185/437/1000])
 PITCH_OFFSET_ENV = 'UGRP_CAMERA_PITCH_OFFSET_DEG'
+PITCH_TABLE_ENV = 'UGRP_CAMERA_PITCH_TABLE'
 _PITCH_OFFSET_DEG = None
+_PITCH_TABLE = None          # explicit override: list of (servo 3 PWM, servo 4 PWM, offset deg), or None
 
 
-def camera_pitch_offset_deg() -> float:
-    """Opt-in camera pitch offset in degrees (+ = actual camera pitched steeper downward than model).
+def parse_pitch_table(raw):
+    """Validate a posture pitch table: at least 2 rows [servo3_pwm, servo4_pwm, offset_deg], all finite.
 
-    Defaults to 0.0 when unset so simulator and existing callers remain unchanged.
+    The rows are the arm postures along the approach's descent, in order (far first). The offset of any posture is
+    interpolated on that polyline (see `pitch_table_offset`)."""
+    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+        raise ValueError('camera pitch table needs at least 2 rows [servo3_pwm, servo4_pwm, offset_deg]')
+    rows = []
+    for row in raw:
+        if not isinstance(row, (list, tuple)) or len(row) != 3:
+            raise ValueError('camera pitch table rows are [servo3_pwm, servo4_pwm, offset_deg]')
+        vals = []
+        for v in row:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise ValueError('camera pitch table values must be finite numbers')
+            vals.append(float(v))
+        rows.append(tuple(vals))
+    return rows
+
+
+def set_camera_pitch_table(table) -> None:
+    """Explicitly set (or clear with None) the posture pitch table. A set table overrides the scalar offset."""
+    global _PITCH_TABLE
+    _PITCH_TABLE = None if table is None else parse_pitch_table(table)
+
+
+def _active_pitch_table():
+    if _PITCH_TABLE is not None:
+        return _PITCH_TABLE
+    raw = os.environ.get(PITCH_TABLE_ENV)
+    if not raw:
+        return None
+    return parse_pitch_table(json.loads(raw))
+
+
+def pitch_table_offset(table, p3, p4) -> float:
+    """Offset (deg) at servo-3/servo-4 PWM (p3, p4): the closest point of the table polyline in (p3, p4) space, linear
+    between its two rows, clamped at the ends. The postures the approach uses all lie on that polyline (its tilt
+    schedule), so one number per row is enough; a posture off the line takes the value of its nearest point."""
+    q = (float(p3), float(p4))
+    best = None
+    for (a3, a4, ao), (b3, b4, bo) in zip(table, table[1:]):
+        dx, dy = b3 - a3, b4 - a4
+        den = dx * dx + dy * dy
+        t = 0.0 if den == 0 else max(0.0, min(1.0, ((q[0] - a3) * dx + (q[1] - a4) * dy) / den))
+        d2 = (q[0] - (a3 + t * dx)) ** 2 + (q[1] - (a4 + t * dy)) ** 2
+        if best is None or d2 < best[0]:
+            best = (d2, ao + t * (bo - ao))
+    return best[1]
+
+
+def camera_pitch_offset_deg(posture=None) -> float:
+    """Camera pitch offset in degrees (+ = actual camera pitched steeper downward than the model).
+
+    With a posture table set (opt-in) the offset depends on the arm posture (servo 3, servo 4); otherwise it is the
+    single opt-in number, 0.0 when unset, so the simulator and existing callers remain unchanged.
     """
+    if posture is not None:
+        table = _active_pitch_table()
+        if table is not None:
+            return pitch_table_offset(table, posture[3], posture[4])
     if _PITCH_OFFSET_DEG is not None:
         return _PITCH_OFFSET_DEG
     raw = os.environ.get(PITCH_OFFSET_ENV)
@@ -69,7 +128,7 @@ def camera_extrinsics(posture):
     origin = np.array([.0482+c*r, s*r,
                        .1277+.065*math.sin(shoulder)+.062*math.sin(shoulder+elbow)])
     origin = origin + TOOL_OFFSET[0]*ex + TOOL_OFFSET[2]*ez
-    a = math.radians(10.0 - camera_pitch_offset_deg())
+    a = math.radians(10.0 - camera_pitch_offset_deg(posture))
     return origin, np.array([-ey, math.sin(a)*ex-math.cos(a)*ez,
                               math.cos(a)*ex+math.sin(a)*ez])
 
