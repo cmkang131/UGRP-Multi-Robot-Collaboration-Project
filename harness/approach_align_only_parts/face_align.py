@@ -5,9 +5,59 @@ step(jpeg, command_time) -> command; done/reason/trace/pulses are public.
 Camera commands must have settled before construction. Call at 10 Hz.
 """
 import math
+import os
 from statistics import median
 
 from survey_observe import _validate_entry
+
+
+def _red_hsv_mask(img_bgr):
+    """Wood-floor-safe HSV red mask matching solo_pipeline approach_core._red_mask (opt-in via UGRP_RED_*)."""
+    import cv2
+    import numpy as np
+
+    hm = int(os.environ.get('UGRP_RED_HUE_MAX', '8'))
+    if not 0 <= hm <= 8:
+        raise ValueError(f'UGRP_RED_HUE_MAX must be in 0..8, got {hm!r}')
+    hmh = int(os.environ.get('UGRP_RED_HUE_MIN_HIGH') or 172)
+    if not 150 <= hmh <= 179:
+        raise ValueError(f'UGRP_RED_HUE_MIN_HIGH must be in 150..179, got {hmh!r}')
+    sm = int(os.environ.get('UGRP_RED_SAT_MIN') or 150)
+    if not 0 <= sm <= 255:
+        raise ValueError(f'UGRP_RED_SAT_MIN must be in 0..255, got {sm!r}')
+    vm = int(os.environ.get('UGRP_RED_V_MIN') or 90)
+    if not 0 <= vm <= 255:
+        raise ValueError(f'UGRP_RED_V_MIN must be in 0..255, got {vm!r}')
+    gv = int(os.environ.get('UGRP_RED_GLARE_V_MIN') or 256)
+    if not 180 <= gv <= 256:
+        raise ValueError(f'UGRP_RED_GLARE_V_MIN must be in 180..256, got {gv!r}')
+    gs = int(os.environ.get('UGRP_RED_GLARE_SAT_MIN') or 60)
+    if not 0 <= gs <= 255:
+        raise ValueError(f'UGRP_RED_GLARE_SAT_MIN must be in 0..255, got {gs!r}')
+
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    base = ((h <= hm) | (h >= hmh)) & (s > sm) & (v > vm)
+    if gv <= 255:
+        base = base | ((h >= hmh) & (s > gs) & (v >= gv))
+    return base
+
+
+def _cx_target_px() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_CX_TARGET') or 286.9)
+
+
+def _target_dist_m() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_TARGET_M') or 0.203)
+
+
+def _cx_tol_px() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_CX_TOL_PX') or 30.0)
+
+
+def _wide_edge_m() -> float:
+    raw = os.environ.get('UGRP_FACE_ALIGN_WIDE_EDGE_M')
+    return 0.039 if (raw is None or raw == '') else float(raw)
 
 
 def box_mask(r, g, b, kind):
@@ -59,16 +109,20 @@ def estimate(jpeg, kind, posture, previous=None):
     img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if img is None or img.shape != (480, 640, 3):
         raise ValueError('expected own 640x480 JPEG')
-    b, g, r = [img[:, :, i].astype(int) for i in range(3)]
-    m = box_mask(r, g, b, kind).astype(np.uint8)
+    if kind == 'red' and os.environ.get('UGRP_RED_HUE_MAX') is not None:
+        m = _red_hsv_mask(img).astype(np.uint8)
+    else:
+        b, g, r = [img[:, :, i].astype(int) for i in range(3)]
+        m = box_mask(r, g, b, kind).astype(np.uint8)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(m, 8)
     big = max(range(1, n), key=lambda k: stats[k, 4]) if n > 1 else None
     hint = None
     if big is not None and stats[big, 4] > 150:
         hx, hy, hw, hh = (int(stats[big, i]) for i in range(4))
         hint = {'cx': float(cents[big, 0]), 'x0': hx, 'y0': hy, 'x1': hx + hw, 'y1': hy + hh}
+    cx_ref = _cx_target_px()
     candidates = [k for k in range(1, n) if stats[k, 4] > 300
-                  and abs(cents[k, 0] - 286.9) < 120]
+                  and abs(cents[k, 0] - cx_ref) < 120]
     if previous is not None:
         near = [k for k in candidates if math.dist(cents[k], previous) < 80]
         # Use the 80 px gate to disambiguate multiple central candidates, but do not drop a
@@ -247,7 +301,9 @@ class FaceAligner:
                     self.bad_batches = 0
                     self.consecutive_recover_reverse = 0
                     self.consecutive_recover_fwd = 0
-                    cx = median(v['cx'] for v in valid)-286.9
+                    cx_ref = _cx_target_px()
+                    target_m = _target_dist_m()
+                    cx = median(v['cx'] for v in valid) - cx_ref
                     distance = median(v['contact_x_m'] for v in valid)
                     area = median(v['area'] for v in valid)
                     row['aggregate'] = {'yaw_rad': mean, 'cx_error_px': cx,
@@ -283,7 +339,7 @@ class FaceAligner:
                                     self.min_turn_step_px = max(self.min_turn_step_px, abs(change))
                         elif mode0 == 'lat' and before * measure['lat'] < 0:
                             self.duration['lat'] = max(.05, self.duration['lat'] - .025)
-                        elif mode0 == 'fwd' and (before - .203) * (distance - .203) < 0:
+                        elif mode0 == 'fwd' and (before - target_m) * (distance - target_m) < 0:
                             self.duration['fwd'] = max(.05, self.duration['fwd'] - .025)
                         self.last = None
                     # Order: keep the box in view, orbit to the face, centre, then fix the range.
@@ -330,20 +386,25 @@ class FaceAligner:
                             self.strafe_center_used += 1
                         else:
                             pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
-                    elif distance < .196 or distance > .210:
-                        pulse = ('fwd', math.copysign(1, distance-.203), self.duration['fwd'])
+                    elif _cx_tol_px() < 30.0 and _cx_tol_px() < abs(cx) <= 30.0 and self.strafe_center_used < 6:
+                        pulse = ('lat', -math.copysign(1, cx), .075 if abs(cx) > 18 else .06)
+                        center_strafe = True
+                        self.strafe_center_used += 1
+                    elif distance < (target_m - .007) or distance > (target_m + .007):
+                        pulse = ('fwd', math.copysign(1, distance - target_m), self.duration['fwd'])
                         self.turn_osc_at_min, self.strafe_center_used = 0, 0
                     else:
                         width = median(self.long_edges) if len(self.long_edges) >= 3 else None
                         row['face_check'] = {'long_edge_m': width, 'samples': len(self.long_edges)}
-                        if width is not None and width < .039 and not self.quarter_used:
+                        wide_thresh = _wide_edge_m()
+                        if wide_thresh > 0.0 and width is not None and width < wide_thresh and not self.quarter_used:
                             self.quarter_used, self.force, self.force_prev = True, 1, mean
                             self.face = 'narrow_seen'
                             self.turn_osc_at_min, self.strafe_center_used = 0, 0
                             pulse = ('lat', 1.0, self.duration['lat'])
                         else:
                             self.face = ('unverified' if width is None else
-                                         'wide' if width >= .039 else 'narrow_after_quarter')
+                                         'wide' if width >= wide_thresh else 'narrow_after_quarter')
                             self.done, self.reason = True, 'aligned_' + self.face + '_face'
                     if pulse:
                         if not center_strafe:
