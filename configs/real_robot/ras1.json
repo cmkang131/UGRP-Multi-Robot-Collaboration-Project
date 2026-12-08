@@ -12,7 +12,7 @@
       "rotate_extrap_deg": 4.43
     },
     "camera_lens": "ras1-lens.json (stock K fx=619.52 fy=622.17 cx=287.69 cy=218.70, opencv_fisheye D)",
-    "near_pitch_fix_20261208": "T04 calibrated on ras1 (2026-12-08): servos.4.offset_pwm=-100 extends elbow outward +1.8cm at cube mid-height (physically verified grip+lift at 18.3cm golden station). camera_pitch_table shifted -7.0 deg ([500,2500,-7.5]) so stock FaceAligner target 0.203m parks ras1 dead-on at the verified 18.3cm grasp station with UGRP_SEG5_SIM_RIM=1 + wood-floor HSV mask."
+    "near_pitch_fix_20261208": "T04 calibrated on ras1 (2026-12-08): servos.4.offset_pwm=-100 extends elbow outward +1.8cm at cube mid-height (physically verified grip+lift at 18.3cm golden station). camera_pitch_table NEAR posture [500,2500,-9.8] verified in full autonomous physical red-cube pick+lift (ras1_pick_06: finished=true, act_drive_ticks=0, rigid-hold verified) with UGRP_SEG5_SIM_RIM=1 + wood-floor HSV mask."
   },
   "wheels": {
     "front_left": {
@@ -187,7 +187,7 @@
       [
         500,
         2500,
-        -7.5
+        -9.8
       ]
     ],
     "approach_posture_commit": true,

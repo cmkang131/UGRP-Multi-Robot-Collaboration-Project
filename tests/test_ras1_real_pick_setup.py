@@ -86,7 +86,7 @@ def test_ras1_json_loads_validates_and_applies_servo_offset_and_vision_env():
     assert env['UGRP_APPROACH_POSTURE_COMMIT'] == '1'
     assert env['UGRP_APPROACH_OSC_WATCHDOG'] == '1'
     table = json.loads(env['UGRP_CAMERA_PITCH_TABLE'])
-    assert len(table) == 8 and table[-1] == [500.0, 2500.0, -7.5]
+    assert len(table) == 8 and table[-1] == [500.0, 2500.0, -9.8]
 
 
 # ---- 2. Wood-floor-safe HSV red mask in face_align.py (with sim parity default-off) ---------------------------
