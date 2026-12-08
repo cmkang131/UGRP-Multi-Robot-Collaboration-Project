@@ -76,13 +76,13 @@ def test_ras1_json_loads_validates_and_applies_servo_offset_and_vision_env():
 
     env = adapter.vision_env()
     assert adapter.vision.red_sat_min == 150
-    assert adapter.vision.red_glare_sat_min == 55
+    assert adapter.vision.red_glare_sat_min == 35
     assert adapter.vision.skip_face_align is False
     assert env['UGRP_RED_HUE_MAX'] == '0'
     assert env['UGRP_RED_HUE_MIN_HIGH'] == '158'
     assert env.get('UGRP_RED_SAT_MIN', '150') == '150'
     assert env['UGRP_RED_V_MIN'] == '150'
-    assert env['UGRP_RED_GLARE_SAT_MIN'] == '55'
+    assert env['UGRP_RED_GLARE_SAT_MIN'] == '35'
     assert env.get('UGRP_SKIP_FACE_ALIGN') != '1'
     assert env['UGRP_DARK_V_MAX'] == '0'
     assert env['UGRP_FACE_ALIGN_WIDE_EDGE_M'] == '0.0'

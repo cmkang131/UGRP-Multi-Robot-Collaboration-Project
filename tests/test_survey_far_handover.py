@@ -324,3 +324,42 @@ def test_pick_brain_aborts_on_quality_exhausted_when_survey_far_handover_enabled
         assert src == 'abort'
         assert brain.abort_reason == 'approach_failed:quality_exhausted'
         assert cmd['wheels'] == [0.0] * 4
+
+
+def test_face_align_batch_spread_scales_with_yaw_tol_and_stays_3deg_by_default(monkeypatch):
+    import math
+    with _isolated_survey_modules() as mods:
+        fa = mods['face_align']
+        ac = mods['approach_core']
+        entry = {'kind': 'red', 'x': 0.20, 'y': 0.0, 'bearing_rad': 0.0, 'distance_m': 0.20, 'observations': 2, 'dispersion': 0.0}
+        posture = {1: 2000, 3: 500, 4: 2500, 5: 1320, 6: 1500}
+        # Three stationary flat-face samples with +-4.5 deg jitter around +1 deg (spread ~4.5 deg):
+        # Rejected under default 4.0 deg yaw_tol (spread tol = 3.0 deg), accepted under 10.0 deg (spread tol = 7.0 deg).
+        yaws_deg = [5.5, -3.5, 1.0]
+
+        def _run(yaw_tol_env):
+            if yaw_tol_env is None:
+                monkeypatch.delenv('UGRP_FACE_ALIGN_YAW_TOL_DEG', raising=False)
+            else:
+                monkeypatch.setenv('UGRP_FACE_ALIGN_YAW_TOL_DEG', yaw_tol_env)
+            idx = {'i': 0}
+            def fake_est(*a, **kw):
+                y = yaws_deg[idx['i'] % len(yaws_deg)]
+                idx['i'] += 1
+                return {
+                    'valid': True, 'yaw_rad': math.radians(y), 'two_edges': False,
+                    'lengths_m': [0.031, 0.010], 'residual_m': 0.002, 'long_edge_m': None,
+                    'contact_x_m': 0.203, 'contact_y_m': 0.0, 'cx': 287.0, 'cy': 320.0,
+                    'area': 9000, 'face_type': 'see FaceAligner.face',
+                }
+            monkeypatch.setattr(fa, 'estimate', fake_est)
+            aligner = fa.FaceAligner(ac, c, [entry], 0, posture)
+            aligner.rest = 0
+            for k in range(3):
+                aligner.step(b'fake-jpg', 0.1 * k)
+            return aligner
+
+        a_default = _run(None)
+        assert a_default.bad_batches == 1 and not a_default.done
+        a_real = _run('10.0')
+        assert a_real.bad_batches == 0 and a_real.done is True and a_real.reason == 'aligned_unverified_face'

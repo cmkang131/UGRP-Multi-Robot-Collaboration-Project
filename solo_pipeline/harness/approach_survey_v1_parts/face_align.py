@@ -164,12 +164,24 @@ def estimate(jpeg, kind, posture, previous=None):
         if best is None or cost < best[0]:
             best = cost, d1, r1, l1, d2, r2, l2
     cost, d1, r1, l1, d2, r2, l2 = best
+    pitch_table = bool(os.environ.get('UGRP_CAMERA_PITCH_TABLE'))
     two = r0*len(hits) >= 1.6*cost + 1e-4*len(hits)
-    d, residual, length = ((d1, r1, l1) if l1 >= l2 else (d2, r2, l2)) if two else (d0, r0, l0)
+    # On pitch-table shifted real 30 mm cubes, do not split a flat front face (l0 < 36 mm, r0 <= 5.5 mm)
+    # into noisy collinear sub-segments, and pick the crisper edge on true corners to avoid l1~l2 yaw flips.
+    if pitch_table and two and r0 <= .0055 and l0 < .036:
+        two = False
+    if two:
+        if pitch_table and min(l1, l2) >= .012:
+            d, residual, length = (d1, r1, l1) if r1 <= r2 else (d2, r2, l2)
+        else:
+            d, residual, length = (d1, r1, l1) if l1 >= l2 else (d2, r2, l2)
+    else:
+        d, residual, length = d0, r0, l0
     orthogonal = abs(float(d1 @ d2)) < _ortho_max()
     # 2x was too strict: 39 mm against 21 mm was rejected for ever while the robot stood still (90820).
     dominant = max(l1, l2) >= 1.4 * min(l1, l2)
-    if length < .018 or residual > .004 or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
+    res_cap = .006 if (pitch_table and not two) else .004
+    if length < .018 or residual > res_cap or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
         return {'valid': False, 'hint': hint, 'reject': 'edge_quality', 'lengths_m': [l1, l2], 'residual_m': residual}
     contact = (np.median(hits[:3], axis=0)+np.median(hits[-3:], axis=0))/2
     return {'valid': True, 'yaw_rad': wrap90(math.atan2(d[1], d[0])-math.pi/2),
@@ -254,7 +266,8 @@ class FaceAligner:
                 self.samples = []
                 mean = math.atan2(sum(math.sin(4*v['yaw_rad']) for v in valid),
                                   sum(math.cos(4*v['yaw_rad']) for v in valid))/4 if valid else 0
-                stable = len(valid) >= 2 and max(abs(wrap90(v['yaw_rad']-mean)) for v in valid) < math.radians(3)
+                spread_tol_deg = max(3.0, 0.7 * _yaw_tol_deg())
+                stable = len(valid) >= 2 and max(abs(wrap90(v['yaw_rad']-mean)) for v in valid) < math.radians(spread_tol_deg)
                 recovered = False
                 if not valid and self.recover_budget > 0:
                     # Nothing usable in view: bring the box back with own commands only.

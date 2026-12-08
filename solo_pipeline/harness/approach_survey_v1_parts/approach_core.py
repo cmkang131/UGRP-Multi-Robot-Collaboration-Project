@@ -1080,6 +1080,7 @@ class ApproachServo:
                             if self.posture[3] > 520:
                                 # Bottom-clipped while still tilted up: switch down to NEAR posture instead of backing up.
                                 self._near_posture = posture_for(D_STOP_M)
+                                self._contact_near = True
                                 self.posture = dict(self._near_posture)
                                 self.clip_hold = 0
                             else:
