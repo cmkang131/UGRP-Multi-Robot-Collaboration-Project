@@ -7,7 +7,7 @@ The v7 world needs MuJoCo, which is not installed on the Oracle host. This modul
 (``experiments/2026-11-19-sim2real-dr/sim_pulse_reference.jsonl``), and runs the real sampler and
 the real per-wheel gain/leak/deadband/dead-time arithmetic of ``sim.wheel_dynamics_dr`` through it:
 
-    displacement_k = S_k * mode_k * max(0, T - tau_k - dead_time)        (k = forward, lateral, yaw)
+    displacement_k = S_k * mode_k * max(0, T + pulse_stretch - tau_k - dead_time)  (k = forward, lateral, yaw)
 
 where ``mode_k`` is the mixed wheel torque (after relay, gains, leak) projected on the body mode
 and ``S_k, tau_k`` are fitted per motion on the 0.10 s and 0.15 s rows at wheel value 0.35.
@@ -70,13 +70,14 @@ def surrogate_pulse(params: WheelDRParams | None, motion: str, duration_s: float
     start = START_NOMINAL if params is None else params.start_fraction
     gains = np.ones(4) if params is None else params.wheel_gains(motion)
     dead = 0.0 if params is None else params.dead_time_s
+    stretch = 0.0 if params is None else params.pulse_stretch_s
     level = (value - KINETIC_FRACTION) if value > start else 0.0
     wheel = direction * _MOTION_PATTERN[motion] * level * gains
     out = []
     for axis, key in zip(_MODE_AXES, ('drive', 'strafe', 'rotate')):
         mode = float(np.dot(axis, wheel)) / 4.0
         c = cal[key]
-        out.append(c['S'] * mode * max(0.0, duration_s - c['tau_s'] - dead))
+        out.append(c['S'] * mode * max(0.0, duration_s + stretch - c['tau_s'] - dead))
     return {'forward_mm': out[0], 'lateral_mm': out[1], 'dyaw_rad': out[2]}
 
 

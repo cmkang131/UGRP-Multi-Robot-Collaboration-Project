@@ -1,11 +1,11 @@
-import sys, json, importlib.util
+import os, sys, json, importlib.util
 from pathlib import Path
 import numpy as np
-T = Path('/home/ubuntu/projects/ugrp/sim2real-work/wt/wheel-dr-prep')
+T = Path(__file__).resolve().parents[3]
 def load(name, rel):
     s = importlib.util.spec_from_file_location(name, T/rel); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
 gp = load('gp', 'solo_pipeline/harness/approach_survey_v1_parts/ground_projection.py')
-R = Path('/home/ubuntu/projects/ugrp/sim2real-work/runs')
+R = Path(os.environ.get('UGRP_RUNS_DIR', 'runs'))
 TOTAL = json.loads(sys.argv[1])        # [[p3,p4,total_deg],...]
 gp.set_camera_pitch_table(TOTAL)
 def est(rec):

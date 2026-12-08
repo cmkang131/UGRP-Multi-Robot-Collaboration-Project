@@ -1,0 +1,204 @@
+{
+  "schema": "ugrp.wheel_dr_ranges.v1",
+  "robot": "ras2+ugrp1",
+  "status": "MEASURED (2026-12-05): forward/back, strafe, rotate, cross-axis leaks, and pulse onset/stretch derived from ras2 run4 red-parquet short-pulse bench (0.03-0.10 s, n=262), ras2 strafe probe/train (n=28 pulses), ras2 T03 white-desk bench (n=68), and ugrp1 T03 white-desk bench (n=84), calibrated against sim_pulse_reference.jsonl (v7, value 0.35). Assumes fixed stop-first executor (real_robot/executor.py, excluding pre-fix pick-08 25-90 ms servo-blocking stretch). Deadband [0.30, 0.34] remains bracketed around v7 nominal 0.325 (sub-35 breakaway not swept in run4).",
+  "ranges": {
+    "gain_drive": {
+      "lo": 0.75,
+      "hi": 1.5,
+      "basis": "Sim nominal @0.35 (sim_pulse_reference.jsonl): slope 163.9 mm/s, tau 31.1 ms, 0.10 s = 11.29 mm (sd 0.76, n=9). Measured: ras2 run4 exec (speed 38, red parquet, rx_mm, n=40) slope 184.4 mm/s (1.125x), tau 19.4 ms, 0.10 s = 15.18 mm (sd 0.88, 1.345x); ras2 run4 uni40 slope 170.9 mm/s (1.042x), 0.10 s = 15.50 mm; ras2 T03 white desk interp speed 37.7 = 11.78 mm (1.04x), speed 35 = 9.27 mm (0.82x); ras2 deployed pulse_scale=0.77 = 10.65-10.84 mm (0.94-0.96x); ugrp1 T03 speed 35 = 15.50 mm (1.373x), speed 40 slope 257.8 mm/s. With pulse_stretch_s capturing the ~12 ms onset lead, [0.75, 1.50] covers deployed scaled (0.85-0.96x), sim nominal (1.0x), and unscaled ras2/ugrp1 (1.04-1.37x) with +-20% camera forward-scale margin."
+    },
+    "gain_strafe": {
+      "lo": 0.6,
+      "hi": 1.45,
+      "basis": "Sim nominal @0.35 (sim_pulse_reference.jsonl): slope 163.8 mm/s, tau 29.1 ms, 0.10 s = 11.61 mm (sd 0.83, n=9). Measured: ras2 strafe_pairs.json + strafe_train.json (servos still, near contact projection, Pi scale 0.70, n=28 pulses): 0.10 s cmd (t_eff 0.070 s) left 9.66+-0.35 mm / right 8.17+-0.22 mm (mean 8.92 mm = 0.77x sim 0.10 s); 0.04 s cmd (t_eff 0.028 s) left 2.19+-0.43 / right 1.54+-0.28 mm; 6x0.042 s train (t_eff 0.0294 s) left 1.79 / right 1.98 mm/pulse. Pooled linear fit vs t_eff: 169.9 mm/s (1.037x sim slope; left 184.4 = 1.13x, right 155.4 = 0.95x), t0 = 17.6 ms, unscaled 0.10 s = 14.01 mm (1.21x; left 15.18 = 1.31x, right 12.83 = 1.10x). Corroborated by ras2 run4 exec 0.10 s (dy 15.87 mm with yaw*x, rigid ry 9.66 mm) and ugrp1 T03 weak left strafe (~0.60x). [0.60, 1.45] spans scaled/asymmetric right strafe and unscaled left strafe + ~10% margin."
+    },
+    "gain_rotate": {
+      "lo": 0.65,
+      "hi": 1.75,
+      "basis": "Sim nominal @0.35 (sim_pulse_reference.jsonl): slope 1.509 rad/s, tau 40.0 ms, 0.10 s = 0.0905 rad (sd 0.0011, n=9). Parallax-free measured rotation (base-origin polar angle from raw_observations.jsonl / T03 contact_m, corroborated by rigid ryaw): ras2 run4 exec (speed 38, n=33) slope 1.529 rad/s (1.013x sim slope), t0 = 22.0 ms (18.0 ms earlier than sim), 0.04 s = 0.0240 rad, 0.06 s = 0.0546 rad, 0.10 s = 0.1255 rad (1.39x; rigid ryaw 0.1133 = 1.25x); ras2 run4 uni40 (n=36) 0.10 s = 0.1378 rad (1.52x; ryaw 0.1479 = 1.63x); ras2 T03 speed 40 polar = 0.1335 rad (1.48x); ugrp1 T03 speed 40 polar = 0.137 rad (1.51x); ras2 deployed pulse_scale=0.68 pred = 0.0703 rad (0.78x). Replaces parallax-inflated [1.0, 3.0] FA-8 placeholder with [0.65, 1.75] covering scaled 0.68x through unscaled 1.52-1.63x + margin."
+    },
+    "leak_lateral": {
+      "lo": -0.18,
+      "hi": 0.18,
+      "basis": "Measured drive->lateral leak (dy/dx) at 0.10 s: ras2 run4 exec forward = -0.144 (n=5, range -0.258..-0.016), uni40 forward = -0.084; ugrp1 T03 speed 35 forward = -0.135 (n=6, range -0.181..-0.105), backward = -0.122 (before wheel trim; post-trim straight_trim_sweep -2..-10 mm/run). Same parameter couples strafe->forward (ras2 run4 exec 0.10 s left rx/|dy| = -0.120, uni40 -0.077/+0.113; strafe_pairs 0.10 s left mean -0.122). Symmetric +-0.18 because sign is robot/trim specific and keeps +-0.14 targets inside the central 95% (around 10th/90th pct)."
+    },
+    "leak_yaw": {
+      "lo": -0.1,
+      "hi": 0.1,
+      "basis": "Mismatch coefficient (yaw command per forward command, NOT rad). Measured drive->yaw at 0.10 s: ras2 run4 exec forward polar_yaw = -0.0051 rad (bwd +0.0023 rad, rigid ryaw -0.0063 rad); ras2 run4 uni40 = -0.0068 rad; ras2 T03 speed 35/40 = +0.0008/+0.0049 rad; ugrp1 T03 speed 35 polar_yaw = -0.0117 rad (after subtracting -2.12 mm / 260 mm lateral shift, ~-0.0035 rad pure yaw). Dividing 0.005-0.010 rad by nominal sim 0.10 s rotation (~0.11 rad with onset lead) gives |mY| ~ 0.04-0.09; symmetric +-0.10 covers both robots."
+    },
+    "leak_strafe_yaw": {
+      "lo": -0.22,
+      "hi": 0.22,
+      "basis": "Mismatch coefficient (yaw command per strafe command). Measured pure strafe->yaw from rigid-solve ryaw (isolating rotation from lateral translation) in ras2 run4 at 0.10 s: exec median +0.0184+-0.0171 rad (n=10; left +0.0254, right +0.0096); uni40 median +0.0249+-0.0225 rad (n=10; left +0.0384, right -0.0172). Dividing 0.018-0.025 rad by ~0.11 rad nominal rotation yields |mD| ~ 0.16-0.23. Symmetric +-0.22 keeps |mL|+|mY|+|mD| = 0.50 <= 0.90 MAX_LEAK_SUM."
+    },
+    "deadband_start_fraction": {
+      "lo": 0.3,
+      "hi": 0.34,
+      "basis": "Sim v7 nominal start_fraction = 0.325 (sim_pulse_reference.jsonl: <=0.32 moves 0.01-0.02 mm, 0.33 moves 10.95 mm). Real configs (ras2_pick_20261205.json, ugrp1.json) enforce sim_no_motion_max = 0.32 and BOARD_MIN_ABS_SPEED = 35; speeds 35/38/40 all moved cleanly in T03/run4 (sub-35 breakaway not swept in run4). Upper bound 0.34 ensures teacher/snap35_v1 command 0.35 always clears deadband."
+    },
+    "dead_time_s": {
+      "lo": 0.0,
+      "hi": 0.005,
+      "basis": "Added onset delay on top of sim v7 intrinsic lag (31.1 ms drive, 29.1 ms strafe, 40.0 ms rotate). Real ras2/ugrp1 onset is 10-19 ms EARLIER than sim (19.4 ms drive, 17.6 ms strafe, 22.0 ms rotate), so systematic added delay points the wrong way. Capped at 0.005 s (1 tick at 200 Hz) to model I2C per-motor pacing jitter (motor_gap_s = 5 ms in real_robot/executor.py)."
+    },
+    "pulse_stretch_s": {
+      "lo": 0.006,
+      "hi": 0.022,
+      "basis": "Tail hold after command off, combining two measured effects: (1) real-vs-sim onset lead tau_sim - tau_real = +11.7 ms drive (run4 exec 31.1-19.4 ms; +19.4 ms uni40; +9.6 ms ugrp1 T03), +11.5 ms strafe (strafe_pairs+train 29.1-17.6 ms), +18.0 ms rotate (run4 exec 40.0-22.0 ms); (2) clean executor pulse-end jitter measured_pulse_s - cmd in run4 (n=240 pair / 960 wheel pulses, servos still): med +0.41 ms, p90 +0.57 ms, max +1.85 ms. Net lead (pulse_stretch_s - dead_time_s) spans [+1, +22] ms (median +11.5 ms), allowing short 0.03-0.06 s pulses to match real steps. Excludes the pre-fix pick-08 servo-blocking late_s bug (25-90 ms, p90 58 ms), fixed in real_robot/executor.py."
+    }
+  },
+  "targets": [
+    {
+      "id": "ras2_drive_exec_0.03s",
+      "motion": "drive",
+      "pulse_s": 0.03,
+      "quantity": "forward_mm",
+      "value": 2.33,
+      "band": 0.5,
+      "suspect": false,
+      "source": "ras2 run4 exec drive (speed 38 = policy 0.35), rx_mm median of 10 sign-corrected pulses (sd 0.83 mm); experiments/sim2real-20261205-T03b-ras2/run4_ras2_red_parquet/bench_short_pulse.csv."
+    },
+    {
+      "id": "ras2_drive_exec_0.04s",
+      "motion": "drive",
+      "pulse_s": 0.04,
+      "quantity": "forward_mm",
+      "value": 3.75,
+      "band": 0.75,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm median of 10 sign-corrected pulses (sd 0.34 mm); bench_short_pulse.csv."
+    },
+    {
+      "id": "ras2_drive_exec_0.06s",
+      "motion": "drive",
+      "pulse_s": 0.06,
+      "quantity": "forward_mm",
+      "value": 6.9,
+      "band": 1.38,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm median of 10 sign-corrected pulses (sd 0.88 mm); bench_short_pulse.csv."
+    },
+    {
+      "id": "ras2_drive_exec_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "forward_mm",
+      "value": 15.18,
+      "band": 3.04,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm median of 10 sign-corrected pulses (sd 0.88 mm); +-20% band for camera forward scale; bench_short_pulse.csv."
+    },
+    {
+      "id": "ugrp1_drive_spd35_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "forward_mm",
+      "value": 15.5,
+      "band": 1.5,
+      "suspect": false,
+      "source": "ugrp1 T03 white-desk forward speed 35 (minimum legal speed), 0.10 s, median 15.50 mm (sd 0.72, n=6); configs/real_robot/ugrp1.json."
+    },
+    {
+      "id": "ras2_strafe_probe_eff0.028s",
+      "motion": "strafe",
+      "pulse_s": 0.028,
+      "quantity": "lateral_mm",
+      "value": 1.87,
+      "band": 0.5,
+      "suspect": false,
+      "source": "ras2 strafe_pairs.json cmd 0.04 s x Pi scale 0.70 (t_eff 0.028 s), pooled mean of 5 left (2.19+-0.43 mm) and 5 right (1.54+-0.28 mm) pulses."
+    },
+    {
+      "id": "ras2_strafe_probe_eff0.070s",
+      "motion": "strafe",
+      "pulse_s": 0.07,
+      "quantity": "lateral_mm",
+      "value": 8.92,
+      "band": 1.5,
+      "suspect": false,
+      "source": "ras2 strafe_pairs.json cmd 0.10 s x Pi scale 0.70 (t_eff 0.070 s), pooled mean of 5 left (9.66+-0.35 mm) and 5 right (8.17+-0.22 mm) pulses."
+    },
+    {
+      "id": "ras2_strafe_unscaled_0.10s",
+      "motion": "strafe",
+      "pulse_s": 0.1,
+      "quantity": "lateral_mm",
+      "value": 14.01,
+      "band": 2.0,
+      "suspect": false,
+      "source": "ras2 strafe_pairs.json + strafe_train.json pooled linear fit (169.9 mm/s * (t_eff - 0.0176 s)) evaluated at unscaled t_eff = 0.10 s (left 15.18, right 12.83 mm); corroborated by run4 exec 0.10 s (dy 15.87 / ry 9.66 mm)."
+    },
+    {
+      "id": "ras2_rotate_exec_0.04s",
+      "motion": "rotate",
+      "pulse_s": 0.04,
+      "quantity": "dyaw_rad",
+      "value": 0.024,
+      "band": 0.006,
+      "suspect": false,
+      "source": "ras2 run4 exec rotate (speed 38), base-origin polar yaw from raw_observations.jsonl, median of 10 sign-corrected pulses (sd 0.0046 rad; rigid ryaw 0.0261 rad)."
+    },
+    {
+      "id": "ras2_rotate_exec_0.06s",
+      "motion": "rotate",
+      "pulse_s": 0.06,
+      "quantity": "dyaw_rad",
+      "value": 0.0546,
+      "band": 0.011,
+      "suspect": false,
+      "source": "ras2 run4 exec rotate, base-origin polar yaw from raw_observations.jsonl, median of 10 sign-corrected pulses (sd 0.0052 rad; rigid ryaw 0.0584 rad)."
+    },
+    {
+      "id": "ras2_rotate_exec_0.10s",
+      "motion": "rotate",
+      "pulse_s": 0.1,
+      "quantity": "dyaw_rad",
+      "value": 0.1255,
+      "band": 0.02,
+      "suspect": false,
+      "source": "ras2 run4 exec rotate, base-origin polar yaw from raw_observations.jsonl, median of 3 sign-corrected pulses (sd 0.0054 rad; linear fit 0.1192 rad; rigid ryaw 0.1133 rad)."
+    },
+    {
+      "id": "ugrp1_rotate_polar_0.10s",
+      "motion": "rotate",
+      "pulse_s": 0.1,
+      "quantity": "dyaw_rad",
+      "value": 0.137,
+      "band": 0.015,
+      "suspect": false,
+      "source": "ugrp1 T03 speed 40 0.10 s base-origin polar angle (0.130-0.142 rad, n=6); matches ras2 run4 uni40 polar_yaw 0.1378 rad (n=6) and ras2 T03 speed 40 polar 0.1335 rad (n=6)."
+    },
+    {
+      "id": "ras2_drive_lateral_leak_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "lateral_ratio",
+      "value": -0.144,
+      "band": 0.05,
+      "suspect": false,
+      "source": "ras2 run4 exec forward 0.10 s median dy/rx = -0.144 (n=5; matches ugrp1 T03 speed 35 forward -0.135, n=6). Note single contact point may mix minor yaw*x."
+    },
+    {
+      "id": "ras2_drive_yaw_leak_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "dyaw_rad",
+      "value": -0.0051,
+      "band": 0.005,
+      "suspect": false,
+      "source": "ras2 run4 exec forward 0.10 s median polar_yaw = -0.0051 rad (n=5; rigid ryaw -0.0063 rad)."
+    },
+    {
+      "id": "ras2_strafe_yaw_leak_0.10s",
+      "motion": "strafe",
+      "pulse_s": 0.1,
+      "quantity": "dyaw_rad",
+      "value": 0.0184,
+      "band": 0.01,
+      "suspect": false,
+      "source": "ras2 run4 exec strafe 0.10 s sign-corrected median rigid ryaw = +0.0184 rad (sd 0.0171, n=10; uni40 +0.0249 rad)."
+    }
+  ]
+}

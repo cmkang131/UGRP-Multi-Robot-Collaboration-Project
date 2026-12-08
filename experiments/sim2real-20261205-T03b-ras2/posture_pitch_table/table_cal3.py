@@ -3,7 +3,7 @@ Truth: far posture (offset 14, tape-checked) for positions visible there; odomet
 import sys, json, math, time, os, importlib.util
 from pathlib import Path
 import numpy as np
-T = Path('/home/ubuntu/projects/ugrp/sim2real-work/wt/wheel-dr-prep')
+T = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(T)); sys.path.insert(0, str(T / 'solo_pipeline'))
 os.environ.update({'UGRP_APPROACH_CONTACT_TARGET_M':'0.17','UGRP_RED_HUE_MAX':'0','UGRP_RED_HUE_MIN_HIGH':'158','UGRP_RED_SAT_MIN':'185','UGRP_RED_V_MIN':'150','UGRP_RED_GLARE_V_MIN':'240','UGRP_RED_GLARE_SAT_MIN':'24'})
 from real_robot.server import RobotLink
