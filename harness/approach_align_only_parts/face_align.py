@@ -60,6 +60,10 @@ def _wide_edge_m() -> float:
     return 0.039 if (raw is None or raw == '') else float(raw)
 
 
+def _yaw_tol_deg() -> float:
+    return float(os.environ.get('UGRP_FACE_ALIGN_YAW_TOL_DEG') or 4.0)
+
+
 def box_mask(r, g, b, kind):
     """COPY of harness/approach_survey_v1_parts/face_align.py with ONE change, this colour rule (p5, 2026-12-05).
     red: unchanged. cyan: the simulated cyan box renders as about (68, 209, 226) (blue only 17 above green), so the
@@ -377,7 +381,7 @@ class FaceAligner:
                             self.strafe_center_used += 1
                         else:
                             pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
-                    elif abs(mean) > math.radians(4):
+                    elif abs(mean) > math.radians(_yaw_tol_deg()):
                         pulse = ('lat', -math.copysign(1, mean), self.duration['lat'])
                     elif abs(cx) > 30 and not (turn_stalled and self.strafe_center_used >= 2 and abs(cx) <= min_turn_tol):
                         if turn_stalled and self.strafe_center_used < 2:

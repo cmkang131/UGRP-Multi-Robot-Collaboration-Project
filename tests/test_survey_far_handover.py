@@ -220,3 +220,17 @@ def test_solo_pipeline_face_align_pure_hsv_glare_wood_and_env_knobs(monkeypatch)
         assert fa._turn_step_down(0.050) == pytest.approx(0.035)
         assert fa._turn_step_down(0.035) == pytest.approx(0.025)
         assert fa._turn_step_down(0.025) == pytest.approx(0.020)
+
+
+def test_align_only_face_align_honors_yaw_tol_deg_env(monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        'align_only_face_align_check',
+        str(ROOT / 'harness' / 'approach_align_only_parts' / 'face_align.py'),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    with _isolated_survey_modules():
+        spec.loader.exec_module(mod)
+        monkeypatch.delenv('UGRP_FACE_ALIGN_YAW_TOL_DEG', raising=False)
+        assert mod._yaw_tol_deg() == pytest.approx(4.0)
+        monkeypatch.setenv('UGRP_FACE_ALIGN_YAW_TOL_DEG', '10.0')
+        assert mod._yaw_tol_deg() == pytest.approx(10.0)
