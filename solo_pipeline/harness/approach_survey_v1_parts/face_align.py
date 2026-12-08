@@ -63,6 +63,15 @@ def _yaw_tol_deg() -> float:
     return float(os.environ.get('UGRP_FACE_ALIGN_YAW_TOL_DEG') or 4.0)
 
 
+def _ortho_max() -> float:
+    raw = os.environ.get('UGRP_FACE_ALIGN_ORTHO_MAX')
+    if raw:
+        return float(raw)
+    # Pitch-table shifted real-robot ground projections stretch depth vs lateral, shearing a
+    # true 90-deg cube corner at 15-45 deg yaw up to |d1@d2| ~ 0.69. Keep 0.35 default for sim.
+    return 0.75 if os.environ.get('UGRP_CAMERA_PITCH_TABLE') else 0.35
+
+
 def box_mask(r, g, b, kind):
     """Colour mask for red/cyan targets (sim cyan + legacy real deep-blue unioned for cyan)."""
     import numpy as np
@@ -157,7 +166,7 @@ def estimate(jpeg, kind, posture, previous=None):
     cost, d1, r1, l1, d2, r2, l2 = best
     two = r0*len(hits) >= 1.6*cost + 1e-4*len(hits)
     d, residual, length = ((d1, r1, l1) if l1 >= l2 else (d2, r2, l2)) if two else (d0, r0, l0)
-    orthogonal = abs(float(d1 @ d2)) < .35
+    orthogonal = abs(float(d1 @ d2)) < _ortho_max()
     # 2x was too strict: 39 mm against 21 mm was rejected for ever while the robot stood still (90820).
     dominant = max(l1, l2) >= 1.4 * min(l1, l2)
     if length < .018 or residual > .004 or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
@@ -257,6 +266,10 @@ class FaceAligner:
                     cx_ref = _cx_target_px()
                     off = (h['cx'] - cx_ref) if h else 0.
                     top_clipped = bool(h and h['y0'] <= 10 and h['y1'] < 470)
+                    unclipped_edge_reject = bool(
+                        h and h['y0'] > 20 and h['y1'] < 460
+                        and all(v.get('reject') == 'edge_quality' for v in batch)
+                    )
                     action = None
                     if h and (abs(off) > 120 or h['x0'] <= 2 or h['x1'] >= 638) and abs(off) > 40:
                         action = ('turn', -math.copysign(1, off), min(.075, max(.035, self.duration['turn'])))
@@ -273,7 +286,7 @@ class FaceAligner:
                             action = ('fwd', 1.0, .075)
                             self.consecutive_recover_fwd += 1
                             self.consecutive_recover_reverse = 0
-                    elif self.consecutive_recover_reverse < self.max_consecutive_recover_reverse:
+                    elif not unclipped_edge_reject and self.consecutive_recover_reverse < self.max_consecutive_recover_reverse:
                         action = ('fwd', -1.0, .10)
                         self.consecutive_recover_reverse += 1
                         self.consecutive_recover_fwd = 0

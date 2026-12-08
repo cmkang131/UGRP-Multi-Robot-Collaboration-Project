@@ -277,3 +277,50 @@ def test_survey_approach_seconds_never_zero_on_early_abort_in_pick_brain(monkeyp
         assert src == 'abort'
         assert brain.abort_reason == 'approach_failed:near_target_not_reconfirmed'
         assert cmd['wheels'] == [0.0] * 4
+
+
+def test_face_align_ortho_max_and_no_blind_reverse_on_unclipped_edge_quality(monkeypatch):
+    with _isolated_survey_modules() as mods:
+        fa = mods['face_align']
+        ac = mods['approach_core']
+        monkeypatch.delenv('UGRP_FACE_ALIGN_ORTHO_MAX', raising=False)
+        monkeypatch.delenv('UGRP_CAMERA_PITCH_TABLE', raising=False)
+        assert fa._ortho_max() == pytest.approx(0.35)
+        monkeypatch.setenv('UGRP_CAMERA_PITCH_TABLE', '[[500,2500,-9.8]]')
+        assert fa._ortho_max() == pytest.approx(0.75)
+
+        entry = {'kind': 'red', 'x': 0.25, 'y': 0.0, 'bearing_rad': 0.0, 'distance_m': 0.25, 'observations': 2, 'dispersion': 0.0}
+        posture = {1: 2000, 3: 500, 4: 2500, 5: 1320, 6: 1500}
+        # Unclipped centered cube rejected for edge_quality must NOT trigger blind reverse recovery.
+        est_edge = {
+            'valid': False, 'reject': 'edge_quality',
+            'hint': {'cx': 290.0, 'x0': 240, 'y0': 240, 'x1': 340, 'y1': 370},
+        }
+        monkeypatch.setattr(fa, 'estimate', lambda *a, **kw: dict(est_edge))
+        aligner = fa.FaceAligner(ac, c, [entry], 0, posture)
+        aligner.rest = 0
+        for k in range(3):
+            aligner.step(b'fake-jpg', 0.1 * k)
+        assert aligner.recover_used == 0
+        assert not any(p.get('recover') and p.get('mode') == 'fwd' for p in aligner.pulses)
+
+
+def test_pick_brain_aborts_on_quality_exhausted_when_survey_far_handover_enabled(monkeypatch):
+    monkeypatch.setenv('UGRP_SURVEY_FAR_HANDOVER', '1')
+    monkeypatch.setenv('UGRP_ABORT_ON_APPROACH_FAIL', '1')
+    jpeg = _encode_bgr(np.full((480, 640, 3), 128, dtype=np.uint8))
+    from real_robot.pick_brain import PickBrain
+
+    with _isolated_survey_modules():
+        brain = PickBrain(lambda obs, jpegs: [[0.0] * 14] * 8, kind='red')
+        brain.begin(0.0)
+        brain.approach.stage = 'align'
+        brain.approach.approach_reason = 'arrived'
+        brain.approach.reason = 'arrived'
+        brain.approach._ticks['approach'] = 25
+        brain.approach.aligner = _DummyAligner('quality_exhausted', done_on_tick=1)
+        brain.step(jpeg, 0.1)  # align ends -> quality_exhausted (no handover_far)
+        cmd, src = brain.step(jpeg, 0.2)  # must abort, NOT run ACT in NEAR_POSTURE!
+        assert src == 'abort'
+        assert brain.abort_reason == 'approach_failed:quality_exhausted'
+        assert cmd['wheels'] == [0.0] * 4
