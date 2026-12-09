@@ -599,3 +599,45 @@ def test_histmask1_schema_load_validation(tmp_path, monkeypatch):
             assert 'adapter mismatch' not in str(err) and 'provenance' not in str(err), err
         except Exception:
             pass
+
+
+class _StubRecheck:
+    """Recheck Survey stand-in: the target track was seen in `observations` of the recheck frames."""
+    def __init__(self, target, observations):
+        self._target = dict(target, observations=observations)
+        self.evidence = {'frames': 0, 'accepted': observations}
+        self.observed = 0
+
+    def observe(self, jpeg, posture):
+        self.observed += 1
+        self.evidence['frames'] += 1
+
+    def entries(self, *, recent_frames=None):
+        return [dict(self._target)] if self._target['observations'] >= 2 else []
+
+
+@pytest.mark.parametrize('observations, confirmed', [(2, False), (3, True)])
+def test_recheck_requires_target_in_every_recheck_frame(monkeypatch, observations, confirmed):
+    """ras1 closed_loop_v2 round_04: a 0.307 m 'target' from floor glare (blob 52-206 px, size ratio 0.14-0.23)
+    was seen in only 2 of 3 recheck frames and correctly aborted. Pin that: 2/3 must NOT confirm."""
+    monkeypatch.delenv('UGRP_SURVEY_FAR_HANDOVER', raising=False)
+    jpeg = _encode_bgr(np.full((480, 640, 3), 128, dtype=np.uint8))
+    target = {'kind': 'red', 'x': 0.3068, 'y': -0.0021, 'bearing_rad': -0.0068,
+              'distance_m': 0.3068, 'observations': 3, 'dispersion': 0.0028}
+    with _isolated_survey_modules() as mods:
+        surv = mods['approach_survey_v1']
+        sa = surv.SurveyApproach(c, lambda entries: 0)
+        sa.entries, sa.index = [target], 0
+        sa.stage, sa._count = 'recheck', 0
+        sa._ticks['recheck'] = 0
+        sa._issued = {1: 2000, 3: 640, 4: 2440, 5: 1320, 6: 1500}
+        sa._recheck = _StubRecheck(target, observations)
+        for k in range(surv.RESTORE_TICKS + surv.POSE_FRAMES):
+            sa.step(jpeg, 12.1 + 0.1 * k)
+        assert sa._recheck.observed == surv.POSE_FRAMES
+        log = [e for e in sa.stage_log if e['stage'] == 'recheck']
+        assert len(log) == 1 and log[0]['confirmed'] is confirmed
+        if confirmed:
+            assert sa.arrived is False and sa.stage == 'approach'
+        else:
+            assert sa.arrived is True and sa.reason == 'near_target_not_reconfirmed'
