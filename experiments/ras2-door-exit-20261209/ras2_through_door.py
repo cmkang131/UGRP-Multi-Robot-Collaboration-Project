@@ -5,24 +5,30 @@ from collections import Counter
 import json
 import math
 from pathlib import Path
-from statistics import median
 import sys
 import time
 
 
 PROFILE = Path("configs/real_robot/ras2_pick_20261205.json")
 
+# MasterPi drawing dimensions and a buffer for projection and unmeasured protrusions.
+BASE_HALF_LENGTH_M = .185 / 2
+BASE_HALF_WIDTH_M = .162 / 2
+FOOTPRINT_MARGIN_M = .035
+MIN_OPENING_M = .25
+FORWARD_LOOK_M = .085
+MAX_UNOBSERVED_TRAVEL_M = .80
+
 
 def make_places(projection):
     import cv2
     import numpy as np
     from harness.place_memory_v1 import (
-        MIN_GAP_PX, PILLAR_RUN_PX, RANGE_BIAS_K, PlaceMemory, _undistort, door_candidates_near, true_range,
+        MIN_GAP_PX, PILLAR_RUN_PX, RANGE_BIAS_K, _undistort, door_candidates_near, true_range,
     )
 
-    class Ras2PlaceMemory(PlaceMemory):
+    class Ras2Vision:
         def __init__(self):
-            super().__init__(projection)
             self._frame = self._wall_frame = None
             self._mask_frame = self._mask = None
             self._valid_pixels = _undistort(np.full((480, 640), 255, dtype=np.uint8), projection) == 255
@@ -48,11 +54,9 @@ def make_places(projection):
                 self._frame, self._wall_frame = jpeg, encoded.tobytes()
             return self._wall_frame
 
-        def observe(self, jpeg, *args, **kwargs):
-            return super().observe(self.wall_frame(jpeg), *args, **kwargs)
-
-        def open_distance(self, jpeg, *args, **kwargs):
-            return super().open_distance(self.wall_frame(jpeg), *args, **kwargs)
+        def camera_position(self, posture):
+            origin, _ = projection.camera_extrinsics(posture)
+            return origin[:2]
 
         def _wall_mask(self, jpeg):
             frame = self.wall_frame(jpeg)
@@ -66,22 +70,65 @@ def make_places(projection):
                 self._mask_frame, self._mask = frame, (frame, wall, present, visible)
             return self._mask
 
-        def clipped_opening(self, jpeg):
-            """A one-sided sighting can guide rotation, never translation."""
-            _, _, present, visible = self._wall_mask(jpeg)
-            view = np.flatnonzero(visible)
-            walls = np.flatnonzero(present & visible)
-            if not len(walls):
-                return None
-            first, last = int(walls[0]), int(walls[-1])
-            if last - first < 10:
-                return None
-            left, right = first - view[0], view[-1] - last
-            if left >= MIN_GAP_PX and right < 11 and present[first:first + 11].all():
-                return "left"
-            if right >= MIN_GAP_PX and left < 11 and present[last - 10:last + 1].all():
-                return "right"
-            return None
+        def local_walls(self, jpeg, posture):
+            """Sample the green wall at floor level, including near the lens."""
+            _, wall, _, visible = self._wall_mask(jpeg)
+            cols = np.arange(0, wall.shape[1], 6)
+            base = wall.shape[0] - 1 - np.argmax(wall[::-1, cols], axis=0)
+            origin, axes = projection.camera_extrinsics(posture)
+            rays = np.column_stack([cols, base, np.ones(len(cols))]) @ self._inverse_intrinsics.T @ axes
+            supported = (wall[:, cols].sum(0) >= 8) & visible[cols] & (rays[:, 2] < -1e-6)
+            cols, rays = cols[supported], rays[supported]
+            feet = true_range(origin[:2] - origin[2] * rays[:, :2] / rays[:, 2, None], origin)
+            # Keep points supported by a nearby column. The sample spacing
+            # must never bridge the gap between two panels.
+            adjacent = (np.diff(cols) <= 12) & (np.linalg.norm(np.diff(feet, axis=0), axis=1) <= .12)
+            connected = np.zeros(len(feet), dtype=bool)
+            connected[:-1] |= adjacent
+            connected[1:] |= adjacent
+            return feet[connected & (np.linalg.norm(feet, axis=1) <= 1.5)]
+
+        def _jamb_image_points(self, posture, jambs):
+            origin, axes = projection.camera_extrinsics(posture)
+            delta = jambs - origin[:2]
+            rays = np.column_stack([
+                delta * (1 + RANGE_BIAS_K * np.linalg.norm(delta, axis=1, keepdims=True)),
+                np.full(2, -origin[2]),
+            ]) @ axes.T @ projection.K.T
+            in_front = rays[:, 2] > 0
+            px = np.full((2, 2), -1, dtype=int)
+            px[in_front] = np.rint(rays[in_front, :2] / rays[in_front, 2, None]).astype(int)
+            return px
+
+        def jambs_in_view(self, posture, jambs):
+            width, height = self._valid_pixels.shape[::-1]
+            return all(24 <= x < width - 24 and 15 <= y < height - 15
+                       and self._valid_pixels[y, x] for x, y in self._jamb_image_points(posture, jambs))
+
+        def visible_jambs(self, jpeg, posture, jambs):
+            """Relocate a known jamb from its wall-to-gap depth edge if still visible."""
+            _, wall, _, _ = self._wall_mask(jpeg)
+            base = wall.shape[0] - 1 - np.argmax(wall[::-1], axis=0)
+            base = np.where(wall.sum(0) >= 8, base, -1000)
+            origin, axes = projection.camera_extrinsics(posture)
+            for index, (x, y) in enumerate(self._jamb_image_points(posture, jambs)):
+                if not (12 <= x < wall.shape[1] - 12 and 0 <= y < wall.shape[0]):
+                    continue
+                cols = np.arange(max(12, x - 35), min(wall.shape[1] - 12, x + 36))
+                toward_wall = -1 if index == 0 else 1
+                in_gap = cols[:, None] - toward_wall * np.arange(1, 7)
+                in_wall = cols[:, None] + toward_wall * np.arange(0, 5)
+                near_wall = (np.abs(base[in_wall] - base[cols, None]) <= 25).sum(axis=1) >= 4
+                farther_gap = (base[in_gap] < base[cols, None] - 14).sum(axis=1) >= 5
+                supported = near_wall & farther_gap
+                cols = cols[supported & (np.abs(base[cols] - y) <= 50)]
+                rays = np.column_stack([cols, base[cols], np.ones(len(cols))]) @ self._inverse_intrinsics.T @ axes
+                rays = rays[rays[:, 2] < -1e-6]
+                feet = true_range(origin[:2] - origin[2] * rays[:, :2] / rays[:, 2, None], origin)
+                if len(feet):
+                    nearest = np.argmin(np.linalg.norm(feet - jambs[index], axis=1))
+                    if np.linalg.norm(feet[nearest] - jambs[index]) <= .08:
+                        yield index, feet[nearest]
 
         def opening(self, jpeg, posture):
             """See the opening before making a separate passability decision."""
@@ -135,337 +182,267 @@ def make_places(projection):
                     add(left, right, math.dist(left, right), pixels)
             return max(options, key=lambda view: view["image_span_px"], default=None)
 
-        def visible_opening_area(self, jpeg, posture, opening):
-            """Count rectified pixels inside the aperture between the two panel edges."""
-            _, wall, _, _ = self._wall_mask(jpeg)
-            height, width = wall.shape
-            _, axes = projection.camera_extrinsics(posture)
-            vertical = projection.K @ axes[:, 2]
-            rows = np.arange(height)
-            upper, lower = [], []
-            for (x, y), side in zip(opening["jamb_pixels"], (-1, 1)):
-                foot = round(y)
-                if not (0 <= foot < height and 4 <= round(x) < width - 4):
-                    return 0
-                if not self._valid_pixels[foot, round(x)]:
-                    return 0
-
-                # A vertical edge may lean in the image when the camera is pitched.
-                line = np.cross([x, y, 1.0], vertical)
-                if abs(line[0]) < 1e-6:
-                    return 0
-                edge = -(line[1] * rows + line[2]) / line[0]
-                # Probe just inside each panel so a wall behind the slit does
-                # not set the top of the opening.
-                sample = np.rint(edge[:foot + 1, None]).astype(int) + side * np.arange(2, 7)
-                valid = (sample >= 0) & (sample < width)
-                green = (valid & wall[rows[:foot + 1, None], sample.clip(0, width - 1)]).sum(axis=1) >= 3
-                supported = np.flatnonzero(np.convolve(green, np.ones(5, dtype=int), mode="valid") == 5)
-                if not len(supported) or foot < 5:
-                    return 0
-                top = supported[0]
-                upper.append([edge[top], top])
-                lower.append([x, y])
-
-            # The far room may be green too. All camera pixels in the
-            # projected aperture count, including the background seen through it.
-            polygon = np.rint([upper[0], upper[1], lower[1], lower[0]]).astype(np.int32)
-            aperture = np.zeros(wall.shape, dtype=np.uint8)
-            cv2.fillConvexPoly(aperture, polygon, 1)
-            return int(np.count_nonzero(aperture & self._valid_pixels))
-
-    return Ras2PlaceMemory()
+    return Ras2Vision()
 
 
 def make_nav(kit, places, goal):
-    from harness.carry_nav_v1 import (
-        CORRIDOR_CLEAR_M, DOOR_AGREE_M, SEARCH_STEPS, STANDOFFS_M, STOP_CLEAR_M, CarryNav,
-    )
-    from harness.place_memory_v1 import NEAR_WIDTH_M
-    from scripts.run_grasp_act_student import CARRY_PASS_CROSS_M, CARRY_PASS_STANDOFF_M
+    import numpy as np
+    from scripts.run_grasp_act_student import CARRY_PULSE, CARRY_WHEELS
 
-    class Ras2DoorNav(CarryNav):
+    class Ras2DoorNav:
         def __init__(self):
-            super().__init__(kit, places, {"x": 0.0, "y": 0.0, "yaw": 0.0}, [], "through_door")
-            self.scan_views = {}
-            self.clipped_views = {}
-            self.area_views = []
-            self.face_tries = self.centre_tries = self.normal_tries = 0
-            self.frame_id = None
-            self.last_face_angle = None
-
-        def _search(self):
-            self.searches += 1
+            self.places = places
             self.phase = "search"
-            self.open.clear()
-            self.scan_views.clear()
-            self.clipped_views.clear()
-            count = SEARCH_STEPS * 2
-            # Twice as many camera stops with the same nominal sweep angle.
-            # Sweeps rotate on the spot, including when no door is visible.
-            name = f"search_{self.searches}"
-            self._extend("arm:far," + ",".join(["left:15,pause:0.8"] * count),
-                         looks=[(i, name, False) for i in range(count)])
+            self.outcome = None
+            self.frame_id = None
+            self.last_frame_id = None
+            self.steps = []
+            self.clearance = {}
+            self.frames = Counter()
+            self.detections = Counter()
+            self.position = np.zeros(2)
+            self.yaw = 0.0
+            self.travel_m = 0.0
+            self.turn_pulses = 0
+            self.ticks = 0
+            self.candidate = None
+            self.door = None
+            self.initial_door = None
+            self.normal = None
+            self.last_door_travel_m = 0.0
+            self.missing = 0
+            self.wall_memory = {}
+            self.previous_action = None
+            self.camera_xy = None
 
-        def _turn_and_look(self, spec, phase="face_opening"):
-            pause = self.kit.CARRY_LOOK_S
-            self.phase = phase
-            self._extend(f"{spec},pause:{pause}", looks=[(-1, phase, True)])
+        def _rotation(self, turn=0.0):
+            angle = self.yaw + turn
+            c, s = math.cos(angle), math.sin(angle)
+            return np.array([[c, -s], [s, c]])
 
-        @staticmethod
-        def _turn(angle):
-            return f"{'left' if angle >= 0 else 'right'}:{abs(angle):.2f}"
+        def _log(self, decision, **facts):
+            self.steps.append({"decision": decision, "tick": self.ticks, **facts})
+
+        def _stop(self, outcome):
+            self.outcome = outcome
+            self._log("stop", outcome=outcome)
+            return None
+
+        def _command(self, action=None):
+            self.previous_action = action
+            if action is None:
+                return (0., 0., 0., 0.), 0., 1.
+            strength, seconds = CARRY_PULSE
+            if action == "fwd":
+                self.position += self._rotation()[:, 0] * kit.CARRY_UNIT[action]
+                self.travel_m += kit.CARRY_UNIT[action]
+            else:
+                self.yaw += kit.CARRY_UNIT[action] * (1 if action == "left" else -1)
+            return tuple(strength * wheel for wheel in CARRY_WHEELS[action]), seconds, 1.
+
+        def _opening(self, jpeg, posture):
+            opening = self.places.opening(jpeg, posture)
+            if opening is None or not .18 <= opening["width_m"] <= .90:
+                return None
+            return self.position + np.asarray([opening["left"], opening["right"]]) @ self._rotation().T
+
+        def _remember_walls(self, jpeg, posture):
+            local = self.places.local_walls(jpeg, posture)
+            points = self.position + local @ self._rotation().T
+            for point in points:
+                cell = tuple(np.rint(point / .025).astype(int))
+                self.wall_memory[cell] = point, self.travel_m
+            for cell, (_, seen_at) in list(self.wall_memory.items()):
+                if self.travel_m - seen_at > MAX_UNOBSERVED_TRAVEL_M:
+                    del self.wall_memory[cell]
+            # Snapshots from before seeing a gap can have a projected wall
+            # in it. Keep fresh observations even when they fall in that region.
+            recent = [point for point, _ in self.wall_memory.values()]
+            if self.door is not None:
+                left, right = self.door
+                tangent = (right - left) / np.linalg.norm(right - left)
+                centre = (left + right) / 2
+                half_width = np.linalg.norm(right - left) / 2
+                recent = [p for p in recent if not (
+                    abs((p - centre) @ self.normal) < .09
+                    and abs((p - centre) @ tangent) < half_width - .035
+                )]
+                extension = np.arange(0, .26, .015)[:, None] * tangent
+                recent.extend(left - extension)
+                recent.extend(right + extension)
+            return np.asarray(recent + list(points), dtype=float).reshape(-1, 2)
+
+        def _clearance(self, walls, distance=0.0, turn=0.0, heading_offset=0.0):
+            """Minimum clearance of the wheelbase and camera assembly over one motion."""
+            if not len(walls):
+                return math.inf, math.inf
+            margin = FOOTPRINT_MARGIN_M
+            base = np.array([BASE_HALF_LENGTH_M, BASE_HALF_WIDTH_M]) + margin
+            # In the fixed camera pose the arm projects forward from the base.
+            # Enclose it and the camera between the base and the camera mount.
+            xmin = min(0., self.camera_xy[0]) - margin
+            xmax = max(0., self.camera_xy[0]) + .025 + margin
+            camera_center = np.array([(xmin + xmax) / 2, self.camera_xy[1] / 2])
+            camera_size = np.array([(xmax - xmin) / 2, .055 + abs(self.camera_xy[1]) / 2 + margin])
+            wheels_m = camera_m = math.inf
+            for fraction in (0., .5, 1.):
+                rotation = self._rotation(heading_offset + turn * fraction)
+                centre = self.position + rotation[:, 0] * (distance * fraction)
+                points = (walls - centre) @ rotation
+                wheels_m = min(wheels_m, float(np.max(np.abs(points) - base, axis=1).min()))
+                camera_m = min(camera_m, float(np.max(np.abs(points - camera_center) - camera_size, axis=1).min()))
+            return wheels_m, camera_m
+
+        def _search(self, observed, walls):
+            if self.candidate is not None and observed is not None:
+                discrepancy = float(np.max(np.linalg.norm(observed - self.candidate, axis=1)))
+                if discrepancy <= .10:
+                    self.door = self.initial_door = observed
+                    tangent = (observed[1] - observed[0]) / np.linalg.norm(observed[1] - observed[0])
+                    self.normal = np.array([-tangent[1], tangent[0]])
+                    self.phase = "face_opening"
+                    self._log("opening_confirmed", search_turn_pulses=self.turn_pulses, jambs=observed.tolist())
+                    return self._command()
+            self.candidate = observed
+            if observed is not None:
+                # Stop turning on the first sighting; confirm from a new frame.
+                return self._command()
+            if self.turn_pulses >= round(math.tau / kit.CARRY_UNIT["left"]):
+                return self._stop("door_not_found")
+            if min(self._clearance(walls, turn=kit.CARRY_UNIT["left"])) <= 0:
+                return self._stop("search_turn_clearance_not_verified")
+            self.turn_pulses += 1
+            return self._command("left")
+
+        def _track(self, jpeg, observed, posture):
+            if observed is not None:
+                agreement = np.max(np.linalg.norm(observed - self.door, axis=1))
+                if agreement <= .11:
+                    # Blend only observations of the locked opening. The most
+                    # recent camera measurement still has most of the weight.
+                    self.door = .75 * observed + .25 * self.door
+                    tangent = (self.door[1] - self.door[0]) / np.linalg.norm(self.door[1] - self.door[0])
+                    direction = np.array([-tangent[1], tangent[0]])
+                    if direction @ self.normal > 0:
+                        self.normal = direction
+                    self.last_door_travel_m = self.travel_m
+                    self.missing = 0
+                    return True
+            local = (self.door - self.position) @ self._rotation()
+            edges = list(self.places.visible_jambs(jpeg, posture, local))
+            if edges:
+                shift = np.mean([foot - local[index] for index, foot in edges], axis=0)
+                self.door = self.door + .5 * (shift @ self._rotation().T)
+                self.last_door_travel_m = self.travel_m
+                self.missing = 0
+                return True
+            if self.places.jambs_in_view(posture, local):
+                self.missing += 1
+                return False
+            # Near the threshold the jambs leave the forward camera view.
+            # Continue only over the bounded, previously observed corridor.
+            self.missing = 0
+            return self.travel_m - self.last_door_travel_m <= MAX_UNOBSERVED_TRAVEL_M
+
+        def _navigate(self, walls):
+            centre = self.door.mean(axis=0)
+            width = float(np.linalg.norm(self.door[1] - self.door[0]))
+            distance = float((centre - self.position) @ self.normal)
+            lateral = float((centre - self.position) @ np.array([-self.normal[1], self.normal[0]]))
+            if distance < -(BASE_HALF_LENGTH_M + FOOTPRINT_MARGIN_M + .025):
+                return self._stop("pass_commands_completed")
+            if goal != "door" and width < MIN_OPENING_M and distance <= .31:
+                return self._stop("opening_width_outside_verified_range")
+            if goal == "door" and self.phase != "face_opening" and distance <= .27:
+                return self._stop("in_front_of_door")
+
+            pulse = kit.CARRY_UNIT["left"]
+            if self.phase == "face_opening":
+                target = centre
+            else:
+                # Lead the robot toward the centreline before the opening,
+                # then introduce an aim point on the far side of the jambs.
+                ahead = .35 if distance > .35 else .24
+                target = centre + self.normal * np.clip(ahead - distance, -.65, .22)
+                if distance <= .24:
+                    target = centre + self.normal * .25
+            delta = target - self.position
+            error = math.atan2(delta[1], delta[0]) - self.yaw
+            error = math.atan2(math.sin(error), math.cos(error))
+            # One pulse plus camera jitter can move an estimate across zero.
+            # A full-pulse deadband prevents left/right oscillation while the
+            # independent footprint check still controls every forward step.
+            if self.phase == "face_opening" and abs(error) <= pulse:
+                self._log("start_approach", distance_m=distance, lateral_m=lateral)
+                self.phase = "approach"
+
+            forward = self._clearance(walls, distance=FORWARD_LOOK_M)
+            self.clearance = {"wheel_m": forward[0] if math.isfinite(forward[0]) else None,
+                              "camera_m": forward[1] if math.isfinite(forward[1]) else None,
+                              "door_distance_m": distance, "door_width_m": width}
+            blocked = min(forward) <= 0
+            goal_turn = "left" if error >= 0 else "right"
+            if abs(error) <= pulse and not blocked:
+                self.phase = "pass" if distance <= .24 else "approach"
+                return self._command("fwd")
+            if blocked and self.previous_action == "fwd":
+                self.phase = "avoid"
+                self._log("stop_before_wall", **self.clearance)
+                return self._command()
+
+            choices = []
+            for action in ("left", "right"):
+                turn = kit.CARRY_UNIT[action] * (1 if action == "left" else -1)
+                sweep = min(self._clearance(walls, turn=turn))
+                if sweep <= 0:
+                    continue
+                preview = min(self._clearance(walls, distance=FORWARD_LOOK_M, heading_offset=turn))
+                if action == goal_turn and not blocked:
+                    choices.append((preview, action))
+                elif blocked and preview > min(forward) + .001:
+                    choices.append((preview, action))
+
+            if not choices:
+                if self.phase != "face_opening" and not blocked and abs(error) < 2 * pulse:
+                    return self._command("fwd")
+                return self._stop("no_clear_recovery_turn")
+            _, action = max(choices)
+            if blocked:
+                self.phase = "avoid"
+                self._log("turn_to_avoid_wall", direction=action, **self.clearance)
+            return self._command(action)
 
         def step(self, jpeg, posture):
-            self._image, self._posture = jpeg, posture
-            pulse = super().step(jpeg, posture)
-            if pulse is not None and self.phase == "search":
-                look = next((look for look in self.looks
-                             if look["rows"][0] <= self.i - 1 < look["rows"][1]), None)
-                if look is not None:
-                    opening = self.places.opening(jpeg, posture)
-                    frame = self.frame_id if self.frame_id is not None else self.i
-                    if opening is not None:
-                        seen = self.scan_views.setdefault(look["rows"][0], {})
-                        if frame not in seen:
-                            seen[frame] = {**opening, "visible_area_px2":
-                                           self.places.visible_opening_area(jpeg, posture, opening)}
-                    else:
-                        clipped = self.places.clipped_opening(jpeg)
-                        if clipped is not None:
-                            self.clipped_views.setdefault(look["rows"][0], {})[frame] = clipped
-            return pulse
-
-        def _door_at(self, opening):
-            pose = self.pose
-            c, s = math.cos(pose["yaw"]), math.sin(pose["yaw"])
-            points = [[pose["x"] + c*x - s*y, pose["y"] + s*x + c*y]
-                      for x, y in (opening["left"], opening["right"])]
-            left, right = points
-            return {"kind": "door", "x": (left[0] + right[0])/2, "y": (left[1] + right[1])/2,
-                    "left": left, "right": right, "width_m": math.dist(left, right), "observations": 1}
-
-        def _next(self):
-            if self.phase == "search":
-                return self._face_remembered_opening()
-
-            if self.phase == "face_opening":
-                opening = self.places.opening(self._image, self._posture)
-                if opening is None:
-                    corrections = ("left:15", "right:30")
-                    if self.face_tries >= len(corrections):
-                        return self._stop("remembered_opening_not_reacquired")
-                    spec = corrections[self.face_tries]
-                else:
-                    angle = opening["camera_bearing"]
-                    pulse = self.kit.CARRY_UNIT["left"]
-                    # Aim to the nearest turn pulse. If a correction already
-                    # bracketed the centre, avoid oscillating across it.
-                    bracketed = (self.last_face_angle is not None and angle * self.last_face_angle < 0
-                                 and abs(angle) <= pulse)
-                    if abs(angle) <= pulse / 2 or bracketed:
-                        self.door = self.door_remembered = self._door_at(opening)
-                        self.steps.append({"decision": "opening_reacquired", "width_m": opening["width_m"],
-                                           "centre_xy_m": [self.door["x"], self.door["y"]],
-                                           "camera_bearing_deg": math.degrees(angle)})
-                        return self._move_to_centre(opening)
-                    if self.face_tries >= self.kit.CARRY_PASS_TRIES:
-                        return self._stop("opening_could_not_be_centered")
-                    self.last_face_angle = angle
-                    spec = self._turn(math.degrees(angle))
-                self.face_tries += 1
-                return self._turn_and_look(spec)
-
-            if self.phase == "opening_area_scan":
-                return self._measure_area_view()
-
-            if self.phase in ("centre_opening", "align_normal", "opening_area_final", "pass_wait"):
-                opening = self.places.opening(self._image, self._posture)
-                if opening is None:
-                    return self._stop("opening_not_confirmed_after_movement")
-                door = self._door_at(opening)
-                if math.hypot(door["x"] - self.door["x"], door["y"] - self.door["y"]) > DOOR_AGREE_M:
-                    return self._stop("remembered_opening_position_changed")
-                self.door = door
-                if self.phase == "centre_opening":
-                    return self._move_to_centre(opening)
-                if self.phase in ("opening_area_final", "pass_wait"):
-                    return self._cross_from_area_view(opening)
-                return self._align_normal(opening)
-
-            return super()._next()
-
-        def _face_remembered_opening(self):
-            def remaining_turns(tick):
-                return sum(1 if w[0] < 0 < w[1] else -1 if w[1] < 0 < w[0] else 0
-                           for w, _ in self.rows[tick:self.i])
-
-            stable = {tick: list(views.values()) for tick, views in self.scan_views.items() if len(views) >= 2}
-            steps = {"decision": "return_to_opening"}
-            if stable:
-                tick, views = max(stable.items(), key=lambda item: (
-                    median(view["visible_area_px2"] for view in item[1]),
-                    -median(abs(view["camera_bearing"]) for view in item[1]),
-                ))
-                sample = views[-1]
-                turns = remaining_turns(tick)
-                steps.update(look_row=tick, width_m=sample["width_m"], jambs_in_body=[sample["left"], sample["right"]],
-                             visible_area_px2=median(view["visible_area_px2"] for view in views))
-            else:
-                # While turning left, an opening cropped on the left in one
-                # view and cropped on the right in the next lies between them.
-                stops = [look["rows"][0] for look in self.looks if look["phase"] == f"search_{self.searches}"]
-                pair = next(((a, b) for a, b in zip(stops, stops[1:])
-                             if list(self.clipped_views.get(a, {}).values()).count("left") >= 2
-                             and list(self.clipped_views.get(b, {}).values()).count("right") >= 2), None)
-                if pair is None:
-                    return self._stop("door_not_seen_during_scan")
-                turns = round(sum(remaining_turns(tick) for tick in pair) / 2)
-                steps.update(clipped_look_rows=pair)
-            # Return the shorter way around after the sweep and use a new frame
-            # to correct for the difference between nominal and physical yaw.
-            revolution = round(math.tau / self.kit.CARRY_UNIT["left"])
-            turns = (turns + revolution // 2) % revolution - revolution // 2
-            self.last_face_angle = None
-            self.face_tries = 0
-            self.steps.append(dict(steps, turn_pulses_to_undo=turns))
-            return self._turn_and_look(f"{'right' if turns >= 0 else 'left'}:{abs(turns)}p")
-
-        def _centre_tolerance(self):
-            # Lateral error made by one half of the smallest turn at standoff.
-            return CARRY_PASS_STANDOFF_M * math.sin(self.kit.CARRY_UNIT["left"] / 2)
-
-        def _move_to_centre(self, opening):
-            _, _, facts = self.kit.carry_door_step(self.door, self.pose)
-            centre_error = abs(opening["camera_off_axis_m"])
-            tolerance = self._centre_tolerance()
-            self.steps.append({"decision": "check_centreline", "camera_off_axis_m": centre_error,
-                               "tolerance_m": tolerance, "in_front_m": facts["in_front_m"]})
-            if abs(facts["in_front_m"]) < STOP_CLEAR_M:
-                return self._stop("too_close_for_centre_movement")
-            if (centre_error <= tolerance
-                    and facts["in_front_m"] <= CARRY_PASS_STANDOFF_M + self.kit.CARRY_UNIT["fwd"]):
-                angle = facts["turn_to_face_deg"] - math.degrees(opening["camera_yaw"])
-                return self._turn_and_look(self._turn(angle), phase="align_normal")
-            if self.centre_tries >= self.kit.CARRY_PASS_TRIES:
-                return self._stop("opening_could_not_be_centered")
-            self.centre_tries += 1
-
-            nx, ny, obstacles = self._door_side()
-            tx, ty = -ny, nx
-            yaw = self.pose["yaw"] + math.radians(facts["turn_to_face_deg"]) - opening["camera_yaw"]
-            cam_x, cam_y = opening["camera_origin"]
-            cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
-            offset_x = cos_yaw * cam_x - sin_yaw * cam_y
-            offset_y = sin_yaw * cam_x + cos_yaw * cam_y
-            camera_t = tx * offset_x + ty * offset_y
-            preferred = min(CARRY_PASS_STANDOFF_M, facts["in_front_m"])
-            tried = []
-            self.phase = "centre_opening"
-            for distance in [preferred] + sorted({d for d, _ in STANDOFFS_M} - {preferred},
-                                                  key=lambda d: abs(d - preferred)):
-                target = [self.door["x"] + nx * distance - tx * camera_t,
-                          self.door["y"] + ny * distance - ty * camera_t]
-                clearance = self.kit.carry_point_clearance(target, obstacles)
-                if clearance >= STOP_CLEAR_M and self._go(
-                    target, obstacles, "move_camera_to_centreline", "centre_opening",
-                    {"standoff_m": distance, "clearance_m": clearance},
-                ):
-                    return
-                tried.append({"standoff_m": distance, "clearance_m": clearance})
-            self.steps.append({"decision": "centreline_targets_rejected", "targets": tried})
-            return self._stop("no_clear_route_to_centreline")
-
-        def _align_normal(self, opening):
-            _, _, facts = self.kit.carry_door_step(self.door, self.pose)
-            error = facts["turn_to_face_deg"] - math.degrees(opening["camera_yaw"])
-            resolution = math.degrees(self.kit.CARRY_UNIT["left"])
-            if abs(opening["camera_off_axis_m"]) > self._centre_tolerance():
-                return self._move_to_centre(opening)
-            aligned = abs(error) <= resolution and abs(facts["turn_to_face_deg"]) <= resolution
-            self.steps.append({"decision": "check_opening_normal", "aligned": aligned,
-                               "camera_normal_error_deg": error, **facts})
-            if not aligned:
-                if self.normal_tries >= self.kit.CARRY_PASS_TRIES:
-                    return self._stop("opening_normal_not_aligned")
-                self.normal_tries += 1
-                return self._turn_and_look(self._turn(error), phase="align_normal")
-            self.area_views.clear()
-            return self._measure_area_view()
-
-        def _area_view(self, opening, door):
-            kind, _, facts = self.kit.carry_door_step(door, self.pose)
-            pulse = self.kit.CARRY_UNIT["left"]
-            axis_error = abs(opening["camera_off_axis_m"])
-            heading = facts["turn_to_face_deg"]
-            normal_error = heading - math.degrees(opening["camera_yaw"])
-            margin = min(CARRY_PASS_CROSS_M, door["width_m"] / 2 - CORRIDOR_CLEAR_M)
-            crossing_clear = kind == "pass" and max(axis_error, abs(facts["straight_crossing_offset_m"])) <= margin
-            width_ok = NEAR_WIDTH_M[0] <= opening["width_m"] <= NEAR_WIDTH_M[1]
-            area = self.places.visible_opening_area(self._image, self._posture, opening)
-            centred = (axis_error <= self._centre_tolerance() and abs(opening["camera_bearing"]) <= pulse
-                       and facts["in_front_m"] >= STOP_CLEAR_M)
-            aligned = max(abs(heading), abs(normal_error)) <= math.degrees(pulse)
-            eligible = area > 0 and centred and aligned and (goal == "door" or not width_ok or crossing_clear)
-            return {
-                **facts, "visible_area_px2": area, "camera_off_axis_m": axis_error,
-                "camera_normal_error_deg": normal_error, "margin_m": margin, "width_ok": width_ok,
-                "crossing_clear": crossing_clear, "eligible": eligible,
-            }
-
-        def _measure_area_view(self):
-            # Compare at one chassis position so moving closer cannot inflate the score.
-            offsets = (0, 1, -1)
-            offset = offsets[len(self.area_views)]
-            view = {"offset_pulses": offset, "eligible": False, "visible_area_px2": 0}
-            opening = self.places.opening(self._image, self._posture)
-            if opening is not None:
-                door = self._door_at(opening)
-                if math.hypot(door["x"] - self.door["x"], door["y"] - self.door["y"]) <= DOOR_AGREE_M:
-                    view.update(self._area_view(opening, door))
-            self.area_views.append(view)
-            self.steps.append({"decision": "measure_opening_area", **view})
-            if len(self.area_views) < len(offsets):
-                turn = "left:1p" if offset == 0 else "right:2p"
-                return self._turn_and_look(turn, phase="opening_area_scan")
-
-            eligible = [view for view in self.area_views if view["eligible"]]
-            if goal != "door" and any(view["width_ok"] for view in eligible):
-                eligible = [view for view in eligible if view["width_ok"]]
-            if not eligible:
-                return self._stop("opening_area_alignment_not_confirmed")
-            best = max(eligible, key=lambda view: (view["visible_area_px2"], -abs(view["camera_normal_error_deg"])))
-            self.steps.append({"decision": "select_largest_opening_view", **best})
-            return self._turn_and_look(f"left:{best['offset_pulses'] - offset}p", phase="opening_area_final")
-
-        def _cross_from_area_view(self, opening):
-            facts = self._area_view(opening, self.door)
-            self.steps.append({"decision": "confirm_largest_opening_view", **facts})
-            if not facts["eligible"]:
-                return self._stop("opening_area_alignment_not_confirmed")
-            if goal == "door":
-                return self._stop("in_front_of_door")
-            if not facts["width_ok"]:
-                return self._stop("opening_width_outside_verified_range")
-
-            _, _, obstacles = self._door_side()
-            waypoints, clear = self.kit.carry_route(
-                [self.pose["x"], self.pose["y"]], [self.door["x"], self.door["y"]],
-                obstacles, clearance=CORRIDOR_CLEAR_M,
-            )
-            if not clear or waypoints:
-                return self._stop("straight_crossing_obstructed")
-            return super()._pass(facts["straight_distance_m"])
-
-        def _extend(self, spec, looks=()):
-            # A missed green wall can score as 4 m of open floor. Without a
-            # detected door, end the test instead of driving toward that score.
-            if self.phase == "search_move":
-                return self._stop("door_not_found_search_move_blocked")
-            return super()._extend(spec, looks)
+            self.ticks += 1
+            self.clearance = {}
+            if self.frame_id is not None and self.frame_id == self.last_frame_id:
+                return self._command()
+            self.last_frame_id = self.frame_id
+            if self.camera_xy is None:
+                self.camera_xy = self.places.camera_position(posture)
+            self.frames[self.phase] += 1
+            observed = self._opening(jpeg, posture)
+            if observed is not None:
+                self.detections[self.phase] += 1
+            if self.door is None:
+                return self._search(observed, self._remember_walls(jpeg, posture))
+            tracked = self._track(jpeg, observed, posture)
+            walls = self._remember_walls(jpeg, posture)
+            if not tracked:
+                if self.missing in (1, 2):
+                    return self._command()
+                return self._stop("opening_track_lost")
+            return self._navigate(walls)
 
         def record(self):
-            return {**super().record(), "goal": goal}
+            return {
+                "goal": goal, "phase": self.phase, "outcome": self.outcome, "steps": self.steps,
+                "door_remembered": self.initial_door.tolist() if self.initial_door is not None else None,
+                "door_last_seen": self.door.tolist() if self.door is not None else None,
+                "search_turn_pulses": self.turn_pulses, "rows_issued": self.ticks,
+                "last_observed_travel_m": self.last_door_travel_m,
+                "pose_estimate": {"x": float(self.position[0]), "y": float(self.position[1]), "yaw": self.yaw},
+            }
 
     return Ras2DoorNav()
 
@@ -490,10 +467,6 @@ def drive(io, nav, command, pwm, cap_s, out):
     with (out / "commands.jsonl").open("x", encoding="utf-8", buffering=1) as trace:
         last_phase = None
         while True:
-            # Finish once the crossing pulses and their pauses have run. The
-            # original carry would now turn around to look for a delivery zone.
-            if nav.phase == "pass" and nav.i == len(nav.rows):
-                return "pass_commands_completed"
             now = io.now()
             if now >= cap_s:
                 return "cap_end"
@@ -507,8 +480,6 @@ def drive(io, nav, command, pwm, cap_s, out):
             if pulse is None:
                 return nav.outcome or "navigation_ended"
             wheels, seconds, _ = pulse
-            look = next((look["phase"] for look in nav.looks
-                         if look["rows"][0] <= nav.i - 1 < look["rows"][1]), None)
             row = command({
                 "t": now, "wheels": list(wheels),
                 "duration_s": [seconds if wheel else 0.0 for wheel in wheels],
@@ -517,9 +488,9 @@ def drive(io, nav, command, pwm, cap_s, out):
             io.send(row)
             sent = io.ticks[-1]
             next_command = io.t_wall0 + sent["t_wall"] + PERIOD_S
-            trace.write(json.dumps({"phase": nav.phase, "look": look, "command": row, **sent}) + "\n")
-            if look is not None:
-                (frames / f"{io.tick:05d}-{look}.jpg").write_bytes(jpeg)
+            trace.write(json.dumps({"phase": nav.phase, "clearance": nav.clearance, "command": row, **sent}) + "\n")
+            if nav.phase == "avoid" or io.tick % 5 == 0:
+                (frames / f"{io.tick:05d}-{nav.phase}.jpg").write_bytes(jpeg)
             if nav.phase != last_phase:
                 (out / f"{io.tick:05d}-{nav.phase}.jpg").write_bytes(jpeg)
                 print(f"{now:6.1f}s  {nav.phase}", flush=True)
@@ -537,7 +508,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory for the run")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--observe-only", action="store_true", help="set the camera posture and detect from one JPEG")
-    mode.add_argument("--stop-at-door", action="store_true", help="use CarryNav's door goal and stop before crossing")
+    mode.add_argument("--stop-at-door", action="store_true", help="approach the opening and stop short of crossing")
     args = parser.parse_args()
     if not math.isfinite(args.cap_s) or args.cap_s <= 0:
         parser.error("--cap-s must be positive and finite")
@@ -600,8 +571,8 @@ def main():
                 summary["stop_error"] = f"{type(exc).__name__}: {exc}"
         summary["nav"] = nav.record()
         summary["vision"] = {
-            "frames_by_look": nav.places.frames,
-            "door_candidates_by_look": dict(Counter(o["phase"] for o in nav.places.observations)),
+            "frames_by_look": nav.frames,
+            "door_candidates_by_look": nav.detections,
         }
         (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
