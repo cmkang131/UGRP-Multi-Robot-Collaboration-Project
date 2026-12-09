@@ -1,0 +1,95 @@
+{
+  "ranges_status": "MEASURED FORWARD ONLY (ras2 short-pulse bench run4, 2026-12-05, red parquet, exec set = board speed 38 = policy value 0.35, rigid-solve rx, 10 sign-corrected pulses per length, 0.03/0.04/0.06/0.10 s). gain_drive and dead_time_s come from that table; the forward gain carries a +-20% band for the unverified camera forward scale. Strafe, rotate, the three leaks and the deadband are UNMEASURED: the widths of ugrp1_fa7_placeholder.json are kept (the run's lateral/yaw numbers are low-confidence: rig errors 15 mm / 0.035 rad with a straight cube, tens of mm with a turned one). Data: experiments/sim2real-20261205-T03b-ras2/run4_ras2_red_parquet/.",
+  "surrogate": {
+    "drive": {
+      "S": 614.7499999999999,
+      "tau_s": 0.031130540870272436,
+      "mean_0.10": 11.290000000000001,
+      "mean_0.15": 19.486666666666665
+    },
+    "strafe": {
+      "S": 614.2499999999998,
+      "tau_s": 0.029100529100529057,
+      "mean_0.10": 11.613333333333335,
+      "mean_0.15": 19.80333333333333
+    },
+    "rotate": {
+      "S": 5.657500000000001,
+      "tau_s": 0.04003535130357933,
+      "mean_0.10": 0.09046666666666665,
+      "mean_0.15": 0.1659
+    }
+  },
+  "n_episodes": 4000,
+  "targets": [
+    {
+      "id": "forward_exec_0.03s",
+      "motion": "drive",
+      "pulse_s": 0.03,
+      "quantity": "forward_mm",
+      "target": 2.33,
+      "dr_p2.5": 0.0,
+      "dr_median": 0.0,
+      "dr_p97.5": 0.0,
+      "target_percentile": 100.0,
+      "covered": false,
+      "median_within_band": false,
+      "extrapolated": true,
+      "fraction_in_target_band": 0.0,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 2.33 mm, sd 0.88 mm; band = +-20% for the camera forward scale. Surrogate extrapolation below 0.10 s (the sim table there is stick-slip noise)."
+    },
+    {
+      "id": "forward_exec_0.04s",
+      "motion": "drive",
+      "pulse_s": 0.04,
+      "quantity": "forward_mm",
+      "target": 3.75,
+      "dr_p2.5": 1.5929645115752333,
+      "dr_median": 1.9696413747026646,
+      "dr_p97.5": 2.3379421836591017,
+      "target_percentile": 100.0,
+      "covered": false,
+      "median_within_band": false,
+      "extrapolated": true,
+      "fraction_in_target_band": 0.0,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 3.75 mm, sd 0.36 mm; band = +-20% for the camera forward scale. Surrogate extrapolation below 0.10 s (the sim table there is stick-slip noise)."
+    },
+    {
+      "id": "forward_exec_0.06s",
+      "motion": "drive",
+      "pulse_s": 0.06,
+      "quantity": "forward_mm",
+      "target": 6.9,
+      "dr_p2.5": 5.184986275870037,
+      "dr_median": 6.411042695558999,
+      "dr_p97.5": 7.609835654193451,
+      "target_percentile": 68.85,
+      "covered": true,
+      "median_within_band": true,
+      "extrapolated": true,
+      "fraction_in_target_band": 0.842,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 6.9 mm, sd 0.92 mm; band = +-20% for the camera forward scale. Surrogate extrapolation below 0.10 s (the sim table there is stick-slip noise)."
+    },
+    {
+      "id": "forward_exec_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "forward_mm",
+      "target": 15.18,
+      "dr_p2.5": 12.369029804459647,
+      "dr_median": 15.293845337271673,
+      "dr_p97.5": 18.153622595262153,
+      "target_percentile": 48.025,
+      "covered": true,
+      "median_within_band": true,
+      "extrapolated": false,
+      "fraction_in_target_band": 0.9845,
+      "suspect": false,
+      "source": "ras2 run4 exec drive, rx_mm of 10 sign-corrected pulses (5 forward, 5 backward), median 15.18 mm, sd 0.93 mm; band = +-20% for the camera forward scale."
+    }
+  ],
+  "scope": "surrogate pulse model on the sim reference table; not MuJoCo"
+}

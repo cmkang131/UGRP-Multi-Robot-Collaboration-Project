@@ -1,0 +1,8 @@
+pwide: 32 episodes with wheel entries; 1595 entries; exactly 0.31 (clamp floor): 930 (58%); 0.31-0.32 dead zone: 1017 (64%); moving (>0.32): 578 (36%)
+   success n= 7: moving entries per episode median 16, share moving median 0.50, entries per episode median 32
+   fail    n=25: moving entries per episode median 8, share moving median 0.26, entries per episode median 31
+ptrain: 7 episodes with wheel entries; 224 entries; exactly 0.31 (clamp floor): 110 (49%); 0.31-0.32 dead zone: 114 (51%); moving (>0.32): 110 (49%)
+   success n= 2: moving entries per episode median 16, share moving median 0.57, entries per episode median 28
+   fail    n= 5: moving entries per episode median 16, share moving median 0.40, entries per episode median 28
+episodes with 0 moving entries (all entries in dead zone): 9 of 32 ; of the 40 episodes 8 had no wheel entry at all
+corr(moving entries, |lateral correction| cm) over pwide: 0.73

@@ -18,6 +18,25 @@ MIN_RANGE_M = .10
 MAX_RANGE_M = 4.0
 CENTER_CORRECTION_M = .0185
 MERGE_RADIUS_M = .10
+# Opt-in size-consistency gate (default off; env UGRP_SURVEY_SIZE_RATIO_MIN, e.g. "0.5").
+# Rejects a blob whose floor-projected range disagrees with the range implied by its
+# pixel area for a box of the known size (baseline D_STOP_M * sqrt(A_REF * area_scale / A)).
+# Basis (real ugrp1 runs 2026-12-04, survey frames at pan 1500, area_scale 1.44):
+#   real red cube   e2e-05 0.94-1.00, e2e-06 0.71-0.73, e2e-07 0.86-0.98 (projected/area range)
+#   floor glare     e2e-06 0.11-0.28, e2e-07 0.16-0.24
+# 0.5 sits between the groups (geometric mean of 0.28 and 0.71 is 0.45); the upper bound is 1/min.
+SIZE_RATIO_MIN_ENV = "UGRP_SURVEY_SIZE_RATIO_MIN"
+
+
+def _size_ratio_min():
+    import os
+    raw = os.environ.get(SIZE_RATIO_MIN_ENV)
+    if not raw:
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or not 0.0 < val < 1.0:
+        raise ValueError(f"{SIZE_RATIO_MIN_ENV} must be in (0, 1), got {raw!r}")
+    return val
 
 
 def _number(value):
@@ -49,16 +68,18 @@ def _validate_entry(entry):
 class Survey:
     """Observe every whole red/cyan component, without target selection.
 
-    Only pan (servo 6) may change during a survey. Posture contains issued PWM
-    integers for 3,4,5,6, optionally 1; it is not joint telemetry. This API has
+    By default, only pan (servo 6) may change. A tilted survey supplies the
+    allowed fixed servo settings. Posture is issued PWM, not joint telemetry. This API has
     no wheel input and cannot verify that the caller actually kept the base
     stationary. evidence counts all decoded-frame candidates, including rejects.
     """
 
-    def __init__(self, baseline_module):
+    def __init__(self, baseline_module, *, tilt_postures=()):
         self._baseline = baseline_module
+        self._tilt_postures = tuple({k: v for k, v in pose.items() if k != 6} for pose in tilt_postures)
         self._tracks = []
         self._fixed_posture = None
+        self._last_fixed = None
         self.evidence = {key: 0 for key in (
             "frames", "components", "whole", "projection_rejected",
             "range_rejected", "accepted", "merged", "new_tracks")}
@@ -72,7 +93,10 @@ class Survey:
                        for k, v in posture.items())):
             raise ValueError("posture must contain only issued servo PWM integers")
         fixed = {k: v for k, v in posture.items() if k != 6}
-        if self._fixed_posture is not None and fixed != self._fixed_posture:
+        if self._tilt_postures:
+            if fixed not in self._tilt_postures:
+                raise ValueError("survey tilt is outside the planned postures")
+        elif self._fixed_posture is not None and fixed != self._fixed_posture:
             raise ValueError("stationary survey permits pan changes only")
 
         # Lazy imports keep the boundary self-test independent of vision packages.
@@ -87,15 +111,24 @@ class Survey:
         if frame is None or frame.shape[:2] != (480, 640):
             raise ValueError("own RGB frame must decode to 640x480")
         self._fixed_posture = fixed
+        self._last_fixed = dict(fixed)
         self.evidence["frames"] += 1
         base = self._baseline
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        b_ch, g_ch, r_ch = (frame[..., i].astype(int) for i in range(3))
         lens = (frame.max(axis=2) < base.LENS_BLACK_MAX).astype(np.uint8)
         k = 2 * base.CLIP_DILATE_PX + 1
         rim = cv2.dilate(lens, np.ones((k, k), np.uint8)) > 0
         detections = []
         for kind in ("red", "cyan"):
-            mask = base._HSV_RANGES[kind](hsv[..., 0], hsv[..., 1], hsv[..., 2]).astype(np.uint8)
+            if kind == "cyan":
+                # Match harness/approach_align_only_parts/face_align.py cyan rule (g and b both > r + 60, b > 90)
+                # so simulated cyan (68, 209, 226) is detected while floor (126, 144, 168) is rejected, while
+                # preserving the legacy HSV blue band for deep-blue real-robot targets.
+                mask = (((np.minimum(g_ch, b_ch) - r_ch > 60) & (b_ch > 90))
+                        | base._HSV_RANGES[kind](hsv[..., 0], hsv[..., 1], hsv[..., 2])).astype(np.uint8)
+            else:
+                mask = base._HSV_RANGES[kind](hsv[..., 0], hsv[..., 1], hsv[..., 2]).astype(np.uint8)
             n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
             for label in range(1, n):
                 area = int(stats[label, cv2.CC_STAT_AREA])
@@ -126,6 +159,14 @@ class Survey:
                 if radial <= 0 or not MIN_RANGE_M <= distance <= MAX_RANGE_M:
                     self.evidence["range_rejected"] += 1
                     continue
+                ratio_min = _size_ratio_min()
+                if ratio_min is not None:
+                    a_ref = base.A_REF_PX * (base.area_scale() if hasattr(base, "area_scale") else 1.0)
+                    d_area = base.D_STOP_M * math.sqrt(a_ref / area)
+                    ratio = distance / d_area
+                    if not ratio_min <= ratio <= 1.0 / ratio_min:
+                        self.evidence["size_rejected"] = self.evidence.get("size_rejected", 0) + 1
+                        continue
                 scale = distance / radial
                 detections.append({"kind": kind, "x": cx*scale, "y": cy*scale})
         self._merge(detections)
@@ -153,26 +194,51 @@ class Survey:
             if i in used_tracks or j in used_detections:
                 continue
             item = detections[j]
-            self._tracks[i]["points"].append((item["x"], item["y"]))
+            self._tracks[i]["points"].append((item["x"], item["y"], self.evidence["frames"]))
+            if self._last_fixed is not None:
+                self._tracks[i].setdefault("postures", []).append(dict(self._last_fixed))
             used_tracks.add(i)
             used_detections.add(j)
         for j, item in enumerate(detections):
             if j not in used_detections:
-                self._tracks.append({"kind": item["kind"], "points": [(item["x"], item["y"])]})
+                track = {"kind": item["kind"],
+                         "points": [(item["x"], item["y"], self.evidence["frames"])]}
+                if self._last_fixed is not None:
+                    track["postures"] = [dict(self._last_fixed)]
+                self._tracks.append(track)
         self.evidence["accepted"] += len(detections)
         self.evidence["merged"] += len(used_detections)
         self.evidence["new_tracks"] += len(detections)-len(used_detections)
 
-    def entries(self) -> list[dict]:
+    def observed_postures(self, target: dict) -> list[dict[int, int]]:
+        """Fixed tilt postures (servos != 6) that observed the track matching target."""
+        best = None
+        for track in self._tracks:
+            if track["kind"] != target.get("kind") or len(track["points"]) < 2:
+                continue
+            tx = median(p[0] for p in track["points"])
+            ty = median(p[1] for p in track["points"])
+            d = math.hypot(tx - target["x"], ty - target["y"])
+            if d <= MERGE_RADIUS_M and (best is None or d < best[0]):
+                best = (d, track)
+        if best is None:
+            return []
+        return [dict(p) for p in best[1].get("postures", ())]
+
+    def entries(self, *, recent_frames=None) -> list[dict]:
         """Fresh plain-data snapshot in first-observed track order.
 
         observations counts matched frames (not pixels); dispersion is the median
         Euclidean residual in metres about the coordinate-wise median position.
-        Snapshot once after survey; later observations can change list indices.
+        If recent_frames is given, report only sightings in that many latest frames.
+        Later observations can change list indices.
         """
         result = []
         for track in self._tracks:
             points = track["points"]
+            if recent_frames is not None:
+                cutoff = self.evidence["frames"] - recent_frames
+                points = [point for point in points if point[2] > cutoff]
             if len(points) < 2:
                 continue
             x, y = median(p[0] for p in points), median(p[1] for p in points)
@@ -182,7 +248,7 @@ class Survey:
             result.append({"kind": track["kind"], "x": x, "y": y,
                            "bearing_rad": math.atan2(y, x), "distance_m": distance,
                            "observations": len(points),
-                           "dispersion": median(math.hypot(px-x, py-y) for px, py in points)})
+                           "dispersion": median(math.hypot(px-x, py-y) for px, py, _ in points)})
         return result
 
 

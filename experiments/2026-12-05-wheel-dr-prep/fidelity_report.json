@@ -1,0 +1,102 @@
+{
+  "ranges_status": "PLACEHOLDER from FA-7/FA-8 (0.10 s and 0.15 s pulses only, forward/rotate/strafe n=3-6 per cell). Replace from the short-pulse bench (docs/sim2real/tasks/T03b_short_pulse_bench.md). Not measured for the 0.03-0.06 s pulses the policy uses.",
+  "surrogate": {
+    "drive": {
+      "S": 614.7499999999999,
+      "tau_s": 0.031130540870272436,
+      "mean_0.10": 11.290000000000001,
+      "mean_0.15": 19.486666666666665
+    },
+    "strafe": {
+      "S": 614.2499999999998,
+      "tau_s": 0.029100529100529057,
+      "mean_0.10": 11.613333333333335,
+      "mean_0.15": 19.80333333333333
+    },
+    "rotate": {
+      "S": 5.657500000000001,
+      "tau_s": 0.04003535130357933,
+      "mean_0.10": 0.09046666666666665,
+      "mean_0.15": 0.1659
+    }
+  },
+  "n_episodes": 4000,
+  "targets": [
+    {
+      "id": "forward_min_step_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "forward_mm",
+      "target": 15.3,
+      "dr_p2.5": 8.150382550252571,
+      "dr_median": 11.970317823956822,
+      "dr_p97.5": 16.7343886819458,
+      "target_percentile": 90.025,
+      "covered": true,
+      "fraction_in_target_band": 0.15325,
+      "suspect": false,
+      "source": "FA-7 / T03 bench: ugrp1 board speed 35, 0.10 s, n=6, sd 0.7 mm; contact-point translation (not yaw dependent). CAVEAT: ground_projection.measure_contact takes the end columns of the lower envelope, which for a cube seen from above may sit on the top corners. Possible estimator bias of unknown size: in a synthetic render with the same projection model that proxy read 1.17 x the true step on average (0.90-1.50, 54 steps, scatter 1.7 mm), but T03 itself had sd 0.7 mm and no real frame was checked. Compare dx_mm with rx_mm on the T03b anchor rows before trusting 15.3 mm."
+    },
+    {
+      "id": "lateral_leak_ratio_forward_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "lateral_ratio",
+      "target": -0.144,
+      "dr_p2.5": -0.15665397598231387,
+      "dr_median": 0.003291470323748432,
+      "dr_p97.5": 0.1571788884172764,
+      "target_percentile": 6.175,
+      "covered": true,
+      "fraction_in_target_band": 0.203,
+      "suspect": true,
+      "source": "FA-7: -2.2 mm per 15.3 mm step. One contact point mixes lateral translation and yaw x range (0.26 m): a 0.3 deg yaw gives the same 1.4 mm."
+    },
+    {
+      "id": "yaw_leak_forward_0.10s",
+      "motion": "drive",
+      "pulse_s": 0.1,
+      "quantity": "dyaw_rad",
+      "target": -0.03,
+      "dr_p2.5": -0.01182781952435737,
+      "dr_median": -7.852605883171157e-05,
+      "dr_p97.5": 0.011623548447706543,
+      "target_percentile": 0.0,
+      "covered": false,
+      "fraction_in_target_band": 0.0,
+      "suspect": true,
+      "source": "FA-7: -0.03 rad (-1.7 deg) per forward pulse from camera-centroid bearing. A zero-yaw 14 mm advance toward a cube 25 mm off the axis already changes that bearing by 0.02-0.03 rad (camera 0.12 m ahead of the base)."
+    },
+    {
+      "id": "rotate_yaw_bearing_0.10s",
+      "motion": "rotate",
+      "pulse_s": 0.1,
+      "quantity": "dyaw_rad",
+      "target": 0.25,
+      "dr_p2.5": 0.07358176431039697,
+      "dr_median": 0.1465878951487449,
+      "dr_p97.5": 0.24165558289341832,
+      "target_percentile": 98.575,
+      "covered": false,
+      "fraction_in_target_band": 0.05375,
+      "suspect": true,
+      "source": "FA-7: speed 40, 0.10 s, n=3 per side, camera-centroid bearing (parallax inflated)."
+    },
+    {
+      "id": "rotate_yaw_polar_0.10s",
+      "motion": "rotate",
+      "pulse_s": 0.1,
+      "quantity": "dyaw_rad",
+      "target": 0.137,
+      "dr_p2.5": 0.07358176431039697,
+      "dr_median": 0.1465878951487449,
+      "dr_p97.5": 0.24165558289341832,
+      "target_percentile": 43.7,
+      "covered": true,
+      "fraction_in_target_band": 0.1345,
+      "suspect": false,
+      "source": "Recomputed from the T03 raw JSON: polar angle of the cube contact about the base origin, speed 40, 0.10 s, 6 rows (0.130-0.142), dx/dy consistent with rotation about the base. Contour approximated by the blob bottom row."
+    }
+  ],
+  "scope": "surrogate pulse model on the sim reference table; not MuJoCo"
+}

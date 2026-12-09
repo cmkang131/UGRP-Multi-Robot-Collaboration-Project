@@ -1,0 +1,27 @@
+{
+  "schema": "ugrp.wheel_dr_ranges.v1",
+  "robot": "ugrp1",
+  "status": "PLACEHOLDER from FA-7/FA-8 (0.10 s and 0.15 s pulses only, forward/rotate/strafe n=3-6 per cell). Replace from the short-pulse bench (docs/sim2real/tasks/T03b_short_pulse_bench.md). Not measured for the 0.03-0.06 s pulses the policy uses.",
+  "ranges": {
+    "gain_drive": {"lo": 0.9, "hi": 1.6, "basis": "FA-7: real min forward step 15.3 mm (speed 35, 0.10 s, n=6, sd 0.7) vs sim 10.95 mm at value 0.33 (x1.40), 11.29 mm at value 0.35 (x1.36). FA-8 P2 proposed 0.8-1.5; shifted up so the measured x1.36 sits near the middle (66th percentile) instead of the 96th, and 0.9 keeps near-nominal episodes."},
+    "gain_strafe": {"lo": 0.5, "hi": 1.5, "basis": "NO sim-vs-real ratio exists for strafe. T03 left/right at board speed 55/65 gave 6.7-7.3 mm along one axis vs sim 10.6-14.5 mm (about x0.5-0.7) but the camera axis meaning was never verified and the speeds are outside 35-40. Wide placeholder."},
+    "gain_rotate": {"lo": 1.0, "hi": 3.0, "basis": "FA-8 P2 rotation gain 1-3x; FA-7 'real 2-3x sim' used camera-centroid bearing, which is inflated by camera parallax (~1.8x). Contact-point polar angle about the base gives 0.137 rad at speed 40, i.e. about x1.1-1.5 of the sim 0.09-0.12 rad. Range kept at FA-8 until the bench decides."},
+    "leak_lateral": {"lo": -0.16, "hi": 0.16, "basis": "FA-7: forward pulse leaks -2.2 mm per 15.3 mm = 14% lateral (one contact point: cannot separate lateral translation from yaw x range). Symmetric because the sign is robot/trim specific."},
+    "leak_yaw": {"lo": -0.12, "hi": 0.12, "basis": "Mismatch coefficient (yaw command per forward command), NOT rad. FA-8 states per-wheel mismatch +-5%. FA-7 -0.03 rad per forward pulse (bearing based) would need 0.33 and is probably parallax of the lateral shift toward an off-axis cube; it is listed as a suspect target, not covered."},
+    "leak_strafe_yaw": {"lo": -0.2, "hi": 0.2, "basis": "Mismatch coefficient (yaw command per strafe command). FA-8 P2 asks for strafe->yaw coupling 0-0.2 rad/pulse (bearing based); per-wheel gains cannot reach that (needs ~1.9). Placeholder keeps the worst corner of all three leaks within the 0.9 wheel-gain limit."},
+    "deadband_start_fraction": {"lo": 0.30, "hi": 0.34, "basis": "v7 start_fraction 0.325 (user observation: <=30 rest, >=35 moves, midpoint 32.5). Upper bound 0.34 so the teacher value 0.35 always moves."},
+    "dead_time_s": {"lo": 0.0, "hi": 0.02, "basis": "ADDED on top of the sim's own response. FA-8 P2 says real dead time 20-50 ms (FA-7: ~23 ms from a 2-point fit, unverified); the sim reference fits to 31-40 ms already, so the real robot may respond EARLIER than the sim; then a positive added delay points the wrong way. The bench decides; 20 ms is a placeholder cap."}
+  },
+  "targets": [
+    {"id": "forward_min_step_0.10s", "motion": "drive", "pulse_s": 0.10, "quantity": "forward_mm", "value": 15.3, "band": 1.0, "suspect": false,
+     "source": "FA-7 / T03 bench: ugrp1 board speed 35, 0.10 s, n=6, sd 0.7 mm; contact-point translation (not yaw dependent). CAVEAT: ground_projection.measure_contact takes the end columns of the lower envelope, which for a cube seen from above may sit on the top corners. Possible estimator bias of unknown size: in a synthetic render with the same projection model that proxy read 1.17 x the true step on average (0.90-1.50, 54 steps, scatter 1.7 mm), but T03 itself had sd 0.7 mm and no real frame was checked. Compare dx_mm with rx_mm on the T03b anchor rows before trusting 15.3 mm."},
+    {"id": "lateral_leak_ratio_forward_0.10s", "motion": "drive", "pulse_s": 0.10, "quantity": "lateral_ratio", "value": -0.144, "band": 0.05, "suspect": true,
+     "source": "FA-7: -2.2 mm per 15.3 mm step. One contact point mixes lateral translation and yaw x range (0.26 m): a 0.3 deg yaw gives the same 1.4 mm."},
+    {"id": "yaw_leak_forward_0.10s", "motion": "drive", "pulse_s": 0.10, "quantity": "dyaw_rad", "value": -0.03, "band": 0.01, "suspect": true,
+     "source": "FA-7: -0.03 rad (-1.7 deg) per forward pulse from camera-centroid bearing. A zero-yaw 14 mm advance toward a cube 25 mm off the axis already changes that bearing by 0.02-0.03 rad (camera 0.12 m ahead of the base)."},
+    {"id": "rotate_yaw_bearing_0.10s", "motion": "rotate", "pulse_s": 0.10, "quantity": "dyaw_rad", "value": 0.25, "band": 0.02, "suspect": true,
+     "source": "FA-7: speed 40, 0.10 s, n=3 per side, camera-centroid bearing (parallax inflated)."},
+    {"id": "rotate_yaw_polar_0.10s", "motion": "rotate", "pulse_s": 0.10, "quantity": "dyaw_rad", "value": 0.137, "band": 0.01, "suspect": false,
+     "source": "Recomputed from the T03 raw JSON: polar angle of the cube contact about the base origin, speed 40, 0.10 s, 6 rows (0.130-0.142), dx/dy consistent with rotation about the base. Contour approximated by the blob bottom row."}
+  ]
+}

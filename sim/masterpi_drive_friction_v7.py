@@ -186,10 +186,14 @@ def option_record(roller_collision='mesh',idle_robot_contacts='off'):
 
 class HysteresisWorld(FrictionWorld):
     idle_robot_contacts='off'
+    # Opt-in per-episode wheel-dynamics randomization (sim.wheel_dynamics_dr.WheelDR). None keeps the
+    # original relay call below byte-identical.
+    wheel_dr=None
 
     def reset(self,*args,**kwargs):
         self.drive_input_state={}
         self._freeze_state={}
+        if self.wheel_dr is not None:self.wheel_dr.reset()
         return super().reset(*args,**kwargs)
 
     def _freeze_wake(self,rid,c,effective):
@@ -221,7 +225,10 @@ class HysteresisWorld(FrictionWorld):
             for rid,c in self.controllers.items():
                 previous=self.drive_input_state.get(rid)
                 if previous is None:previous=np.zeros(4,dtype=int)
-                effective,state=self.drive_parameters.command_step(c.motor_command,previous)
+                if self.wheel_dr is None:
+                    effective,state=self.drive_parameters.command_step(c.motor_command,previous)
+                else:
+                    effective,state=self.wheel_dr.step(rid,float(self.data.time),c.motor_command,previous,self.drive_parameters)
                 self.drive_input_state[rid]=state
                 c.motor_state[:]=c.motor_command
                 self.data.ctrl[c.wheel_act]=self.drive_parameters.torque_cap_nm*effective
@@ -233,7 +240,7 @@ class HysteresisWorld(FrictionWorld):
             for c in self.controllers.values():c._presentation_dirty=True
 
 
-def build_world(scene, *, drive_profile, contact_profile='cargo_native_v1', params=None, roller_collision='mesh', idle_robot_contacts='off', exact_speedups=None, **kwargs):
+def build_world(scene, *, drive_profile, contact_profile='cargo_native_v1', params=None, roller_collision='mesh', idle_robot_contacts='off', exact_speedups=None, wheel_dr=None, **kwargs):
     if drive_profile != PROFILE:
         raise ValueError('explicit '+PROFILE+' required')
     if roller_collision not in ROLLER_COLLISION_MODES:
@@ -270,4 +277,11 @@ def build_world(scene, *, drive_profile, contact_profile='cargo_native_v1', para
     world.drive_profile_record = world.drive_parameters.record()
     world.drive_profile_record.update(option_record(roller_collision, idle_robot_contacts))
     world.drive_profile_record['xml_sha256'] = hashlib.sha256(world.scene_xml.encode()).hexdigest()
+    # Opt-in wheel-dynamics randomization: wheel_dr = ranges file / WheelDRRanges (drawn from this episode's
+    # seed) / WheelDRParams (fixed); None reads UGRP_WHEEL_DR_CONFIG, unset = off. Added after construction so
+    # the constructor's settling steps run the unmodified relay.
+    from sim.wheel_dynamics_dr import make_wheel_dr
+    world.wheel_dr = make_wheel_dr(wheel_dr, seed=int(kwargs.get('seed') or 0), robot_ids=tuple(world.controllers))
+    if world.wheel_dr is not None:
+        world.drive_profile_record['wheel_dr'] = world.wheel_dr.record()
     return world

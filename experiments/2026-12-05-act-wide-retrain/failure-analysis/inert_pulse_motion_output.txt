@@ -1,0 +1,6 @@
+episodes 50
+episodes with inert-only rows (no moving/mixed rows): n=10  base path cm median 0.34 (max 2.53)  |yaw| deg median 0.61 (max 4.77)  inert rows median 6.5
+episodes with no wheel row before the close: n=11  base path cm median 1.33 (max 2.79)  |yaw| deg median 3.47 (max 5.79)  inert rows median 0
+regress path on [moving rows, inert-only rows, mixed rows, 1]: coefficients per row [ 0.524 -0.026  0.147], intercept 1.22; R^2 0.69
+regress yaw on [moving rows, inert-only rows, mixed rows, 1]: coefficients per row [ 0.978 -0.21   0.705], intercept 3.18; R^2 0.56
+rows by type, all episodes: moving 89 inert-only 316 mixed 288
