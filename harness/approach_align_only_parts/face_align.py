@@ -106,8 +106,93 @@ def _turn_step_up(duration_s):
     return TURN_DURATION_LADDER[-1]
 
 
-def estimate(jpeg, kind, posture, previous=None):
-    """Lower-envelope TLS, derived from main_yaw_feasibility. Returns rejects too."""
+# Real-robot (pitch-table) corner-edge hysteresis, 2026-12-09. On a 45-deg "diamond" cube the two visible bottom edges
+# are both ~40 mm with ~1.0-1.5 mm residuals, so the crisper-edge pick (r1 <= r2) flips between them frame to frame.
+# The ground projection is sheared (projected corner 55-78 deg, |d1@d2| 0.20-0.58 on elephant_r01 rows 134-200), so
+# the two edges' mod-90 yaws differ by 13-35 deg instead of 0, and the 3-frame spread (7 deg tol on ras1) failed in
+# 24 of 30 settled batches (6 unstable batches in a row -> quality_exhausted). With a reference, keep the edge whose
+# yaw is circularly nearest the previous frame's yaw. Sim never sets UGRP_CAMERA_PITCH_TABLE, so sim is unchanged.
+def _edge_hysteresis_on() -> bool:
+    return bool(os.environ.get('UGRP_CAMERA_PITCH_TABLE')) and os.environ.get('UGRP_FACE_ALIGN_EDGE_HYST', '1') != '0'
+
+
+def edge_yaw(d) -> float:
+    """Box yaw (rad, wrapped to [-45, 45) deg) read from one ground-plane edge direction."""
+    return wrap90(math.atan2(d[1], d[0]) - math.pi / 2)
+
+
+def pick_corner_edge(edge1, edge2, yaw_ref=None):
+    """edge = (yaw_rad, residual_m, length_m). No reference: the crisper edge (lower residual, the existing rule).
+    Reference: the edge whose yaw is circularly (mod 90 deg) nearest to it; ties keep edge1."""
+    if yaw_ref is not None:
+        return edge1 if abs(wrap90(edge1[0] - yaw_ref)) <= abs(wrap90(edge2[0] - yaw_ref)) else edge2
+    return edge1 if edge1[1] <= edge2[1] else edge2
+
+
+def next_yaw_ref(yaw_ref, e, tol_rad):
+    """Hysteresis reference after one own estimate. Two-edge frames always update it. A single-edge frame updates it
+    only when it agrees with the current reference within the batch spread tolerance: a corner classified as one
+    flat edge yields a whole-contour fit between the two edges (08l rows 212/213/216 read +10..+14 deg against
+    -20..-28 deg corner frames), which would otherwise move the lock to the other edge."""
+    if not e.get('valid'):
+        return yaw_ref
+    if e.get('two_edges') or (yaw_ref is not None and abs(wrap90(e['yaw_rad'] - yaw_ref)) <= tol_rad):
+        return e['yaw_rad']
+    return yaw_ref
+
+
+def _env_int(name, default, lo, hi):
+    raw = os.environ.get(name)
+    if raw is None or raw == '':
+        return default
+    v = int(raw)
+    if not lo <= v <= hi:
+        raise ValueError(f'{name} must be in {lo}..{hi}, got {v!r}')
+    return v
+
+
+def _env_float(name, default, lo, hi):
+    raw = os.environ.get(name)
+    if raw is None or raw == '':
+        return default
+    v = float(raw)
+    if not (math.isfinite(v) and lo <= v <= hi):
+        raise ValueError(f'{name} must be in {lo}..{hi}, got {v!r}')
+    return v
+
+
+# Opt-in real-robot speed knobs. Defaults are the exact previous constants (settle 3 ticks, 3-frame batch, scale 1.0).
+# Post-pulse settle, measured offline on 7 ras1 runs (elephant_r01, 08i/j/l/m/n, trial_01_live; box cx within 4.5 px
+# of the batch median): frames from p+3 on were settled for lat 97/119, turn 44/47, fwd 16/23 pulses
+# (from p+4 on: 104/119, 45/47, 19/23), so 2 settle ticks keeps most batches clean and the batch median absorbs one
+# late frame. Pulse durations always stay <= 0.15 s (MAX_PULSE_S), the existing adapt cap.
+MAX_PULSE_S = 0.15
+
+
+def _settle_ticks() -> int:
+    return _env_int('UGRP_FACE_ALIGN_SETTLE_TICKS', 3, 1, 10)
+
+
+def _batch_frames() -> int:
+    return _env_int('UGRP_FACE_ALIGN_BATCH_FRAMES', 3, 2, 5)
+
+
+def _pulse_scale() -> float:
+    return _env_float('UGRP_FACE_ALIGN_PULSE_SCALE', 1.0, 0.5, 2.0)
+
+
+def _initial_durations(scale):
+    base = {'turn': .075, 'fwd': .05, 'lat': .10}
+    if scale == 1.0:
+        return base
+    turn = min(TURN_DURATION_LADDER, key=lambda d: abs(d - base['turn'] * scale))
+    return {'turn': turn, 'fwd': round(min(MAX_PULSE_S, base['fwd'] * scale), 3),
+            'lat': round(min(MAX_PULSE_S, base['lat'] * scale), 3)}
+
+
+def estimate(jpeg, kind, posture, previous=None, yaw_ref=None):
+    """Lower-envelope TLS, derived from main_yaw_feasibility. Returns rejects too.
+    yaw_ref: previous own yaw estimate; used only by the real-robot corner-edge hysteresis (pitch table set)."""
     import cv2
     import numpy as np
     from ground_projection import project_pixels
@@ -171,9 +256,15 @@ def estimate(jpeg, kind, posture, previous=None):
     two = r0*len(hits) >= 1.6*cost + 1e-4*len(hits)
     if pitch_table and two and r0 <= .0055 and l0 < .036:
         two = False
+    hyst_pick = None
     if two:
         if pitch_table and min(l1, l2) >= .012:
-            d, residual, length = (d1, r1, l1) if r1 <= r2 else (d2, r2, l2)
+            if yaw_ref is not None and _edge_hysteresis_on():
+                y1, y2 = edge_yaw(d1), edge_yaw(d2)
+                hyst_pick = 1 if pick_corner_edge((y1, r1, l1), (y2, r2, l2), yaw_ref)[0] == y1 else 2
+                d, residual, length = (d1, r1, l1) if hyst_pick == 1 else (d2, r2, l2)
+            else:
+                d, residual, length = (d1, r1, l1) if r1 <= r2 else (d2, r2, l2)
         else:
             d, residual, length = (d1, r1, l1) if l1 >= l2 else (d2, r2, l2)
     else:
@@ -185,12 +276,15 @@ def estimate(jpeg, kind, posture, previous=None):
     if length < .018 or residual > res_cap or (two and (min(l1, l2) < .006 or (not orthogonal and not dominant))):
         return {'valid': False, 'hint': hint, 'reject': 'edge_quality', 'lengths_m': [l1, l2], 'residual_m': residual}
     contact = (np.median(hits[:3], axis=0)+np.median(hits[-3:], axis=0))/2
-    return {'valid': True, 'yaw_rad': wrap90(math.atan2(d[1], d[0])-math.pi/2),
+    out = {'valid': True, 'yaw_rad': wrap90(math.atan2(d[1], d[0])-math.pi/2),
             'two_edges': two, 'lengths_m': [l1, l2], 'residual_m': residual,
             'long_edge_m': float(max(l1, l2)) if two else None,
             'contact_x_m': float(contact[0]), 'contact_y_m': float(contact[1]),
             'cx': float(cents[k, 0]), 'cy': float(cents[k, 1]), 'area': area,
             'face_type': 'see FaceAligner.face'}
+    if hyst_pick is not None:
+        out['edge_pick'] = {'edge': hyst_pick, 'yaws_rad': [edge_yaw(d1), edge_yaw(d2)]}
+    return out
 
 
 class FaceAligner:
@@ -209,7 +303,10 @@ class FaceAligner:
         self.trace, self.pulses, self.samples = [], [], []
         self.rest, self.previous, self.pending_turn = 3, None, False
         self.ticks, self.bad_batches = 0, 0
-        self.duration = {'turn': .075, 'fwd': .05, 'lat': .10}
+        self.settle_ticks, self.batch_frames = _settle_ticks(), _batch_frames()
+        self.duration = _initial_durations(_pulse_scale())
+        self.edge_hyst = _edge_hysteresis_on()
+        self.yaw_ref = None
         self.last = None
         # Face type: the teacher always grasped across the 40 mm face. Measured at |tilt| < 5 deg with two
         # visible edges, the long edge reads 42-43 mm on that face and 35.6-36.2 mm on the 34 mm face
@@ -242,14 +339,16 @@ class FaceAligner:
             self.rest -= 1
             row['state'] = 'settle'
         else:
-            e = estimate(jpeg, self.kind, self.posture, self.previous)
+            e = estimate(jpeg, self.kind, self.posture, self.previous, self.yaw_ref)
             row['estimate'] = e
             self.samples.append(e)
             if e['valid']:
                 self.previous = [e['cx'], e['cy']]
+                if self.edge_hyst:
+                    self.yaw_ref = next_yaw_ref(self.yaw_ref, e, math.radians(max(3.0, 0.7 * _yaw_tol_deg())))
                 if e.get('long_edge_m') and abs(e['yaw_rad']) < math.radians(5):
                     self.long_edges = (self.long_edges + [e['long_edge_m']])[-12:]
-            if len(self.samples) == 3:
+            if len(self.samples) == self.batch_frames:
                 batch = self.samples
                 valid = [v for v in batch if v['valid']]
                 self.samples = []
@@ -301,12 +400,13 @@ class FaceAligner:
                         cmd['duration_s'] = [duration] * 4
                         row['pulse'] = {'mode': mode, 'sign': sign, 'duration_s': duration, 'recover': True}
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
-                        self.rest = 3
+                        self.rest = self.settle_ticks
                         recovered = True
                     if recovered:
                         self.recover_budget -= 1
                         self.recover_used += 1
                         self.previous = None
+                        self.yaw_ref = None
                         row['state'] = 'recover'
                 if recovered:
                     pass
@@ -320,7 +420,7 @@ class FaceAligner:
                         cmd['duration_s'] = [.10] * 4
                         row['pulse'] = {'mode': 'lat', 'sign': self.last_lat, 'duration_s': .10, 'nudge': True}
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
-                        self.rest = 3
+                        self.rest = self.settle_ticks
                     if self.bad_batches >= 6:
                         self.done, self.reason = True, 'quality_exhausted'
                 else:
@@ -340,9 +440,14 @@ class FaceAligner:
                     # too short to overcome the wheel deadband (90800: 99 forward pulses, no motion),
                     # so a pulse that changes nothing is lengthened, and an overshoot is shortened.
                     measure = {'turn': cx, 'fwd': distance, 'lat': mean}
+                    # Within one spread tolerance of the +-45 deg cut the sign of the batch yaw is not resolvable
+                    # (elephant_r01: the same edge read -44.7 and +44.9 deg on consecutive frames).
+                    near_cut = self.edge_hyst and abs(mean) > math.pi / 4 - math.radians(spread_tol_deg)
                     if self.last is not None:
                         mode0, before, sign0 = self.last
                         change = measure[mode0] - before
+                        if self.edge_hyst and mode0 == 'lat':
+                            change = wrap90(change)
                         dead = {'turn': 3.0, 'fwd': .002, 'lat': math.radians(.6)}[mode0]
                         if abs(change) < dead:
                             if mode0 == 'turn':
@@ -363,7 +468,8 @@ class FaceAligner:
                                 else:
                                     self.turn_osc_at_min += 1
                                     self.min_turn_step_px = max(self.min_turn_step_px, abs(change))
-                        elif mode0 == 'lat' and before * measure['lat'] < 0:
+                        elif mode0 == 'lat' and before * measure['lat'] < 0 and not (
+                                self.edge_hyst and max(abs(before), abs(measure['lat'])) > math.pi / 4 - math.radians(spread_tol_deg)):
                             self.duration['lat'] = max(.05, self.duration['lat'] - .025)
                         elif mode0 == 'fwd' and (before - target_m) * (distance - target_m) < 0:
                             self.duration['fwd'] = max(.05, self.duration['fwd'] - .025)
@@ -404,7 +510,8 @@ class FaceAligner:
                         else:
                             pulse = ('turn', -math.copysign(1, cx), self.duration['turn'])
                     elif abs(mean) > math.radians(_yaw_tol_deg()):
-                        pulse = ('lat', -math.copysign(1, mean), self.duration['lat'])
+                        lat_sign = self.last_lat if (near_cut and self.last_lat) else -math.copysign(1, mean)
+                        pulse = ('lat', lat_sign, self.duration['lat'])
                     elif abs(cx) > 30 and not (turn_stalled and self.strafe_center_used >= 2 and abs(cx) <= min_turn_tol):
                         if turn_stalled and self.strafe_center_used < 2:
                             pulse = ('lat', -math.copysign(1, cx), .05)
@@ -456,7 +563,7 @@ class FaceAligner:
                         self.pulses.append(dict(row['pulse'], tick=row['tick']))
                         if mode == 'turn':
                             self.previous = None
-                        self.rest = 3
+                        self.rest = self.settle_ticks
         if len(self.pulses) >= 260 or self.ticks >= 1600:
             self.done, self.reason = True, 'alignment_budget'
         row['command'] = cmd

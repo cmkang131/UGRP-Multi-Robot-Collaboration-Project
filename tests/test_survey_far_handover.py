@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import importlib
 import importlib.util
+import math
 from pathlib import Path
 import sys
 
@@ -363,3 +365,279 @@ def test_face_align_batch_spread_scales_with_yaw_tol_and_stays_3deg_by_default(m
         assert a_default.bad_batches == 1 and not a_default.done
         a_real = _run('10.0')
         assert a_real.bad_batches == 0 and a_real.done is True and a_real.reason == 'aligned_unverified_face'
+
+
+# --- 45-deg diamond cube edge hysteresis, opt-in align speed knobs, histmask1 loader (2026-12-09) ---
+
+ALIGN_ONLY_FA = ROOT / 'harness' / 'approach_align_only_parts' / 'face_align.py'
+PITCH_TABLE = '[[500,2500,-9.8]]'
+_UNSET = ('UGRP_CAMERA_PITCH_TABLE', 'UGRP_FACE_ALIGN_EDGE_HYST', 'UGRP_FACE_ALIGN_SETTLE_TICKS',
+          'UGRP_FACE_ALIGN_BATCH_FRAMES', 'UGRP_FACE_ALIGN_PULSE_SCALE', 'UGRP_FACE_ALIGN_YAW_TOL_DEG')
+
+
+def _both_face_align():
+    """Yield (label, face_align module, approach_core module) for the survey and align-only variants."""
+    with _isolated_survey_modules() as mods:
+        spec = importlib.util.spec_from_file_location('align_only_face_align_45', str(ALIGN_ONLY_FA))
+        ao = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ao)
+        yield from (('survey', mods['face_align'], mods['approach_core']), ('align_only', ao, mods['approach_core']))
+
+
+def _clean_env(monkeypatch):
+    for k in _UNSET:
+        monkeypatch.delenv(k, raising=False)
+
+
+def _diamond_estimate(fa, yaws_deg=(-42.0, 28.0)):
+    """Emulates the real 45-deg cube: two ~40 mm edges whose mod-90 yaws differ by 70 deg (sheared ground projection)
+    and whose crisper edge alternates every frame. Uses the module's own edge picker for the yaw_ref path."""
+    state = {'n': 0}
+    a, b = (math.radians(y) for y in yaws_deg)
+
+    def est(jpeg, kind, posture, previous=None, yaw_ref=None):
+        state['n'] += 1
+        r_a, r_b = (.0010, .0014) if state['n'] % 2 else (.0014, .0010)
+        if yaw_ref is not None and fa._edge_hysteresis_on():
+            yaw = fa.pick_corner_edge((a, r_a, .040), (b, r_b, .039), yaw_ref)[0]
+        else:
+            yaw = a if r_a <= r_b else b
+        return {'valid': True, 'yaw_rad': yaw, 'two_edges': True, 'lengths_m': [.040, .039], 'residual_m': .001,
+                'long_edge_m': .040, 'contact_x_m': .198, 'contact_y_m': 0., 'cx': 305., 'cy': 320., 'area': 9000,
+                'face_type': 'see FaceAligner.face'}
+    return est
+
+
+
+
+def test_pick_corner_edge_is_circular_mod90_near_45deg():
+    for label, fa, _ in _both_face_align():
+        e_cut, e_other = (math.radians(44.9), .0014, .040), (math.radians(28.0), .0010, .039)
+        # The same physical edge reads -44.7 then +44.9 deg across the branch cut: still the nearest (0.4 deg).
+        assert fa.pick_corner_edge(e_cut, e_other, math.radians(-44.7)) is e_cut, label
+        assert fa.pick_corner_edge(e_other, e_cut, math.radians(-44.7)) is e_cut, label
+        # No reference: the existing crisper-edge rule.
+        assert fa.pick_corner_edge(e_cut, e_other) is e_other, label
+        assert abs(math.degrees(fa.wrap90(math.radians(44.9) - math.radians(-44.7)))) == pytest.approx(.4, abs=1e-6)
+        assert fa.edge_yaw(np.array([0., 1.])) == pytest.approx(0.)
+
+
+def test_edge_hysteresis_gate_is_real_robot_only(monkeypatch):
+    for label, fa, _ in _both_face_align():
+        _clean_env(monkeypatch)
+        assert fa._edge_hysteresis_on() is False, label          # sim: no pitch table
+        monkeypatch.setenv('UGRP_CAMERA_PITCH_TABLE', PITCH_TABLE)
+        assert fa._edge_hysteresis_on() is True, label
+        monkeypatch.setenv('UGRP_FACE_ALIGN_EDGE_HYST', '0')
+        assert fa._edge_hysteresis_on() is False, label
+
+
+def _diamond_jpeg():
+    """Synthetic red 45-deg cube corner: two ~30/38 mm bottom edges reading -43.2 and +44.9 deg (look-down posture)."""
+    img = np.full((480, 640, 3), 120, np.uint8)
+    cv2.fillPoly(img, [np.array([[215, 335], [280, 390], [360, 320], [290, 265]], np.int32)], (40, 40, 220))
+    return _encode_bgr(img)
+
+
+def test_estimate_corner_edge_hysteresis_branch_real_frames_only(monkeypatch):
+    posture = {1: 2000, 3: 500, 4: 2500, 5: 1320, 6: 1500}
+    jpeg = _diamond_jpeg()
+    for label, fa, _ in _both_face_align():
+        _clean_env(monkeypatch)
+        sim0, sim_ref = fa.estimate(jpeg, 'red', posture, None), fa.estimate(jpeg, 'red', posture, None, math.radians(40))
+        assert sim0 == sim_ref and 'edge_pick' not in sim_ref, label   # sim: yaw_ref ignored, no new keys
+        monkeypatch.setenv('UGRP_CAMERA_PITCH_TABLE', '[[500,2500,-9.8],[740,2320,-3.0]]')
+        e0 = fa.estimate(jpeg, 'red', posture, None)
+        assert e0['valid'] and e0['two_edges'] and 'edge_pick' not in e0, label
+        y1, y2 = fa.estimate(jpeg, 'red', posture, None, 0.0)['edge_pick']['yaws_rad']
+        assert y1 < 0 < y2, label                                       # the two edges sit on both sides of the cut
+        for ref_deg in (-40.0, 40.0):                                   # each reference keeps its own side's edge
+            e = fa.estimate(jpeg, 'red', posture, None, math.radians(ref_deg))
+            nearest = min((y1, y2), key=lambda y: abs(fa.wrap90(y - math.radians(ref_deg))))
+            assert e['yaw_rad'] == pytest.approx(nearest) and math.copysign(1, e['yaw_rad']) == math.copysign(1, ref_deg), label
+        monkeypatch.setenv('UGRP_FACE_ALIGN_EDGE_HYST', '0')
+        assert fa.estimate(jpeg, 'red', posture, None, y2) == e0, label
+
+
+def test_next_yaw_ref_ignores_disagreeing_single_edge_fits():
+    for label, fa, _ in _both_face_align():
+        tol = math.radians(7)
+        two = {'valid': True, 'two_edges': True, 'yaw_rad': math.radians(-25)}
+        one_far = {'valid': True, 'two_edges': False, 'yaw_rad': math.radians(11)}
+        one_near = {'valid': True, 'two_edges': False, 'yaw_rad': math.radians(-22)}
+        assert fa.next_yaw_ref(None, two, tol) == two['yaw_rad'], label
+        assert fa.next_yaw_ref(None, one_far, tol) is None, label
+        assert fa.next_yaw_ref(two['yaw_rad'], one_far, tol) == two['yaw_rad'], label
+        assert fa.next_yaw_ref(two['yaw_rad'], one_near, tol) == one_near['yaw_rad'], label
+        assert fa.next_yaw_ref(two['yaw_rad'], {'valid': False}, tol) == two['yaw_rad'], label
+
+
+def _run_diamond(fa, ac, monkeypatch, frames=24, yaws_deg=(-42.0, 28.0)):
+    monkeypatch.setattr(fa, 'estimate', _diamond_estimate(fa, yaws_deg))
+    entry = {'kind': 'red', 'x': 0.2, 'y': 0.0, 'bearing_rad': 0.0, 'distance_m': 0.2, 'observations': 2, 'dispersion': 0.0}
+    al = fa.FaceAligner(ac, c, [entry], 0, {1: 2000, 3: 500, 4: 2500, 5: 1320, 6: 1500})
+    al.rest = 0
+    for k in range(frames):
+        if al.done:
+            break
+        al.step(b'fake-jpg', .1 * k)
+    return al
+
+
+def test_diamond_cube_quality_exhausted_without_and_stable_with_hysteresis(monkeypatch):
+    for label, fa, ac in _both_face_align():
+        _clean_env(monkeypatch)
+        monkeypatch.setenv('UGRP_FACE_ALIGN_YAW_TOL_DEG', '10.0')
+        monkeypatch.setenv('UGRP_CAMERA_PITCH_TABLE', PITCH_TABLE)
+        monkeypatch.setenv('UGRP_FACE_ALIGN_EDGE_HYST', '0')     # previous behaviour: the elephant_r01 failure
+        old = _run_diamond(fa, ac, monkeypatch, frames=60)
+        assert old.reason == 'quality_exhausted', label
+        monkeypatch.delenv('UGRP_FACE_ALIGN_EDGE_HYST')
+        new = _run_diamond(fa, ac, monkeypatch, frames=60)
+        assert new.reason != 'quality_exhausted' and new.bad_batches == 0, label
+        lat = [p for p in new.pulses if p['mode'] == 'lat']
+        assert lat and all(p['sign'] == lat[0]['sign'] for p in lat), label   # one consistent orbit direction
+
+
+def test_near_45deg_cut_holds_last_strafe_direction_only_on_real_robot(monkeypatch):
+    for label, fa, ac in _both_face_align():
+        for pitch, expect in ((None, -1.0), (PITCH_TABLE, 1.0)):
+            _clean_env(monkeypatch)
+            monkeypatch.setenv('UGRP_FACE_ALIGN_YAW_TOL_DEG', '10.0')
+            if pitch:
+                monkeypatch.setenv('UGRP_CAMERA_PITCH_TABLE', pitch)
+            est = _diamond_estimate(fa, yaws_deg=(44.5, 44.5))       # batch mean +44.5 deg, i.e. just past the cut
+            monkeypatch.setattr(fa, 'estimate', est)
+            entry = {'kind': 'red', 'x': 0.2, 'y': 0.0, 'bearing_rad': 0.0, 'distance_m': 0.2, 'observations': 2, 'dispersion': 0.0}
+            al = fa.FaceAligner(ac, c, [entry], 0, {1: 2000, 3: 500, 4: 2500, 5: 1320, 6: 1500})
+            al.rest, al.last_lat = 0, 1.0                              # was strafing +1 while reading -44 deg
+            for k in range(3):
+                al.step(b'fake-jpg', .1 * k)
+            assert al.pulses[-1]['mode'] == 'lat' and al.pulses[-1]['sign'] == expect, (label, pitch)
+
+
+def test_align_speed_knobs_default_to_exact_previous_constants(monkeypatch):
+    for label, fa, ac in _both_face_align():
+        _clean_env(monkeypatch)
+        assert (fa._settle_ticks(), fa._batch_frames(), fa._pulse_scale()) == (3, 3, 1.0), label
+        assert fa._initial_durations(1.0) == {'turn': .075, 'fwd': .05, 'lat': .10}, label
+        al = _run_diamond(fa, ac, monkeypatch, frames=3, yaws_deg=(-42.0, -42.0))
+        assert (al.settle_ticks, al.batch_frames) == (3, 3) and al.yaw_ref is None, label
+        assert al.rest == 3 and len(al.pulses) == 1, label            # one pulse after the 3-frame batch, rest 3
+        assert al.pulses[0]['mode'] == 'lat' and al.pulses[0]['duration_s'] == .10, label
+
+
+def test_align_speed_knobs_opt_in_behaviour_and_validation(monkeypatch):
+    for label, fa, ac in _both_face_align():
+        _clean_env(monkeypatch)
+        monkeypatch.setenv('UGRP_FACE_ALIGN_SETTLE_TICKS', '2')
+        monkeypatch.setenv('UGRP_FACE_ALIGN_BATCH_FRAMES', '2')
+        monkeypatch.setenv('UGRP_FACE_ALIGN_PULSE_SCALE', '1.5')
+        al = _run_diamond(fa, ac, monkeypatch, frames=2, yaws_deg=(-42.0, -42.0))
+        assert len(al.pulses) == 1 and al.rest == 2, label             # batch of 2, then 2 settle ticks
+        assert al.pulses[0]['duration_s'] <= fa.MAX_PULSE_S, label
+        assert all(v <= fa.MAX_PULSE_S for v in fa._initial_durations(2.0).values()), label
+        assert fa._initial_durations(1.5)['turn'] in fa.TURN_DURATION_LADDER, label
+        for name, bad in (('UGRP_FACE_ALIGN_SETTLE_TICKS', '0'), ('UGRP_FACE_ALIGN_BATCH_FRAMES', '1'),
+                          ('UGRP_FACE_ALIGN_PULSE_SCALE', '3')):
+            monkeypatch.setenv(name, bad)
+            with pytest.raises(ValueError):
+                fa.FaceAligner(ac, c, [{'kind': 'red', 'x': 0.2, 'y': 0.0, 'bearing_rad': 0.0, 'distance_m': 0.2,
+                                        'observations': 2, 'dispersion': 0.0}], 0,
+                               {1: 2000, 3: 500, 4: 2500, 5: 1320, 6: 1500})
+            monkeypatch.delenv(name)
+
+
+def _fake_histmask_actor(tmp_path, mod, *, transform=None):
+    import hashlib
+    import json as _json
+    from harness import beamact_input as b
+    from harness.grasp_act_data import IMAGE_HW, MODEL_IMAGE_HW, IMAGE_KEYS
+    root = tmp_path / 'actor'
+    root.mkdir(parents=True)
+    meta = {'schema': mod.HISTMASK_SCHEMA, 'history_causal_split_v1': 'wheel_pulse_train_mean',
+            'input_transform': transform if transform is not None else mod.histmask_transform('wheel_pulse_train_mean'),
+            'done_mode': 'balanced_bce_v1', 'contract_sha256': mod.sha256(Path(c.__file__)),
+            'upstream_sha': mod.UPSTREAM_SHA, 'image_hw': list(IMAGE_HW), 'model_image_hw': list(MODEL_IMAGE_HW),
+            'history_layout': '2x2_row_major_oldest_to_newest', 'image_keys': list(IMAGE_KEYS), 'blank_images': False,
+            'stats': {}, 'image_frontend': mod.SEG_FRONTEND}
+    (root / 'adapter.json').write_text(_json.dumps(meta))
+    (root / 'config.json').write_text('{}')
+    (root / 'model.safetensors').write_bytes(b'not-a-model')
+    (root / 'SHA256.json').write_text(_json.dumps({n: hashlib.sha256((root / n).read_bytes()).hexdigest()
+                                                   for n in ('model.safetensors', 'config.json', 'adapter.json')}))
+    assert len(b.MASK_COLUMNS) == 128
+    return root
+
+
+def test_histmask1_schema_load_validation(tmp_path, monkeypatch):
+    import types
+    for name in ('draccus', 'safetensors', 'safetensors.torch'):   # only stubbed where the ACT venv is absent
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            stub = types.ModuleType(name)
+            stub.load_file = lambda *a, **k: {}
+            monkeypatch.setitem(sys.modules, name, stub)
+    from harness import beamact_input as b
+    from harness import grasp_act_policy as root_policy
+    from solo_pipeline.harness import grasp_act_policy as solo_policy
+    for i, mod in enumerate((root_policy, solo_policy)):
+        assert mod.HISTMASK_SCHEMA == 'ugrp.grasp_act.adapter.v2.histmask1'
+        t = mod.histmask_transform('wheel_pulse_train_mean')
+        assert t['columns'] == list(b.MASK_COLUMNS) and (t['history'], t['stride']) == (b.HISTORY, b.STRIDE)
+        assert mod.histmask_transform('off')['columns'] == []
+        # Tampered provenance is rejected before any model is built.
+        bad = dict(t, columns=t['columns'][:-1])
+        with pytest.raises(ValueError, match='history mask provenance mismatch'):
+            mod.GraspActor.load(_fake_histmask_actor(tmp_path / f'bad{i}', mod, transform=bad))
+        # A valid histmask1 adapter passes every adapter gate; this test venv has no pinned LeRobot/torch, so the
+        # next step (building the ACT policy) is where it stops — not at 'checkpoint adapter mismatch'.
+        try:
+            mod.GraspActor.load(_fake_histmask_actor(tmp_path / f'ok{i}', mod))
+        except ValueError as err:
+            assert 'adapter mismatch' not in str(err) and 'provenance' not in str(err), err
+        except Exception:
+            pass
+
+
+class _StubRecheck:
+    """Recheck Survey stand-in: the target track was seen in `observations` of the recheck frames."""
+    def __init__(self, target, observations):
+        self._target = dict(target, observations=observations)
+        self.evidence = {'frames': 0, 'accepted': observations}
+        self.observed = 0
+
+    def observe(self, jpeg, posture):
+        self.observed += 1
+        self.evidence['frames'] += 1
+
+    def entries(self, *, recent_frames=None):
+        return [dict(self._target)] if self._target['observations'] >= 2 else []
+
+
+@pytest.mark.parametrize('observations, confirmed', [(2, False), (3, True)])
+def test_recheck_requires_target_in_every_recheck_frame(monkeypatch, observations, confirmed):
+    """ras1 closed_loop_v2 round_04: a 0.307 m 'target' from floor glare (blob 52-206 px, size ratio 0.14-0.23)
+    was seen in only 2 of 3 recheck frames and correctly aborted. Pin that: 2/3 must NOT confirm."""
+    monkeypatch.delenv('UGRP_SURVEY_FAR_HANDOVER', raising=False)
+    jpeg = _encode_bgr(np.full((480, 640, 3), 128, dtype=np.uint8))
+    target = {'kind': 'red', 'x': 0.3068, 'y': -0.0021, 'bearing_rad': -0.0068,
+              'distance_m': 0.3068, 'observations': 3, 'dispersion': 0.0028}
+    with _isolated_survey_modules() as mods:
+        surv = mods['approach_survey_v1']
+        sa = surv.SurveyApproach(c, lambda entries: 0)
+        sa.entries, sa.index = [target], 0
+        sa.stage, sa._count = 'recheck', 0
+        sa._ticks['recheck'] = 0
+        sa._issued = {1: 2000, 3: 640, 4: 2440, 5: 1320, 6: 1500}
+        sa._recheck = _StubRecheck(target, observations)
+        for k in range(surv.RESTORE_TICKS + surv.POSE_FRAMES):
+            sa.step(jpeg, 12.1 + 0.1 * k)
+        assert sa._recheck.observed == surv.POSE_FRAMES
+        log = [e for e in sa.stage_log if e['stage'] == 'recheck']
+        assert len(log) == 1 and log[0]['confirmed'] is confirmed
+        if confirmed:
+            assert sa.arrived is False and sa.stage == 'approach'
+        else:
+            assert sa.arrived is True and sa.reason == 'near_target_not_reconfirmed'

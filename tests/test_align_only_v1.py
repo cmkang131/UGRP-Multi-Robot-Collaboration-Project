@@ -451,7 +451,7 @@ def _run_kinematic_align(fa, monkeypatch, *, cx0: float, yaw_deg0: float, dist0:
 
     state = {'cx': float(cx0), 'yaw': math.radians(yaw_deg0), 'dist': float(dist0)}
 
-    def fake_estimate(jpeg, kind, posture, previous=None):
+    def fake_estimate(jpeg, kind, posture, previous=None, yaw_ref=None):
         return {
             'valid': True,
             'yaw_rad': state['yaw'],
@@ -592,7 +592,7 @@ def test_face_aligner_turn_deadband_steps_up_smoothly_along_ladder(monkeypatch):
     fa = _load_align_face_mod()
     # Start already at minimum turn duration 0.020 s with frozen cx (simulates hitting deadband):
     # should climb smoothly 0.020 -> 0.025 -> 0.035 -> 0.050 rather than jumping +0.025 to 0.045.
-    def fake_estimate(jpeg, kind, posture, previous=None):
+    def fake_estimate(jpeg, kind, posture, previous=None, yaw_ref=None):
         return {
             'valid': True, 'yaw_rad': 0.0, 'two_edges': True, 'lengths_m': [0.042, 0.035],
             'residual_m': 0.001, 'long_edge_m': 0.042, 'contact_x_m': 0.203, 'contact_y_m': 0.0,
