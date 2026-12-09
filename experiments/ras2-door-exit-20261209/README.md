@@ -2,8 +2,10 @@
 
 ## PowerShell 한 번 실행
 
+UGRP 프로젝트 폴더에서 실행한다.
+
 ```powershell
-& 'C:\Users\kevin\Documents\ChatGPT\UGRP\experiments\ras2-door-exit-20261209\run_ras2_door.ps1'
+& '.\experiments\ras2-door-exit-20261209\run_ras2_door.ps1'
 ```
 
 로봇을 짐 없이 세트장 안에 두고 이동 경로를 비운다. 명령은 RAS2의 기존 V2 설치본에 SSH 한 번으로 접속한다. 비밀번호는 SSH 프롬프트에서 입력한다. 실행에 필요한 동안만 `ugrp-camera.service`를 정지한다. 전용 터널에서 카메라 준비를 확인한 다음 탐색·정렬·통과를 실행하고, 종료하면 해당 서버를 정지하고 이번에 정지시킨 카메라 서비스를 복구한다. 틈을 찾지 못하면 `search_move` 전진을 차단한다. 로그는 `outputs/ras2-door-날짜-시간/`에 저장된다. `-ObserveOnly`는 사진 한 장만 확인하고, `-StopAtDoor`는 문 앞에서 정지한다.
@@ -37,7 +39,7 @@ python3 scripts/ugrp_session.py run ras2-door-server -- \
 기존 Windows 런처를 쓸 때는 첫 PowerShell 창에서 서버와 SSH 포워딩을 함께 시작한다. RAS2의 기존 SSH 계정으로 로그인한 뒤 창을 열어 둔다. 이 런처가 시작하는 Pi 서버는 `127.0.0.1`에 바인딩되며, 노트북은 SSH가 여는 로컬 `8765`와 `8766`에 연결한다.
 
 ```powershell
-& 'C:\Users\kevin\Documents\ChatGPT\UGRP\outputs\run_ras2_sim2real_windows.ps1' -Mode Server -RobotAddress ras2
+& '.\outputs\run_ras2_sim2real_windows.ps1' -Mode Server -RobotAddress ras2
 ```
 
 `/dev/video0`이 `Device is busy`로 표시되면 Pi 서버가 `camera_start` 이벤트 전에 종료된다. Pi에 `ssh ras2@ras2`로 로그인해 `sudo fuser -v /dev/video0`의 PID와 `systemctl --user status ugrp-camera.service --no-pager -l`의 PID를 대조한다. 점유 프로세스가 이 서비스에 속하면 `systemctl --user stop ugrp-camera.service`로 정지하고 `sudo fuser -v /dev/video0`을 다시 실행해 장치가 비었는지 확인한다. 다른 프로세스가 점유하면 해당 작업의 터미널에서 종료한다. Windows 서버 창에서 `camera_start`를 확인한 뒤 관측 명령을 실행한다. 시험 후 이번에 정지시킨 `ugrp-camera.service`는 Pi에서 `systemctl --user start ugrp-camera.service`로 복구한다. [기존 RAS2 보정 절차](https://github.com/cmkang131/UGRP-Multi-Robot-Collaboration-Project/blob/sim2real-align-dr-20261208/docs/sim2real/tasks/T03b_short_pulse_bench.md#L109-L118)
@@ -134,3 +136,17 @@ Windows Python 3.12.10, NumPy 2.5.2, OpenCV 5.0.0. 참조 브랜치 SHA `9dbd814
 21:58 실물 로그에서 기존 코드는 탐색 행 33을 선택하고 오른쪽으로 69펄스를 보냈다. 이후 카메라가 틈을 다시 발견하지 못해 `remembered_opening_not_reacquired`로 종료했다. 탐색 행 353의 카메라 영상에는 틈이 거의 화면 중앙에 보였다.
 
 탐색은 한 바퀴의 명목 회전량을 유지한다. 같은 정지점에서 얻은 여러 영상의 틈 면적 중앙값으로 방향을 고르고, 탐색이 끝난 뒤 짧은 쪽으로 회전한다. 회전량은 바퀴 명령으로 추정하며 실제 각도는 정지 후 새 영상으로 보정한다. 중앙선에 도달하면 한 자리에서 예상 정면과 좌우 한 펄스 방향을 각각 본다. 어안 보정 영상에서 양쪽 벽 끝으로 둘러싸인 영역의 픽셀을 센다. 중앙선과 직진 여유 조건을 충족한 관측 중 면적이 가장 큰 방향을 선택한다. 면적은 움직인 뒤 다시 확인하며, 원래의 0.40–0.62m 폭 범위와 경로 여유를 충족할 때 직진한다.
+
+실행 코드 커밋 `f9b8a1300900ebe93d91ca3650dd2560c9690956`, 실행기 SHA-256 `6919d65d0a2fc94d2acd38d342ae9ae266d691150ef180a1276c8e24092bd943`. Windows Python 3.12.10, OpenCV 5.0.0, NumPy 2.5.2, RAS2 V2 보정과 참조 코드 `9dbd814b6fc9045636defe1f7caac973c60c7905`를 사용했다. 실물 영상 재생과 명목 바퀴 이동량 기반 가짜 보드로 검증했다. 실제 바닥에서의 회전량, 폭, 통과는 미확인이다.
+
+결과 원본은 `outputs/ras2-door-offline-20261209/ras2-aperture-verified-20261209-222018-552/`에 있다.
+
+| 검사 | 결과 | 결과 파일과 SHA-256 |
+|---|---|---|
+| 21:58 실물 관측 재생 | 행 353의 88,133px² 관측 선택, 오른쪽 9펄스 계획. 해당 관측의 영상 추정 폭은 0.266m | `ras2-215849-replay.json` · `1a7311c3453fc7c31f88a1f3ae7de368fed6c12316040aed58a221c39537611f` |
+| 0.52m 합성 틈 | 716틱, 틈 중앙선에서 정렬 후 직진으로 문 평면 통과 | `wide.json` · `e4cd5ae90bd45e2c92e2fa2ecd0642e4fedf1db474dde2689dc3473d1b28c28d` |
+| 문 앞 정지 모드 | 622틱, 면적 정렬 후 문 앞 정지 | `stop.json` · `26a8edbbae28ee15446f00cc45650302e9bee8b92bb29a8cb703af6cd8135a08` |
+| 0.24m 합성 틈 | 643틱, 면적 정렬 후 폭 검사에서 정지 | `narrow.json` · `d476661e6dc8e32ed419e7928277de2d460ff9efe4322f3bdf635642cca65b7d` |
+| 면적 비교 | 두 유효 뷰에 1000px²와 2000px²를 입력했고, 면적이 큰 방향으로 돌아가는 명령을 확인 | `largest-side-view.json` · `d0ea8b5c564745271c4953489d1c3bf4327cd6da2587d406a401fdbb9a4942b4` |
+
+가짜 보드의 카메라 PWM은 모든 틱에서 일정했다. 21:58 실물 원본 `outputs/ras2-door-20261209-215849-712/summary.json` SHA-256 `822712a48b86d3962a0f9f497c8f4ce955767368f156ad6f54879b72614b4892`. 재현 스크립트 `outputs/ras2-door-offline-20261209/source/check_ras2_area.py` SHA-256 `4228f37dbd0d8ee427374605009ea91adb8fcc5356ffe13e8126f60538d4738e`.
