@@ -18,6 +18,8 @@ FOOTPRINT_MARGIN_M = .035
 MIN_OPENING_M = .25
 FORWARD_LOOK_M = .085
 MAX_UNOBSERVED_TRAVEL_M = .80
+SEARCH_SETTLE_TICKS = 4
+SEARCH_CONFIRM_TICKS = 8
 
 
 def make_places(projection):
@@ -206,6 +208,7 @@ def make_nav(kit, places, goal):
             self.turn_pulses = 0
             self.ticks = 0
             self.candidate = None
+            self.candidate_tick = None
             self.door = None
             self.initial_door = None
             self.normal = None
@@ -294,19 +297,29 @@ def make_nav(kit, places, goal):
             return wheels_m, camera_m
 
         def _search(self, observed, walls):
-            if self.candidate is not None and observed is not None:
-                discrepancy = float(np.max(np.linalg.norm(observed - self.candidate, axis=1)))
-                if discrepancy <= .10:
+            if self.candidate is None and observed is not None:
+                self.candidate = observed
+                self.candidate_tick = self.ticks
+                self._log("opening_candidate_brake", frame_id=self.frame_id, jambs=observed.tolist())
+                return self._command()
+            if self.candidate is not None:
+                held_ticks = self.ticks - self.candidate_tick
+                if held_ticks < SEARCH_SETTLE_TICKS:
+                    return self._command()
+                matches = observed is not None and np.max(np.linalg.norm(observed - self.candidate, axis=1)) <= .10
+                if matches:
+                    self.candidate = self.candidate_tick = None
                     self.door = self.initial_door = observed
                     tangent = (observed[1] - observed[0]) / np.linalg.norm(observed[1] - observed[0])
                     self.normal = np.array([-tangent[1], tangent[0]])
                     self.phase = "face_opening"
-                    self._log("opening_confirmed", search_turn_pulses=self.turn_pulses, jambs=observed.tolist())
+                    self._log("opening_confirmed", frame_id=self.frame_id, held_ticks=held_ticks,
+                              search_turn_pulses=self.turn_pulses, jambs=observed.tolist())
                     return self._command()
-            self.candidate = observed
-            if observed is not None:
-                # Stop turning on the first sighting; confirm from a new frame.
-                return self._command()
+                if held_ticks < SEARCH_CONFIRM_TICKS:
+                    return self._command()
+                self.candidate = self.candidate_tick = None
+                self._log("opening_confirmation_timeout", held_ticks=held_ticks)
             if self.turn_pulses >= round(math.tau / kit.CARRY_UNIT["left"]):
                 return self._stop("door_not_found")
             if min(self._clearance(walls, turn=kit.CARRY_UNIT["left"])) <= 0:
@@ -489,7 +502,7 @@ def drive(io, nav, command, pwm, cap_s, out):
             sent = io.ticks[-1]
             next_command = io.t_wall0 + sent["t_wall"] + PERIOD_S
             trace.write(json.dumps({"phase": nav.phase, "clearance": nav.clearance, "command": row, **sent}) + "\n")
-            if nav.phase == "avoid" or io.tick % 5 == 0:
+            if nav.phase == "avoid" or nav.candidate is not None or io.tick % 5 == 0:
                 (frames / f"{io.tick:05d}-{nav.phase}.jpg").write_bytes(jpeg)
             if nav.phase != last_phase:
                 (out / f"{io.tick:05d}-{nav.phase}.jpg").write_bytes(jpeg)

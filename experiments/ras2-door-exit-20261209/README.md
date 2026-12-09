@@ -16,7 +16,7 @@ UGRP 프로젝트 폴더에서 실행한다.
 
 ## 코드 구성
 
-`ras2_through_door.py`는 `sim2real-align-dr-20261208`의 현승 코드에서 카메라 투영, 바퀴 펄스, RAS2 실물 입출력을 사용한다. 출발 자세를 자기 좌표계 원점으로 두고 열린 틈을 모르는 상태로 시작한다. 새 영상마다 초록색 벽 사이를 확인하며, 틈을 처음 보면 회전을 멈추고 다음 영상에서 양쪽 끝을 대조한다. 틈이 확인되면 차체를 그쪽으로 향하게 하고, 짧은 펄스마다 바퀴와 고정 카메라의 이동 공간을 확인하며 접근·통과한다.
+`ras2_through_door.py`는 `sim2real-align-dr-20261208`의 현승 코드에서 카메라 투영, 바퀴 펄스, RAS2 실물 입출력을 사용한다. 출발 자세를 자기 좌표계 원점으로 두고 열린 틈을 모르는 상태로 시작한다. 새 영상마다 초록색 벽 사이를 확인하며, 틈을 처음 보면 회전을 멈춘 뒤 여러 영상에서 양쪽 끝을 대조한다. 틈이 확인되면 차체를 그쪽으로 향하게 하고, 짧은 펄스마다 바퀴와 고정 카메라의 이동 공간을 확인하며 접근·통과한다.
 
 상자 없이 시험할 수 있게 집기·놓기를 호출하는 대신 카메라를 기존 `arm:far` PWM에 고정한다. 기본 `ras2_pick_20261205.json`의 실측 원본 어안 영상과 정면 자세의 피치 보정을 사용한다. `RealIO`와 Pi의 명령 서버는 기존 바퀴·서보 보정과 펄스 만료를 적용한다. 틈의 위치와 차체 이동은 자기 RGB와 발행한 바퀴 명령으로 추정한다. [검출](https://github.com/cmkang131/UGRP-Multi-Robot-Collaboration-Project/blob/sim2real-align-dr-20261208/harness/place_memory_v1.py#L56-L116) · [탐색·정렬·통과](https://github.com/cmkang131/UGRP-Multi-Robot-Collaboration-Project/blob/sim2real-align-dr-20261208/harness/carry_nav_v1.py) · [RAS2 보정](https://github.com/cmkang131/UGRP-Multi-Robot-Collaboration-Project/blob/sim2real-align-dr-20261208/configs/real_robot/ras2_pick_20261205.json)
 
@@ -171,3 +171,9 @@ Windows Python 3.12.10, NumPy 2.5.2, OpenCV 5.0.0. 참조 브랜치 SHA `9dbd814
 관측 영상, 명령과 결과는 `outputs/ras2-door-offline-20261209/ras2-reactive-verified-20261209-225618-670/`에 보관한다. 결과 SHA-256은 `archived-frames.json` `5c8d9dc90bff37ebc00f9c439757aeb617c08603410812de9253137bf6ec293f`, `wide.json` `0494c6fb540d50e4105ba5d73f6cb577c592ac00e257a12e418d11d59c0b01c4`, `offset.json` `b8ea9595aa6c72c4037a267931223975e7f1a6c2f74f8cb20b2584ff9cc56602`, `blocked.json` `873086a745eb68c451c42c4b5bd12586dd90644ea609f62601b3f765705f6ebb`이다. 재현 스크립트 `outputs/ras2-door-offline-20261209/source/check_ras2_reactive.py` SHA-256 `be86ede9e95ede47363204aea41080657bb90316410f7c80d10ee84d8d3cd724`. 22:24 실물 원본 `outputs/ras2-door-20261209-222411-519/summary.json` SHA-256 `98f0fb193c382c081d90ebe25a6bd390750b1573ec3afaa4e39fd0d84484a293`.
 
 루프백 가짜 서버에서 관측 모드와 시간제한 종료, 양쪽 실행의 서버 정지 수신을 확인했다. 시간제한 실행의 최소 전송 간격은 0.125초다. `outputs/ras2-door-offline-20261209/`의 `cli-observe-reactive-34e1fa/summary.json` SHA-256 `42d92ab7286568b3c179855ce20a55520769fb04462aa644aae7a9a5f93a7fdc`, `cli-cap-reactive-34e1fa/summary.json` SHA-256 `0e84894627c1e06039cf2b4c1fcde20a587e4230ccc4506c1e802108aa6d5844`.
+
+## 2026-12-09 첫 검출 후 정지 유지
+
+23:13 실물 실행에서 카메라 73프레임 중 틈 후보는 한 프레임에서 잡혔다. 9.093초에 정지 명령이 적용됐고 9.250초에 다시 왼쪽 회전 명령이 적용됐다. 카메라 프레임 102와 104의 JPEG는 당시 저장 간격에 포함되지 않았다.
+
+첫 틈 후보를 저장하는 즉시 바퀴를 정지한다. 최소 4제어 주기 동안 정지를 유지한 뒤 새 프레임에서 두 벽 끝을 대조한다. 중간에 검출이 사라져도 후보를 최대 8제어 주기까지 유지한다. 같은 틈을 재확인하면 접근 단계로 넘어가고, 확인 시간 안에 다시 보이지 않으면 제자리 탐색을 재개한다. 첫 정지와 확인 중 영상을 저장한다.
