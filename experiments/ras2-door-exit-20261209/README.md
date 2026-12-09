@@ -158,3 +158,16 @@ Windows Python 3.12.10, NumPy 2.5.2, OpenCV 5.0.0. 참조 브랜치 SHA `9dbd814
 새 실행기는 첫 틈 관측에서 바퀴를 멈추고 새 프레임으로 확인한다. 고정 카메라로 초록색 벽 밑선과 틈을 추적한다. 차체 및 바퀴와 카메라 돌출부를 각각 여유가 있는 바닥 영역으로 모델링해 다음 회전의 쓸림과 전진 약 8.5cm 구간을 확인한다. 위험이 예상되면 먼저 정지하고, 회전 경로가 비어 있고 전진 여유가 늘어나는 방향으로 한 펄스씩 회전한다. 회전 여유가 없으면 정지한다.
 
 차체 영역은 저장소 도면의 185×162mm, 카메라 영역은 고정 자세의 투영과 35mm 여유를 사용했다. 최소 통과 폭 추정값은 0.25m다. 양쪽 끝이 시야에서 벗어나면 최근 관측과 펄스 이동량을 최대 0.80m까지 사용하면서 새 영상의 벽 검사를 계속한다. 전방 RGB에서 가려진 옆면과 뒤쪽 벽은 이전 관측으로 추정한다. 실제 RAS2의 회피와 통과는 재주행하지 않았다.
+
+실행 코드 커밋 `cc88e8412cfb4eea5525cdce86e653ba4d82bbd7`, 실행기 SHA-256 `dd8c69ec552597c31565851fd8975883f40b6c2e597ab93d2f59580d10d371df`. Windows Python 3.12.10, OpenCV 5.0.0, NumPy 2.5.2, RAS2 V2 보정과 참조 코드 `9dbd814b6fc9045636defe1f7caac973c60c7905`를 사용했다.
+
+| 검사 | 결과 | 로컬 결과 파일 |
+|---|---|---|
+| 22:24 실물 영상 재생 | 첫 영상에서 틈을 잠정 검출해 회전 0펄스, 같은 프레임을 반복 입력해도 대기. 저장된 두 개별 프레임에서 틈을 확인하고 단계 전환 | `archived-frames.json` |
+| 0.52m 합성 틈 | 4펄스 탐색, 97틱 통과. 중심에서 0.14m 옆으로 출발했을 때 6펄스 탐색, 106틱 통과. 두 시험에서 가짜 보드의 바퀴와 카메라가 문설주에 닿지 않음 | `wide.json` · `offset.json` |
+| 문 앞 정지와 0.24m 합성 틈 | 정지 모드는 67틱에 문 앞 정지. 좁은 틈은 86틱에 폭 검사로 중단 | `stop-at-door.json` · `narrow.json` |
+| 바퀴 또는 카메라 충돌 예상 | 벽 점을 좌우에 각각 입력한 네 모델 시험에서 정지 후 반대 방향으로 회전해 통과. 회전 여유가 없는 별도 시험은 무이동 종료 | `avoid-camera-*.json` · `avoid-wheel-*.json` · `blocked.json` |
+
+관측 영상, 명령과 결과는 `outputs/ras2-door-offline-20261209/ras2-reactive-verified-20261209-225618-670/`에 보관한다. 결과 SHA-256은 `archived-frames.json` `5c8d9dc90bff37ebc00f9c439757aeb617c08603410812de9253137bf6ec293f`, `wide.json` `0494c6fb540d50e4105ba5d73f6cb577c592ac00e257a12e418d11d59c0b01c4`, `offset.json` `b8ea9595aa6c72c4037a267931223975e7f1a6c2f74f8cb20b2584ff9cc56602`, `blocked.json` `873086a745eb68c451c42c4b5bd12586dd90644ea609f62601b3f765705f6ebb`이다. 재현 스크립트 `outputs/ras2-door-offline-20261209/source/check_ras2_reactive.py` SHA-256 `be86ede9e95ede47363204aea41080657bb90316410f7c80d10ee84d8d3cd724`. 22:24 실물 원본 `outputs/ras2-door-20261209-222411-519/summary.json` SHA-256 `98f0fb193c382c081d90ebe25a6bd390750b1573ec3afaa4e39fd0d84484a293`.
+
+루프백 가짜 서버에서 관측 모드와 시간제한 종료, 양쪽 실행의 서버 정지 수신을 확인했다. 시간제한 실행의 최소 전송 간격은 0.125초다. `outputs/ras2-door-offline-20261209/`의 `cli-observe-reactive-34e1fa/summary.json` SHA-256 `42d92ab7286568b3c179855ce20a55520769fb04462aa644aae7a9a5f93a7fdc`, `cli-cap-reactive-34e1fa/summary.json` SHA-256 `0e84894627c1e06039cf2b4c1fcde20a587e4230ccc4506c1e802108aa6d5844`.
