@@ -177,3 +177,7 @@ Windows Python 3.12.10, NumPy 2.5.2, OpenCV 5.0.0. 참조 브랜치 SHA `9dbd814
 23:13 실물 실행에서 카메라 73프레임 중 틈 후보는 한 프레임에서 잡혔다. 9.093초에 정지 명령이 적용됐고 9.250초에 다시 왼쪽 회전 명령이 적용됐다. 카메라 프레임 102와 104의 JPEG는 당시 저장 간격에 포함되지 않았다.
 
 첫 틈 후보를 저장하는 즉시 바퀴를 정지한다. 최소 4제어 주기 동안 정지를 유지한 뒤 새 프레임에서 두 벽 끝을 대조한다. 중간에 검출이 사라져도 후보를 최대 8제어 주기까지 유지한다. 같은 틈을 재확인하면 접근 단계로 넘어가고, 확인 시간 안에 다시 보이지 않으면 제자리 탐색을 재개한다. 첫 정지와 확인 중 영상을 저장한다.
+
+실행 코드 커밋 `b4ea7d318ea0afa2c712e00ef26374dd1f2b19f6`, 실행기 SHA-256 `017e2a361d9ca15d457b1d46dbf6fdfda2c5a88c34e45cf04680286b715713d8`. 앞 절과 같은 Windows 환경과 보정을 사용했다. 22:24 실물 JPEG에 미검출과 중복 프레임을 삽입해 최초 검출부터 4주기 후 재검출까지 바퀴 명령이 0임을 확인했다. 한 장에서만 보인 입력에서는 8주기 후 회전이 재개됐다. 합성 0.52m 틈은 회전 4펄스에서 탐색을 멈추고 통과했으며, 총 100틱이 걸렸다. 실제 RAS2 재주행은 하지 않았다.
+
+검증 원본은 `outputs/ras2-door-offline-20261209/ras2-search-hold-20261209-232340-798/`에 있다. SHA-256은 `intermittent-detection.json` `5c4e1d2b809a870f92f4894f6897e2258937895809d4aa197508bf547c34efa0`, `single-detection-timeout.json` `a9d2d5f6d464ace451777ef9babc71f7f83fafb48c5b178fefb4d54cde961394`, `wide.json` `b0bfba53275b57ecddb1bd5d0fc72f50fa6bac69c00d29d13692351126352ce7`이다. 재현 코드 `outputs/ras2-door-offline-20261209/source/check_ras2_search_hold.py` SHA-256 `a3db89c15deb22cef2aae0d47052c1a4c2d93e259470f90d9223f945c6d74d1f`. 23:13 실물 바퀴 명령 `outputs/ras2-door-20261209-231356-845/commands.jsonl` SHA-256 `c5bf294ff6a1df181afd477dee852d74df025c0de65bca9f8cb1876905ce1383`.
