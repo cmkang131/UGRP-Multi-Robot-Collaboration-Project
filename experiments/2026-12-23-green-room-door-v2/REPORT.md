@@ -40,3 +40,7 @@
 - `stage2_out/run_place_e2e/seg-049-align-12-pan-1500-0.jpg`, `seg-050-post-place-verify-pan-1500-0.jpg` (1차 문 배치 및 후진 이슈 확인)
 - `stage2_out/run_place_e2e2_scan_sheet.jpg` (2차 뒷벽 무충돌 스캔 및 문 뒤 `ras2` 가림 확인)
 - `r1_after_back6.jpg`, `stage2_out/run_place_final_scan_sheet.jpg` (재파지 및 `s1=1480` 전 프레임 고정·문틀 좌측 15° 직전 도달 확인)
+
+## 독립 실행 릴리스 준비 및 `ras2` 현황 (2026-12-23 추가)
+- **통합 스크립트·문서 추가:** `grasp_deterministic.py`(`--rig ras1|ras2` 프리셋 및 `s4` 상한 가드, 반사광 내성 바운딩박스 중심, `miss_streak <= 6` 후진 정지 가드, `locked` 확인), `configs/ras2_green_oof_v2.json`(경로 익명화), `QUICKSTART.md`(친구용 3단계 복사-실행 가이드).
+- **`ras2` 실물 상태:** `ras2_green_oof_v2.json` 및 패치된 `track_door_segment_v2.py` 동기화 완료, 초기 카메라·배터리(`7,610–7,674 mV`) 확인 완료. 다만 Stage 1 서버 기동 직전 `ras2`가 Tailscale 오프라인(`Connection timed out`)으로 전환되어 실물 Stage 1→2 완주는 재연결 후 이어서 진행 예정.

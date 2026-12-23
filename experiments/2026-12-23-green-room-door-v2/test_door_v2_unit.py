@@ -123,3 +123,32 @@ def test_back_wall_retreat_stall_guard():
     d3 = aligner.decide(seg)
     assert aligner.back_wall_blocked is True
     assert d3[0] == 'lat' and d3[3] == 'orbit_perpendicular_to_segment'
+
+
+def test_ras2_green_config_servo_offset_zero():
+    cfg = json.loads((HERE / 'configs' / 'ras2_green_oof_v2.json').read_text())
+    assert cfg['robot_id'] == 'ras2'
+    assert cfg['servos']['4']['offset_pwm'] == 0
+    assert cfg['vision']['red_hue_max'] == 7
+
+
+def test_grasp_deterministic_rig_presets():
+    spec = importlib.util.spec_from_file_location('grasp_deterministic_test', HERE / 'grasp_deterministic.py')
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    ras2 = mod.RIG_PRESETS['ras2']
+    assert ras2['s4_cap'] == 2400
+    for key in ('far', 'near', 'pre', 'verify_closed'):
+        assert ras2[key]['4'] <= 2400
+    assert ras2['touch_s4'] <= 2400
+    assert ras2['mid_lift_s4'] <= 2400
+
+    ras1 = mod.RIG_PRESETS['ras1']
+    assert ras1['touch_s4'] == 2030
+    assert ras1['s4_cap'] == 2500
+    assert ras1['verify_closed']['1'] == 1480
