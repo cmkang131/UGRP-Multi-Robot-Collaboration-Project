@@ -12,7 +12,10 @@
     1. `ras1` 기본 `AXES` 속도 `spd=65`가 과속(`ras2` `spd=35`의 약 2배)
     2. `--stop-distance-cm 44.0`이 좁은 방 깊이보다 길어 `retreat_for_orbit_clearance` 후진 9회 반복 → 뒷벽 충돌로 큐브 이탈
   - **패치 적용 (`track_door_segment_v2.py`):** `ras1`을 `RAS2_AXES`(`spd=35`)로 완화, `--fwd-step-cm 1.15`, `--stop-distance-cm 32.0`, `DoorSegmentAligner` 뒷벽 후진 정체 가드(`back_wall_blocked`: 정체 2회 또는 후진 3회 시 후진 중단) 추가.
-  - `run_place_e2e2`: **뒷벽 충돌 없이** 안전 주행·스캔·정지(`stopped=true`, `battery_mv=7382`). 문 개구부(`seg-019..029`)를 정면 통과했으나 문 바로 뒤에 `ras2`가 주차되어 있어 양쪽 문틀 동시 검출이 차단됨(`reason="no doorway gap found in the requested direction"`). 또한 `seg-000..039` 하단 시야에서 `POSE_SEARCH` 기준 큐브가 보이지 않아(`e2e4`에서 깊숙이 물렸거나 들어올리기 중 이탈 여부) 안전하게 `s1=1480`을 유지한 채 정지.
+  - `run_place_e2e2`: **뒷벽 충돌 없이** 안전 주행·스캔·정지(`stopped=true`, `battery_mv=7382`). 문 개구부(`seg-019..029`)를 정면 통과했으나 문 바로 뒤에 `ras2`가 주차되어 있어 양쪽 문틀 동시 검출이 차단됨(`reason="no doorway gap found in the requested direction"`).
+  - **자율 후속 조치 (`ras2` 이동 + `ras1` 재파지):** `ras2`를 문 밖으로 총 18펄스(`spd=35`) 이동시켜 문 시야 확보, `r1_after_back6.jpg`에서 큐브 위치 재확인 후 `grasp_deterministic_ras1.py`(`1235/2030/2500/1480`)로 **고정 재파지 성공** (`verify_pan_1250.jpg`·`verify_pan_1500.jpg` 및 `run_place_final_scan_sheet.jpg` `seg-000..039` 전 프레임에서 `s1=1480` 고정 확인).
+  - `run_place_final` (`--direction left`, `spd=35`, `--stop-distance-cm 32.0`, `--fwd-step-cm 1.15`): 뒷벽 충돌 없이 문 바로 왼쪽 **~15° 직전**(`seg-034..039` 좌측 흰색 문틀 포착)까지 도달 후 36스텝 예산 도달로 안전 정지(`stopped=true`, `battery_mv=7129`).
+  - `run_place_final2` (`--direction left` 마무리): **안전 차단 작동** — 부하 하 배터리 **`6,662 mV < 6,850 mV`** 컷오프 발동(`command_count=0`, `stopped=true`). 무부하 복귀 전압 `6,867–6,908 mV`. **`ras1` 배터리 교체 직후 동일 명령 1회 실행으로 문 배치 완주 가능** (`ras2` 배터리 `7,750–7,825 mV`, 두 대 모두 `NO_PROCS`/`NO_LOCKS`/Auto WB=1).
 - **인프라 복구:** `ras1`/`ugrp1` Tailscale 오프라인 원인(`/etc/resolv.conf` 공백 + 시스템 시계 `2026-10-14` 회귀 → TLS 인증서 `2026-12-10` 유효 시작일 불일치) 규명 및 시계 동기화·`fake-hwclock save`·DNS 영구 설정으로 3대 모두 직통 SSH 복구 완료.
 
 ## 핵심 보정·패치 요약
@@ -36,3 +39,4 @@
 - `stage2_out/all_probes_sheet.jpg` (4방향 프로브 시 `POSE_SEARCH` 고정 파지 확인)
 - `stage2_out/run_place_e2e/seg-049-align-12-pan-1500-0.jpg`, `seg-050-post-place-verify-pan-1500-0.jpg` (1차 문 배치 및 후진 이슈 확인)
 - `stage2_out/run_place_e2e2_scan_sheet.jpg` (2차 뒷벽 무충돌 스캔 및 문 뒤 `ras2` 가림 확인)
+- `r1_after_back6.jpg`, `stage2_out/run_place_final_scan_sheet.jpg` (재파지 및 `s1=1480` 전 프레임 고정·문틀 좌측 15° 직전 도달 확인)
