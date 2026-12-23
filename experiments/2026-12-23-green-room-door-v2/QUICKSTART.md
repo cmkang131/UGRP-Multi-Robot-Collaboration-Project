@@ -91,14 +91,15 @@ ssh <SSH_HOST> "python3 ~/ugrp_door_v2/experiments/2026-11-12-green-wall/track_d
 ```
 
 ### 3-2. **`ras1`** Stage 2 실행
-(`ras1`은 `servos.4.offset_pwm = -100`이므로 실제 보드 `s4`는 `2000`입니다. 방향은 `left` 또는 `right`로 먼저 `--move` 없이 프로브해 선택하세요.)
+(`ras1`은 `servos.4.offset_pwm = -100`이므로 실제 보드 `s4`는 `2000`입니다. 방향은 `left` 또는 `right`로 먼저 `--move` 없이 프로브해 선택하세요. `--lens`는 로봇의 카메라 렌즈 보정 JSON, `--ras2-optics`는 `geometry.py`/`poses.py`가 들어 있는 폴더 경로이며, `camera-chain.json`은 `green_wall_mapper.py`와 같은 폴더에 이미 포함돼 있습니다.)
 ```bash
 POSE='{"1":1480,"3":650,"4":2000,"5":1950,"6":1500}'
 ssh <SSH_HOST> "python3 ~/ugrp_door_v2/experiments/2026-11-12-green-wall/track_door_segment_v2.py \
   ~/ugrp_door_v2/run_place_ras1 \
   --rig ras1 \
   --runtime ~/ugrp_sim2real/scripts \
-  --lens ~/ugrp_door_v2/experiments/2026-09-29-calibration-verification/ras1/camera-chain.json \
+  --lens <RAS1_LENS_JSON> \
+  --ras2-optics ~/MasterPi/tools/red_block_20261112 \
   --direction left \
   --stop-distance-cm 32.0 \
   --fwd-step-cm 1.15 \
