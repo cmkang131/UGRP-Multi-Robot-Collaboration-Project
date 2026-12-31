@@ -145,11 +145,11 @@ def test_ras2_and_ugrp1_hard_s4_cap_2400_all_poses():
         assert ras2[k]['3'] == 1155
         assert ras2[k]['4'] == 1930
         assert ras2[k]['5'] == 2410
-    # ugrp1 Dec 31 calibrated touch PWM (s3=1000, s4=1930, s5=2410, cx=328, cy=365, far_stop_cy=400)
+    # ugrp1 Dec 31 calibrated touch PWM (s3=1000, s4=1930, s5=2410, cx=328, cy=365, far_stop_cy=435)
     ugrp1 = grs.RIG_PRESETS['ugrp1']
     assert ugrp1['target_cx'] == 328.0
     assert ugrp1['target_cy'] == 365.0
-    assert ugrp1['far_stop_cy'] == 400.0
+    assert ugrp1['far_stop_cy'] == 435.0
     for k in ('touch', 'place_touch', 'place_release'):
         assert ugrp1[k]['3'] == 1000
         assert ugrp1[k]['4'] == 1930
@@ -1837,3 +1837,149 @@ def test_front_wall_clearance_on_sign2_lost(tmp_path):
     assert all(w < 0 for w in wheel_rows[0]['wheels'])
     assert max(wheel_rows[0]['duration_s']) <= 0.08
     session.close()
+
+
+def test_near_align_raw_upper_half_creeps_fwd(tmp_path):
+    """When warped NEAR misses but raw sees cube in upper half (cy < 240), creep fwd instead of backing (#425/#426)."""
+    preset = grs.RIG_PRESETS['ugrp1']
+    assert preset['far_stop_cy'] == 435.0
+
+    # Build a safe grey-carpet image with a bright green cube at top-center (cx=300, cy=60 < 240).
+    rng = np.random.default_rng(11)
+    top_im = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    top_im = np.clip(top_im.astype(int) + rng.integers(-20, 21, top_im.shape), 0, 255).astype(np.uint8)
+    top_im[25:95, 265:335] = (40, 225, 40)
+    _, top_buf = cv2.imencode('.jpg', top_im)
+    top_cube_jpg = top_buf.tobytes()
+
+    locked_im = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    cx_t, cy_t = int(preset['target_cx']), int(preset['target_cy'])
+    locked_im[cy_t - 40:cy_t + 40, cx_t - 40:cx_t + 40] = (40, 225, 40)
+    _, lock_buf = cv2.imencode('.jpg', locked_im)
+    locked_jpg = lock_buf.tobytes()
+
+    # Adapter crops top 120 px (simulating ugrp1 zoomed f_real=420 warp clipping y=25..95 out of warped FOV!).
+    class _TopCropAdapter:
+        def transform_frame(self, jpeg_bytes: bytes) -> bytes:
+            im = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
+            im[:120, :] = (120, 120, 120)
+            _, b = cv2.imencode('.jpg', im)
+            return b.tobytes()
+
+    link = _FakeRobotLink()
+    # Frame 1 & 2: cube in upper half of raw (warped=None) -> MUST creep fwd, NEVER back!
+    # Frame 3+: cube enters warped NEAR lock -> finishes cleanly!
+    cam = _FakeCameraLink(lambda n: top_cube_jpg if n <= 2 else locked_jpg)
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, preset['near'], preset['s4_cap'],
+        True, tmp_path, cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    grs.run_stage1_pick(session, _TopCropAdapter(), 'ugrp1', color='green', skip_far=True, skip_hold_check=True)
+    wheel_rows = [r for r in link.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    assert len(wheel_rows) == 2
+    assert all(all(w > 0 for w in r['wheels']) for r in wheel_rows)  # BOTH pulses are gentle fwd!
+    session.close()
+
+    # Live regression check on Trial 1 failing frame when present on disk.
+    reg_jpg = (
+        Path(__file__).resolve().parent
+        / 'runs'
+        / 'live_3r_act_20261231_bugged_attempts'
+        / '20261231T103239_cmas_3r_none_nemotron'
+        / 'r1_s0_ugrp1'
+        / 'near_not_found.jpg'
+    )
+    if reg_jpg.exists():
+        raw_b = grs.detect_color_raw(reg_jpg.read_bytes(), color='green')
+        assert raw_b is not None and raw_b[2] < 240.0, raw_b
+
+
+def test_door_approach_lost_gap_backs_pans_and_saves_frames(tmp_path, monkeypatch):
+    """DOOR_APPROACH caps blind lost rot to <=2, backs+pan-rescans, guards front wall, saves door_lost_step*.jpg (#429)."""
+    preset = grs.RIG_PRESETS['ugrp1']
+    # Open safe blank frame (not front-blocked).
+    safe_im = np.full((480, 640, 3), (125, 120, 120), dtype=np.uint8)
+    safe_im[:80, :] = (240, 240, 240)
+    rng = np.random.default_rng(13)
+    safe_im[220:, :] = np.clip(safe_im[220:, :].astype(int) + rng.integers(-25, 26, safe_im[220:, :].shape), 0, 255).astype(np.uint8)
+    _, sbuf = cv2.imencode('.jpg', safe_im)
+    safe_jpg = sbuf.tobytes()
+
+    calls = {'n': 0}
+
+    def fake_gap(_img):
+        calls['n'] += 1
+        # Pan step 1 sees centered gap, then ALL approach/rescan frames lose it!
+        if calls['n'] == 1:
+            return {'method': 'carpet_gap', 'x0': 270, 'x1': 370, 'cx': 320.0, 'width_px': 100, 'dx_px': 10.0}
+        return None
+
+    monkeypatch.setattr(grs, 'detect_carpet_doorway_gap', fake_gap)
+    link = _FakeRobotLink()
+    cam = _FakeCameraLink(lambda _: safe_jpg)
+    handoff = {**preset['verify_closed'], '1': 1480}
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, handoff, preset['s4_cap'],
+        False, tmp_path, cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    session.lock_gripper_for_carry()
+    with pytest.raises(RuntimeError, match='lost carpet doorway gap'):
+        grs.run_stage2_carpet_door_place(session, 'ugrp1', 'right')
+    wheel_rows = [r for r in link.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    rot_rows = [r for r in wheel_rows if r['wheels'][0] * r['wheels'][1] < 0]
+    back_rows = [r for r in wheel_rows if all(w < 0 for w in r['wheels'])]
+    assert len(rot_rows) <= 2, f'blind lost rotations exceeded cap of 2: {len(rot_rows)}'
+    assert len(back_rows) >= 1, 'expected back pulse during lost-gap recovery'
+    assert (tmp_path / 'door_lost_step0.jpg').exists()
+    assert (tmp_path / 'doorway_lost.jpg').exists()
+    session.close()
+
+
+def test_far_search_raw_fallback_and_360_spin(tmp_path):
+    """FAR_SEARCH falls back to detect_color_raw (ugrp1 bottom-edge pan_2250.jpg) & 360 chassis spin (#435)."""
+    pan_jpg = Path(__file__).resolve().parent / 'fixtures/ugrp1_green_pan_2250.jpg'
+    if pan_jpg.exists():
+        br = grs.detect_color_raw(pan_jpg.read_bytes(), color='green')
+        assert br is not None and br[0] >= 1000 and br[2] >= 420.0, br
+
+    preset = grs.RIG_PRESETS['ugrp1']
+    # Bottom-edge green cube cropped out by adapter warp -> detect_warped returns None, detect_color_raw finds it!
+    raw_im = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    raw_im[430:478, 290:350] = (40, 225, 40)
+    _, raw_buf = cv2.imencode('.jpg', raw_im)
+    raw_cube_jpg = raw_buf.tobytes()
+
+    blank_im = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    blank_im[:80, :] = (240, 240, 240)
+    _, blank_buf = cv2.imencode('.jpg', blank_im)
+    blank_jpg = blank_buf.tobytes()
+
+    class _AlwaysBlankWarp:
+        def transform_frame(self, _b: bytes) -> bytes:
+            return blank_jpg
+
+    # Case 1: Found on pan=2250 via raw fallback -> rotates rot_l then switches straight to NEAR!
+    link = _FakeRobotLink()
+    n_pan = len(preset['pan_order'])
+    idx_2250 = preset['pan_order'].index(2250) + 1
+    cam = _FakeCameraLink(lambda n: raw_cube_jpg if n >= idx_2250 else blank_jpg)
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, preset['far'], preset['s4_cap'],
+        True, tmp_path / 'raw_fb', cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    grs._run_far_search_and_approach(session, _AlwaysBlankWarp(), preset, 'ugrp1', color='green')
+    assert session.pwm['3'] == preset['near']['3']
+    session.close()
+
+    # Case 2: Missed all 7 pans + recheck + nose probe -> 360 spin finds cube on spin #2!
+    link2 = _FakeRobotLink()
+    cam2 = _FakeCameraLink(lambda n: raw_cube_jpg if n >= n_pan + 4 else blank_jpg)
+    session2 = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, preset['far'], preset['s4_cap'],
+        True, tmp_path / 'spin360', cap_s=60, link=link2, cam=cam2, sleep_fn=lambda _: None,
+    )
+    grs._run_far_search_and_approach(session2, _AlwaysBlankWarp(), preset, 'ugrp1', color='green')
+    wheel_rows = [r for r in link2.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    assert any(r['wheels'][0] < 0 and r['wheels'][1] > 0 for r in wheel_rows)  # rot_l spin pulses
+    assert session2.pwm['3'] == preset['near']['3']
+    session2.close()

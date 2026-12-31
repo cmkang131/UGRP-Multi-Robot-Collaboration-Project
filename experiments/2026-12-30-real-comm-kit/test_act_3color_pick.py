@@ -273,6 +273,20 @@ def test_wall_contact_stall_stops_hammering():
         assert not st
     assert not tr_ok.blocked_dirs
 
+    # Live Trial 1 r1 regression: 14 productive fwd pulses (+20 px each) interleaved with str_l
+    # must NEVER trigger the cumulative cap (old cap counted ALL pulses -> false fwd stall).
+    tr_long = act3.WallStallTracker()
+    dy = -300.0
+    for _ in range(14):
+        tr_long.record_before_pulse('fwd', dy)
+        dy += 20.0
+        st, _ = tr_long.observe_after_pulse(-80.0, dy)
+        assert not st
+        tr_long.record_before_pulse('str_l', -80.0)
+        st, _ = tr_long.observe_after_pulse(-74.0, dy)
+        assert not st
+    assert not tr_long.blocked_dirs
+
 
 def test_act_approach_wall_stall_substitutes_rot_and_aborts_cleanly(monkeypatch, tmp_path):
     """Simulate ugrp1 pinned against left wall: str_l stalls after 3 pulses -> substitutes gentle
@@ -316,6 +330,49 @@ def test_act_approach_wall_stall_substitutes_rot_and_aborts_cleanly(monkeypatch,
     assert len(pulses) <= 6, f'hammered too many pulses into wall: {pulses}'
 
 
+def test_act_approach_cube_ahead_of_warp_roi_creeps_fwd_not_back(monkeypatch, tmp_path):
+    """Live Trial 1 (Dec 31 10:33): ugrp1 NEAR raw saw green cube at top edge (raw cy=55) but warped
+    detection missed it -> old code pulsed `back` away. Must pulse `fwd` until warped sees it, then lock."""
+    raw_jpg = (KIT / 'fixtures/ugrp1_green_near_top_crop.jpg')
+    assert raw_jpg.exists()
+    raw_bytes = raw_jpg.read_bytes()
+    assert grs.detect_color_raw(raw_bytes, 'green')[2] < act3.NEAR_RAW_AHEAD_MAX_CY
+
+    pulses: list[str] = []
+    seq = [None, None, (4000, 300.0, 120.0), (4000, 326.0, 365.0)]
+    idx = {'i': 0}
+
+    class FakeSession:
+        out_dir = tmp_path
+
+        def smooth_to(self, *a, **kw):
+            pass
+
+        def frame(self, *a, **kw):
+            return raw_bytes
+
+        def pulse(self, kind, n=1, speed=0.35, dur=0.06, gap=0.08):
+            pulses.append(kind)
+
+    def _fake_detect(adapter, raw, color='green'):
+        b = seq[min(idx['i'], len(seq) - 1)]
+        idx['i'] += 1
+        return (b, raw)
+
+    monkeypatch.setattr(grs, 'detect_warped', _fake_detect)
+    monkeypatch.setattr(grs, 'detect_cube_flat_err_deg', lambda warped, color='green': 5.0)
+    monkeypatch.setattr(grs, 'analyze_front_wall_clearance', lambda im: {'front_blocked': False})
+    monkeypatch.setattr(
+        grs, 'analyze_wall_proximity',
+        lambda raw: {'left_blocked': False, 'right_blocked': False, 'both_blocked': False, 'left_area': 0, 'right_area': 0, 'left_y_max_frac': 0.0, 'right_y_max_frac': 0.0},
+    )
+    act3._run_wall_safe_approach_to_near(
+        FakeSession(), None, 'ugrp1', color='green', skip_far=True, target_cx=328.0, target_cy=365.0
+    )
+    assert pulses[:2] == ['fwd', 'fwd'], pulses
+    assert 'back' not in pulses
+
+
 def test_act_approach_visible_left_wall_skips_str_l_immediately(monkeypatch, tmp_path):
     """If analyze_wall_proximity flags left_blocked=True, NEVER fire even 1 str_l pulse!"""
     blank_im = np.full((480, 640, 3), 120, dtype=np.uint8)
@@ -356,3 +413,21 @@ def test_act_approach_visible_left_wall_skips_str_l_immediately(monkeypatch, tmp
     )
     assert 'str_l' not in pulses
     assert pulses == ['rot_l']
+
+
+def test_wall_stall_fine_pulse_threshold_2px():
+    """Fine pulses (dur <= 0.06) use 2.0 px stall threshold so gentle 3 px net progress never false-stalls (#428)."""
+    t = act3.WallStallTracker()
+    for err_before, err_after in [(-15.0, -14.0), (-14.0, -13.0), (-13.0, -12.0)]:
+        t.record_before_pulse('fwd', err_before, dur=0.05)
+        stalled, _ = t.observe_after_pulse(0.0, err_after)
+        assert not stalled
+    assert 'fwd' not in t.blocked_dirs
+
+    t2 = act3.WallStallTracker()
+    stalled_any = False
+    for err_before, err_after in [(-15.0, -14.5), (-14.5, -14.0), (-14.0, -13.8)]:
+        t2.record_before_pulse('fwd', err_before, dur=0.05)
+        stalled, _ = t2.observe_after_pulse(0.0, err_after)
+        stalled_any = stalled_any or stalled
+    assert stalled_any and 'fwd' in t2.blocked_dirs

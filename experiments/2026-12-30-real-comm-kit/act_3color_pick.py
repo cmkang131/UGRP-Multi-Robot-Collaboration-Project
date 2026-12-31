@@ -433,8 +433,11 @@ def _lateral_sign(wheels: list[float]) -> int:
 WALL_STALL_CONSECUTIVE = 3
 WALL_STALL_MIN_NET_PX = 4.0
 MAX_STICTION_BOOST_S = 0.01
-MAX_SAME_DIR_TRANSLATION_PULSES = 12
+MAX_SAME_DIR_TRANSLATION_PULSES = 6   # cumulative STAGNANT (<2 px) pulses per direction
 MAX_WALL_ROT_SUBSTITUTIONS = 4
+NEAR_RAW_AHEAD_MAX_CY = 240.0     # raw NEAR blob in upper half = cube still ahead of warp ROI
+MAX_NEAR_FWD_RECOVER = 10
+NEAR_FWD_RECOVER_DUR_S = 0.08
 
 
 def _progress_toward_zero(start_err: float, curr_err: float) -> float:
@@ -469,7 +472,9 @@ class WallStallTracker:
         self.max_same_dir_pulses = int(max_same_dir_pulses)
         self.run_kind: str | None = None
         self.run_errs: list[float] = []
+        self.run_durs: list[float] = []
         self.total_pulses: dict[str, int] = {}
+        self.stagnant_pulses: dict[str, int] = {}
         self.blocked_dirs: set[str] = set()
         self.stiction_boost: dict[str, float] = {'dx': 0.0, 'dy': 0.0}
         self.stiction_used: dict[str, bool] = {'dx': False, 'dy': False}
@@ -481,11 +486,14 @@ class WallStallTracker:
     def reset_run(self) -> None:
         self.run_kind = None
         self.run_errs = []
+        self.run_durs = []
 
-    def record_before_pulse(self, kind: str, err: float) -> None:
+    def record_before_pulse(self, kind: str, err: float, dur: float | None = None) -> None:
         if kind != self.run_kind:
             self.run_kind = kind
             self.run_errs = [float(err)]
+            self.run_durs = []
+        self.run_durs.append(0.08 if dur is None else float(dur))
         self.total_pulses[kind] = self.total_pulses.get(kind, 0) + 1
 
     def observe_after_pulse(self, dx: float, dy: float) -> tuple[bool, str | None]:
@@ -499,7 +507,11 @@ class WallStallTracker:
         self.run_errs.append(curr_err)
 
         step_prog = _progress_toward_zero(prev_err, curr_err)
-        if step_prog < 2.0 and (prev_err * curr_err > 0.0):
+        last_dur = self.run_durs[-1] if self.run_durs else 0.08
+        step_stagnant_px = 1.0 if last_dur <= 0.06 else 2.0
+        if step_prog < step_stagnant_px:
+            self.stagnant_pulses[kind] = self.stagnant_pulses.get(kind, 0) + 1
+        if step_prog < step_stagnant_px and (prev_err * curr_err > 0.0):
             if not self.stiction_used[axis]:
                 self.stiction_boost[axis] = MAX_STICTION_BOOST_S
                 self.stiction_used[axis] = True
@@ -512,13 +524,17 @@ class WallStallTracker:
 
         if len(self.run_errs) >= self.stall_consecutive + 1:
             net_prog = _progress_toward_zero(self.run_errs[-(self.stall_consecutive + 1)], curr_err)
-            if net_prog < self.min_net_px:
+            recent_durs = self.run_durs[-self.stall_consecutive:]
+            eff_min_net = min(self.min_net_px, 2.0) if (recent_durs and all(d <= 0.06 for d in recent_durs)) else self.min_net_px
+            if net_prog < eff_min_net:
                 self.blocked_dirs.add(kind)
                 self.stiction_boost[axis] = 0.0
                 self.reset_run()
                 return (True, kind)
 
-        if kind in ('str_l', 'str_r', 'back', 'fwd') and self.total_pulses.get(kind, 0) >= self.max_same_dir_pulses:
+        # Cumulative cap counts only STAGNANT pulses (< 2 px progress), so long productive interleaved
+        # fwd/str alignment (live Trial 1 r1: +26 px per fwd) never false-triggers a wall stall.
+        if kind in ('str_l', 'str_r', 'back', 'fwd') and self.stagnant_pulses.get(kind, 0) >= self.max_same_dir_pulses:
             self.blocked_dirs.add(kind)
             self.stiction_boost[axis] = 0.0
             self.reset_run()
@@ -568,13 +584,33 @@ def _run_wall_safe_approach_to_near(
     orbit_flipped_once = False
     stall = WallStallTracker()
     rot_sub_count = 0
+    fwd_recover = 0
     locked = False
 
-    for step in range(55):
+    for step in range(70):
         raw_step = session.frame(wait=0.14)
         b, warped_step = grs.detect_warped(adapter, raw_step, color=color)
+        if b is None:
+            # Re-read once on transient motion blur before retreating.
+            raw_retry = session.frame(wait=0.18, flush=True)
+            b_retry, warped_retry = grs.detect_warped(adapter, raw_retry, color=color)
+            if b_retry is not None:
+                raw_step, b, warped_step = raw_retry, b_retry, warped_retry
         print(f'[ACT_APPROACH] step={step} rig={rig} color={color} blob={b}', flush=True)
         if b is None:
+            # Cube beyond the warp ROI at the TOP of the raw NEAR frame (still ahead of the gripper,
+            # e.g. ugrp1 FAR stop at cy>=400 leaves it at raw cy~55): creep FORWARD, never back away.
+            raw_b = grs.detect_color_raw(raw_step, color=color)
+            if raw_b is not None and raw_b[2] < NEAR_RAW_AHEAD_MAX_CY and fwd_recover < MAX_NEAR_FWD_RECOVER:
+                if 'fwd' in stall.blocked_dirs or _is_front_wall_blocked(raw_step):
+                    session.frame('near_ahead_blocked.jpg', wait=0.10)
+                    raise RuntimeError(f'ACT_APPROACH wall_contact_stall: fwd blocked while {color} cube ahead (raw={raw_b})')
+                fwd_recover += 1
+                miss_streak = 0
+                stall.reset_run()
+                print(f'[ACT_APPROACH] cube ahead of warp ROI raw={raw_b} -> fwd recover {fwd_recover}/{MAX_NEAR_FWD_RECOVER}', flush=True)
+                session.pulse('fwd', n=1, speed=0.35, dur=NEAR_FWD_RECOVER_DUR_S, gap=0.08)
+                continue
             miss_streak += 1
             stall.reset_run()
             if 'back' in stall.blocked_dirs:
@@ -597,9 +633,10 @@ def _run_wall_safe_approach_to_near(
                 flush=True,
             )
 
-        if abs(dx) <= 60.0 and abs(dy) <= 60.0 and diamond_orbits < grs.MAX_DIAMOND_ORBITS:
+        # ACT natively handles modest cube yaw (<= 24 deg); only orbit true 45-deg diamonds when centered.
+        if abs(dx) <= 35.0 and abs(dy) <= 45.0 and diamond_orbits < 2:
             flat_err = grs.detect_cube_flat_err_deg(warped_step, color=color)
-            if flat_err is not None and flat_err > grs.DIAMOND_FLAT_ERR_DEG:
+            if flat_err is not None and flat_err > 24.0:
                 safe_s, safe_r, prox = grs.choose_safe_orbit_direction(raw_step)
                 if prox['both_blocked']:
                     diamond_orbits = grs.MAX_DIAMOND_ORBITS
@@ -650,7 +687,7 @@ def _run_wall_safe_approach_to_near(
             rot_kind = 'rot_l' if dx < 0 else 'rot_r'
             if rot_kind in stall.blocked_dirs:
                 raise RuntimeError(f'ACT_APPROACH wall_contact_stall: {rot_kind} blocked (dx={dx:+.1f}, dy={dy:+.1f})')
-            stall.record_before_pulse(rot_kind, dx)
+            stall.record_before_pulse(rot_kind, dx, dur=0.08)
             session.pulse(rot_kind, n=1, speed=0.40, dur=0.08, gap=0.08)
             continue
 
@@ -662,7 +699,7 @@ def _run_wall_safe_approach_to_near(
                 rot_kind = 'rot_l' if dx < 0 else 'rot_r'
                 if rot_kind not in stall.blocked_dirs and rot_sub_count < MAX_WALL_ROT_SUBSTITUTIONS:
                     rot_sub_count += 1
-                    stall.record_before_pulse(rot_kind, dx)
+                    stall.record_before_pulse(rot_kind, dx, dur=0.06)
                     print(
                         f'[ACT_APPROACH] {kind} wall-blocked -> substituting gentle {rot_kind} '
                         f'({rot_sub_count}/{MAX_WALL_ROT_SUBSTITUTIONS})',
@@ -680,7 +717,7 @@ def _run_wall_safe_approach_to_near(
                 coarse = abs(dx) > 45.0
                 base_dur = 0.09 if coarse else 0.06
                 dur = round(min(0.10, max(0.04, base_dur + stall.stiction_boost['dx'])), 3)
-                stall.record_before_pulse(kind, dx)
+                stall.record_before_pulse(kind, dx, dur=dur)
                 session.pulse(kind, n=1, speed=0.40 if coarse else 0.35, dur=dur, gap=0.08)
                 continue
 
@@ -692,7 +729,7 @@ def _run_wall_safe_approach_to_near(
             coarse = abs(dy) > 45.0
             base_dur = 0.09 if coarse else 0.05
             dur = round(min(0.10, max(0.04, base_dur + stall.stiction_boost['dy'])), 3)
-            stall.record_before_pulse(kind, dy)
+            stall.record_before_pulse(kind, dy, dur=dur)
             session.pulse(kind, n=1, speed=0.40 if coarse else 0.35, dur=dur, gap=0.08)
 
     b, warped = grs.detect_warped(adapter, session.frame(wait=0.18), color=color)

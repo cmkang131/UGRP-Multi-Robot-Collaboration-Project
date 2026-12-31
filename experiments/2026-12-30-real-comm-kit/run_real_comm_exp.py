@@ -466,6 +466,15 @@ class RealExecutor:
         if self.a.operator_auto:
             res['ok'] = bool(summ.get('finished')) and not summ.get('abort_reason') and p.returncode == 0
             res['judged_by'] = 'summary_auto'
+            # CRITICAL: if Stage 1 succeeded and the robot is still holding the cube (handoff_pose or
+            # pan_hold_check.ok or mid-carry Stage 2 abort reason) when Stage 2 failed, abort immediately —
+            # NEVER re-run init_servos open!
+            abort_txt = str(summ.get('abort_reason') or '')
+            mid_carry_msg = bool(re.search(r'lost carpet doorway gap|sign.*not found|lost sign', abort_txt, re.I))
+            held = bool(summ.get('handoff_pose')) or bool((summ.get('pan_hold_check') or {}).get('ok')) or mid_carry_msg
+            if not res['ok'] and held:
+                res['abort'] = True
+                res['error'] = f"failed_mid_carry: {abort_txt or 'unknown'}"
         else:
             ans = input(f'[{robot}] {action}: is the {self.a.color} box now resting at sign{sign} zone? [y/n/q] ').strip().lower()
             if ans == 'q':
@@ -510,6 +519,7 @@ def run_trial(a):
                       'handovers': 0, 'actions_executed': 0, 'actions_failed': 0, 'invalid_entries': 0, 'unreadable': 0,
                       'rounds': 0, 'fault_events': 0, 'llm_latency_s': 0.0, 'skill_wall_s': 0.0}
     announcement, order_changed, aborted = '', False, None
+    consec_robot_fail = {}
     for rnd in range(1, MAX_ROUNDS + 1):
         if world.delivered or m['llm_calls'] >= MAX_CALLS:
             break
@@ -596,7 +606,12 @@ def run_trial(a):
                     break
                 if not res.get('ok'):
                     m['actions_failed'] += 1
+                    consec_robot_fail[robots[i]] = consec_robot_fail.get(robots[i], 0) + 1
+                    if consec_robot_fail[robots[i]] >= 2:
+                        aborted = f"consecutive_skill_failures:{robots[i]}:{res.get('abort_reason') or 'unknown'}"
+                        break
                     continue
+                consec_robot_fail[robots[i]] = 0
                 world.apply(act)
                 m['actions_executed'] += 1
                 progressed = True

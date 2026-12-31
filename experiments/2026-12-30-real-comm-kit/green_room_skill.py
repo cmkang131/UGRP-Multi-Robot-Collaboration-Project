@@ -241,7 +241,7 @@ RIG_PRESETS: dict[str, dict[str, Any]] = {
         default_direction='left',
         target_cx=328.0,
         target_cy=365.0,
-        far_stop_cy=400.0,
+        far_stop_cy=435.0,
         stop_distance_cm=28.0,
         fwd_step_cm=1.0,
         far_s4=2320,
@@ -1357,51 +1357,82 @@ def _run_far_search_and_approach(
     *,
     color: str = 'red',
 ) -> None:
-    """FAR pan scan -> rotate to center -> coarse-to-fine forward approach -> smooth to NEAR."""
+    """FAR pan scan (warped + raw fallback + 360 chassis search) -> rotate to center -> approach -> NEAR."""
+    def _detect_far(raw_jpg: bytes) -> tuple[tuple[int, float, float] | None, bool]:
+        bw, _ = detect_warped(adapter, raw_jpg, color=color)
+        if bw is not None:
+            return bw, False
+        br = detect_color_raw(raw_jpg, color=color)
+        if br is not None:
+            return br, True
+        return None, False
+
     found_pan = None
     for pan in preset['pan_order']:
         session.smooth_to({'6': pan}, max_step=250, pause=0.14, settle=0.15)
-        b, _ = detect_warped(adapter, session.frame(wait=0.18, flush=True), color=color)
-        print(f'[FAR_SEARCH] color={color} pan={pan} blob={b}', flush=True)
+        raw_p = session.frame(wait=0.18, flush=True)
+        b, is_raw = _detect_far(raw_p)
+        print(f'[FAR_SEARCH] color={color} pan={pan} blob={b} raw_fallback={is_raw}', flush=True)
         if b is not None:
             found_pan = pan
             break
     session.smooth_to({'6': 1500}, max_step=250, pause=0.14, settle=0.20)
     if found_pan is None:
         # Re-check pan=1500 in FAR after sweep (catches a cube placed/settled during scan).
-        b_recheck, _ = detect_warped(adapter, session.frame(wait=0.22, flush=True), color=color)
-        print(f'[FAR_RECHECK_1500] color={color} blob={b_recheck}', flush=True)
+        b_recheck, is_raw_rc = _detect_far(session.frame(wait=0.22, flush=True))
+        print(f'[FAR_RECHECK_1500] color={color} blob={b_recheck} raw_fallback={is_raw_rc}', flush=True)
         if b_recheck is not None:
             found_pan = 1500
     if found_pan is None:
         # Probe NEAR once in case the cube is sitting right under the robot's nose (< 15 cm, below FAR FOV).
-        # Wait >= 0.45s after smooth_to(near) so physical arm finishes FAR->NEAR travel before snapping.
         session.smooth_to(preset['near'], max_step=180, pause=0.16, settle=0.35)
-        b_near, _ = detect_warped(adapter, session.frame(wait=0.45, flush=True), color=color)
-        print(f'[FAR_NOSE_PROBE] color={color} blob={b_near}', flush=True)
+        b_near, is_raw_n = _detect_far(session.frame(wait=0.45, flush=True))
+        print(f'[FAR_NOSE_PROBE] color={color} blob={b_near} raw_fallback={is_raw_n}', flush=True)
         if b_near is not None:
             return
+        # Return to FAR and run a wall-guarded 360-deg chassis rotation search so a cube behind the robot is found.
+        session.smooth_to(preset['far'], max_step=180, pause=0.16, settle=0.25)
+        for spin in range(18):
+            raw_s = session.frame(wait=0.16, flush=True)
+            b_spin, is_raw_s = _detect_far(raw_s)
+            print(f'[FAR_SPIN360] spin={spin} color={color} blob={b_spin} raw_fallback={is_raw_s}', flush=True)
+            if b_spin is not None:
+                found_pan = 1500
+                break
+            if analyze_front_wall_clearance(raw_s).get('front_blocked'):
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+            else:
+                session.pulse('rot_l', n=1, speed=0.40, dur=0.12, gap=0.08)
+    if found_pan is None:
         session.frame('far_not_found.jpg', wait=0.20)
-        raise RuntimeError(f'{color} cube not found in {rig} FAR pan scan')
+        raise RuntimeError(f'{color} cube not found in {rig} FAR pan/360 scan')
 
     if found_pan != 1500:
         rot_kind = 'rot_r' if found_pan < 1500 else 'rot_l'
-        for i in range(18):
-            b, _ = detect_warped(adapter, session.frame(wait=0.14, flush=True), color=color)
-            print(f'[FAR_ROT] i={i} kind={rot_kind} blob={b}', flush=True)
-            if b is not None and 240 <= b[1] <= 400:
+        for i in range(22):
+            raw_r = session.frame(wait=0.14, flush=True)
+            b, is_raw = _detect_far(raw_r)
+            print(f'[FAR_ROT] i={i} kind={rot_kind} blob={b} raw_fallback={is_raw}', flush=True)
+            if b is not None and 220 <= b[1] <= 420:
                 break
-            session.pulse(rot_kind, n=1 if b is not None else 2, speed=0.40, dur=0.11, gap=0.08)
+            if b is None and analyze_front_wall_clearance(raw_r).get('front_blocked'):
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+            else:
+                session.pulse(rot_kind, n=1 if b is not None else 2, speed=0.40, dur=0.10, gap=0.08)
 
     far_stop_cy = float(preset.get('far_stop_cy', 0.0))
     for i in range(32):
-        b, _ = detect_warped(adapter, session.frame(wait=0.14, flush=True), color=color)
-        print(f'[FAR_FWD] i={i} blob={b}', flush=True)
+        raw_f = session.frame(wait=0.14, flush=True)
+        b, is_raw = _detect_far(raw_f)
+        print(f'[FAR_FWD] i={i} blob={b} raw_fallback={is_raw}', flush=True)
         if b is None:
             print('[FAR_FWD] lost at bottom (close!), switching to NEAR', flush=True)
             break
         area, cx, cy = b
-        if area >= 5000 and cy >= far_stop_cy:
+        if is_raw and cy >= 420.0 and 220 <= cx <= 420:
+            print('[FAR_FWD] raw cube already close at bottom -> NEAR!', flush=True)
+            break
+        if (not is_raw) and area >= 5000 and cy >= far_stop_cy:
             print('[FAR_FWD] close enough for NEAR!', flush=True)
             break
         if cx < 245:
@@ -1462,6 +1493,7 @@ def run_stage1_pick(
         session.smooth_to(preset['near'], max_step=150, pause=0.25)
 
     miss_streak = 0
+    raw_fwd_steps = 0
     diamond_orbits = 0
     committed_orbit_dir: tuple[str, str] | None = None
     prev_orbit_err: float | None = None
@@ -1477,9 +1509,34 @@ def run_stage1_pick(
         b, warped_step = detect_warped(adapter, raw_step, color=color)
         print(f'[NEAR_ALIGN] step={step} color={color} blob={b}', flush=True)
         if b is None:
-            miss_streak += 1
             last_axis = None
             pending_pulse_check = False
+            raw_b = detect_color_raw(raw_step, color=color)
+            if raw_b is not None and raw_b[2] < 240.0 and raw_fwd_steps < 10:
+                clr_raw = analyze_front_wall_clearance(raw_step)
+                if clr_raw['front_blocked'] or 'fwd' in stall_tracker.blocked_dirs:
+                    session.frame('near_wall_stall.jpg', wait=0.20)
+                    raise WallContactStallError('wall_contact_stall: front wall or fwd blocked during raw upper-half creep')
+                raw_fwd_steps += 1
+                miss_streak = 0
+                raw_cx = float(raw_b[1])
+                if abs(raw_cx - 320.0) > 120.0:
+                    rot_kind = 'rot_l' if raw_cx < 320.0 else 'rot_r'
+                    print(
+                        f'[NEAR_ALIGN] warped=None but raw upper-half {raw_b} (off-center) '
+                        f'-> gentle {rot_kind} ({raw_fwd_steps}/10)',
+                        flush=True,
+                    )
+                    session.pulse(rot_kind, n=1, speed=0.38, dur=0.07, gap=0.08)
+                else:
+                    print(
+                        f'[NEAR_ALIGN] warped=None but raw upper-half {raw_b} '
+                        f'-> creep fwd ({raw_fwd_steps}/10)',
+                        flush=True,
+                    )
+                    session.pulse('fwd', n=1, speed=0.35, dur=0.08, gap=0.08)
+                continue
+            miss_streak += 1
             stall_tracker.reset_streak()
             if 'back' in stall_tracker.blocked_dirs:
                 session.frame('near_wall_stall.jpg', wait=0.20)
@@ -1490,6 +1547,7 @@ def run_stage1_pick(
             session.pulse('back', n=1, speed=0.35, dur=0.06, gap=0.08)
             continue
         miss_streak = 0
+        raw_fwd_steps = 0
         _, cx, cy = b
         dx, dy = cx - cx_tgt, cy - cy_tgt
 
@@ -1951,33 +2009,66 @@ def run_stage2_carpet_door_place(
     if found_gap is None:
         scan_kind = 'rot_l' if direction == 'left' else 'rot_r'
         for step in range(max_scan_rot_steps):
-            g = detect_carpet_doorway_gap(session.frame(wait=0.18, flush=True))
+            raw_scan = session.frame(wait=0.18, flush=True)
+            g = detect_carpet_doorway_gap(raw_scan)
             print(f'[DOOR_SCAN] step={step} dir={direction} gap={g}', flush=True)
             if g is not None:
                 found_pan = 1500
                 found_gap = g
                 break
-            session.pulse(scan_kind, n=1, speed=0.40, dur=0.12, gap=0.08)
+            clr_scan = analyze_front_wall_clearance(raw_scan)
+            if clr_scan.get('front_blocked'):
+                print(f'[DOOR_SCAN] step={step} front_blocked -> back 1 short pulse', flush=True)
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+            else:
+                session.pulse(scan_kind, n=1, speed=0.40, dur=0.12, gap=0.08)
     if found_gap is None:
         session.frame('doorway_not_found.jpg', wait=0.20)
         raise RuntimeError(f'carpet doorway gap not found (direction={direction})')
 
-    # Phase C: Bring off-center doorway into front view (pan=1500).
+    # Phase C: Bring off-center doorway into front view (pan=1500) and center |dx| <= 80 before approaching.
     phase_c_seen_dx: float | None = None
     if found_pan != 1500:
         rot_kind = 'rot_r' if found_pan < 1500 else 'rot_l'
         for _ in range(18):
-            g = detect_carpet_doorway_gap(session.frame(wait=0.16, flush=True))
+            raw_c = session.frame(wait=0.16, flush=True)
+            g = detect_carpet_doorway_gap(raw_c)
             if g is not None:
                 phase_c_seen_dx = float(g['dx_px'])
                 found_gap = g
-                if abs(phase_c_seen_dx) <= 85.0:
+                if abs(phase_c_seen_dx) <= 80.0:
                     break
-            session.pulse(rot_kind, n=1, speed=0.40, dur=0.11, gap=0.08)
+            if analyze_front_wall_clearance(raw_c).get('front_blocked'):
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+            else:
+                session.pulse(rot_kind, n=1, speed=0.40, dur=0.11, gap=0.08)
+    elif abs(float(found_gap['dx_px'])) > 80.0:
+        # Center far off-center scan gap (|dx| > 80) before approaching (same last_dx sign rule as SIGN #395).
+        cur_dx = float(found_gap['dx_px'])
+        for cstep in range(10):
+            rot_kind = 'rot_r' if cur_dx >= 0 else 'rot_l'
+            raw_c = session.frame(wait=0.14, flush=True)
+            if analyze_front_wall_clearance(raw_c).get('front_blocked'):
+                print(f'[DOOR_CENTER] step={cstep} front_blocked -> back 1 short pulse', flush=True)
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+                continue
+            session.pulse(rot_kind, n=1, speed=0.38, dur=0.08, gap=0.08)
+            g_c = detect_carpet_doorway_gap(session.frame(wait=0.14, flush=True))
+            if g_c is not None:
+                cur_dx = float(g_c['dx_px'])
+                phase_c_seen_dx = cur_dx
+                found_gap = g_c
+                print(f'[DOOR_CENTER] step={cstep} dx={cur_dx:+.1f}px', flush=True)
+                if abs(cur_dx) <= 80.0:
+                    break
+            else:
+                break
 
-    # Phase D: Center |dx| <= 40 px and coarse-to-fine approach until doorway width >= target_width_px (NO back retreats!).
+    # Phase D: Center |dx| <= 40 px and coarse-to-fine approach with front-wall guard & bounded lost recovery.
     aligned_gap = None
     lost_streak = 0
+    lost_rot_count = 0
+    lost_back_pan_count = 0
     if phase_c_seen_dx is not None:
         last_dx: float = phase_c_seen_dx
     elif found_pan != 1500:
@@ -1986,17 +2077,51 @@ def run_stage2_carpet_door_place(
         last_dx = float(found_gap['dx_px'])
     for step in range(max_approach_steps):
         assert_gripper_closed(session.pwm, context=f'door_approach_step_{step}')
-        g = detect_carpet_doorway_gap(session.frame(wait=0.14, flush=True))
+        raw_step = session.frame(wait=0.14, flush=True)
+        clr = analyze_front_wall_clearance(raw_step)
+        g = detect_carpet_doorway_gap(raw_step)
         if g is None:
+            (session.out_dir / f'door_lost_step{step}.jpg').write_bytes(raw_step)
             lost_streak += 1
-            if lost_streak > 6:
+            if clr.get('front_blocked'):
+                print(f'[DOOR_APPROACH] step={step} lost_streak={lost_streak} front_blocked -> back 1 pulse', flush=True)
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+                if lost_streak <= 5:
+                    continue
                 session.frame('doorway_lost.jpg', wait=0.20)
                 raise RuntimeError('lost carpet doorway gap during approach')
-            rot_kind = 'rot_r' if last_dx >= 0 else 'rot_l'
-            print(f'[DOOR_APPROACH] step={step} lost_streak={lost_streak} recover={rot_kind}', flush=True)
-            session.pulse(rot_kind, n=1, speed=0.40, dur=0.08, gap=0.08)
-            continue
+            if lost_streak == 1 or (lost_rot_count >= 2 and lost_back_pan_count < 2):
+                lost_back_pan_count += 1
+                print(f'[DOOR_APPROACH] step={step} lost_streak={lost_streak} recover=back+pan_rescan', flush=True)
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+                pan_found = None
+                for rpan in (1500, 1250, 1750, 1000, 2000):
+                    session.smooth_to({'6': rpan}, max_step=250, pause=0.14, settle=0.12)
+                    gp = detect_carpet_doorway_gap(session.frame(wait=0.14, flush=True))
+                    if gp is not None:
+                        pan_found = (rpan, gp)
+                        break
+                session.smooth_to({'6': 1500}, max_step=250, pause=0.14, settle=0.12)
+                if pan_found is not None:
+                    rpan, gp = pan_found
+                    last_dx = float(gp['dx_px']) if rpan == 1500 else (120.0 if rpan < 1500 else -120.0)
+                    lost_rot_count = 0
+                continue
+            if lost_rot_count < 2:
+                lost_rot_count += 1
+                rot_kind = 'rot_r' if last_dx >= 0 else 'rot_l'
+                print(
+                    f'[DOOR_APPROACH] step={step} lost_streak={lost_streak} '
+                    f'recover={rot_kind} ({lost_rot_count}/2)',
+                    flush=True,
+                )
+                session.pulse(rot_kind, n=1, speed=0.38, dur=0.08, gap=0.08)
+                continue
+            session.frame('doorway_lost.jpg', wait=0.20)
+            raise RuntimeError('lost carpet doorway gap during approach')
         lost_streak = 0
+        lost_rot_count = 0
+        lost_back_pan_count = 0
         dx = float(g['dx_px'])
         last_dx = dx
         width_px = int(g['width_px'])
@@ -2008,6 +2133,10 @@ def run_stage2_carpet_door_place(
             aligned_gap = g
             session.frame('doorway_aligned.jpg', wait=0.20)
             break
+        if clr.get('front_blocked') and not (g.get('method') == 'carpet_gap' and abs(dx) <= 40.0):
+            print(f'[DOOR_APPROACH] step={step} front_blocked before move -> back 1 pulse', flush=True)
+            session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+            continue
         if abs(dx) > 40.0:
             rot_kind = 'rot_l' if dx < 0 else 'rot_r'
             if abs(dx) > 90.0:
