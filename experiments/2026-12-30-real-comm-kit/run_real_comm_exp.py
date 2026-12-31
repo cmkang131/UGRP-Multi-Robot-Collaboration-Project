@@ -11,8 +11,12 @@ Task: one red cube starts in room 1. Robot i works only in room i. Signs (AprilT
   default 3 robots (--sign-ids 11,12,13): sign11 = handover 1|2, sign12 = handover 2|3, sign13 = final destination
   custom AprilTag 36h11 example: --sign-ids 0,1 --marker-dict apriltag36h11 (or default --marker-dict auto)
 A robot can act on the cube when it lies in its room start, or at the sign on its left/right room boundary.
-One action = one physical skill:  carry(box_red, signNN)  ->
-  - green_room backend (default): green_room_skill.py pick-and-sign-place (or pick-and-door-place with --skill-mode door)
+One action = one physical skill:  carry(box_<color>, signNN)  ->
+  - green_room backend (default):
+    * --skill-mode mixed (default): handover step (dest != target) -> pick-and-door-place --door-detector carpet --color <color>;
+                                    final step (dest == target) -> pick-and-sign-place --sign <N> --marker-dict <dict> --color <color>
+    * --skill-mode sign: always pick-and-sign-place
+    * --skill-mode door: always pick-and-door-place --door-detector carpet
   - act backend (legacy fallback): scripts/real_skill_test.py place --after-pick
 No overhead camera is used anywhere.
 
@@ -26,9 +30,9 @@ Faults (--fault):
 
   python3 run_real_comm_exp.py --check-nim
   python3 run_real_comm_exp.py --mode cmas --robots ras1,ras2 --planner replay --dry-run
-  python3 run_real_comm_exp.py --mode cmas --robots ras1,ras2 --sign-ids 0,1 --marker-dict apriltag36h11 --dry-run
+  python3 run_real_comm_exp.py --mode cmas --robots ras1,ras2 --color blue --sign-ids 1,2 --marker-dict apriltag36h11 --dry-run
   python3 run_real_comm_exp.py --mode own  --robots ras1,ras2,ugrp1 --planner nemotron --fault order_change --dry-run
-  python3 run_real_comm_exp.py --mode cmas --robots ras1,ras2 --planner nemotron --skill-backend green_room --skill-mode sign
+  python3 run_real_comm_exp.py --mode cmas --robots ras1,ras2 --planner nemotron --skill-backend green_room --skill-mode mixed
   python3 run_real_comm_exp.py --aggregate runs/comm_exp        # rebuild comparison_table.md over all trials
 
 The API key (~/.config/nvidia/api_key) is read per request and never printed, logged or stored.
@@ -52,16 +56,17 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
 REPO_DEFAULT = Path(os.environ.get('UGRP_REPO_ROOT', str(KIT.parents[1] if len(KIT.parents) > 1 else Path.cwd())))
-EXPECTED_SHA = 'b46421034'
-EXPECTED_SHAS = ('b46421034', 'fedb4c244')
+EXPECTED_SHA = 'df6e93e59'
+EXPECTED_SHAS = ('df6e93e59', 'b46421034', 'fedb4c244')
 MODEL_DEFAULT = os.environ.get('UGRP_ACT_MODEL', str(Path.home() / 'models/solo-act-model-wide1-histmask-seg-step8000/actor'))
 ACTOR_PY_DEFAULT = os.environ.get('UGRP_ACTOR_PYTHON', sys.executable)
 SSH_CFG = Path(os.environ.get('UGRP_SSH_CONFIG', str(Path.home() / '.ssh/ugrp_robots.conf')))
 NIM_URL = 'https://integrate.api.nvidia.com/v1/chat/completions'
-NIM_MODEL_DEFAULT = 'nvidia/nemotron-3.5-super-vl-120b-a12b'   # fastest live NIM model (~0.31s vs ~0.44s nano on Dec 30)
+NIM_MODEL_DEFAULT = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'   # paper's rooms "nano" model; live-healthy on Dec 31 (~1.2s; super-120b timed out at 30s)
 KEY_FILE = Path.home() / '.config/nvidia/api_key'
 BATTERY_MIN_MV = 6850            # Dec 23 green-room cutoff: below 6.85 V stop to prevent Li-ion sag / SD corruption
 GREEN_ROOM_SKILL = KIT / 'green_room_skill.py'
+ACT_3COLOR_SKILL = KIT / 'act_3color_pick.py'
 GREEN_ROOM_CONFIGS = {
     'ras1': 'ras1_green_20261223.json',
     'ras2': 'ras2_green_oof_v2.json',
@@ -101,10 +106,12 @@ def agent(i):
 class World:
     """Abstract state of the room line; the physical truth is what the robots/operator report after each skill."""
 
-    def __init__(self, robots, sign_ids=None):
+    def __init__(self, robots, sign_ids=None, color='red'):
         self.robots = list(robots)
         n = len(robots)
         self.n = n
+        self.color = color
+        self.box_name = f'box_{color}'
         self.sign_ids = list(sign_ids) if sign_ids is not None else [11 + k for k in range(n)]
         if len(self.sign_ids) != n or len(set(self.sign_ids)) != n or any(s < 0 for s in self.sign_ids):
             raise ValueError(f'sign_ids must be {n} distinct non-negative ints, got {self.sign_ids}')
@@ -133,16 +140,16 @@ class World:
     def doable(self, i):
         if self.delivered or self.box not in self.places(i):
             return []
-        return [f'carry(box_red, {s})' for s in self.places(i) if s.startswith('sign') and s != self.box]
+        return [f'carry({self.box_name}, {s})' for s in self.places(i) if s.startswith('sign') and s != self.box]
 
     def board(self):
-        lines = [f"Box box_red is at {self.box}. Its destination is {self.target}."]
+        lines = [f"Box {self.box_name} is at {self.box}. Its destination is {self.target}."]
         for i, r in enumerate(self.robots):
             lines.append(f"{agent(i)} ({r}) is in room{i + 1}; it reaches {self.places(i)}; doable: {self.doable(i)}")
         return "\n".join(lines)
 
     def apply(self, action):
-        m = re.fullmatch(r'carry\(box_red, (sign\d+)\)', action.strip())
+        m = re.fullmatch(r'carry\(box_(?:red|blue|yellow|green), (sign\d+)\)', action.strip())
         self.box = m.group(1)
         if self.box == self.target:
             self.delivered = True
@@ -150,7 +157,7 @@ class World:
 
 def build_prompt(world, history, mode, speaker=None, earlier=None, announcement=''):
     """Same layout as matched_protocol.prompt_text: goal+task+example, board, history, writer, peer lists, shape."""
-    examples = (f"Example actions are carry(box_red, {world.signs[0]}) and carry(box_red, {world.signs[1]})."
+    examples = (f"Example actions are carry({world.box_name}, {world.signs[0]}) and carry({world.box_name}, {world.signs[1]})."
                 if len(world.signs) >= 2 else ACTION_EXAMPLES)
     intro = "\n".join([GOAL, TASK, examples]) + "\n\n"
     board = (announcement + "\n" if announcement else "") + STATE_HEADING + "\n" + world.board()
@@ -198,7 +205,7 @@ class ReplayPlanner:
             if sim == 'room1_start':
                 nxt, i = 1, 0
             dest = world.signs[nxt - 1]
-            steps.append((i, f'carry(box_red, {dest})'))
+            steps.append((i, f'carry({world.box_name}, {dest})'))
             pos, sim = nxt, dest
         return steps
 
@@ -321,15 +328,24 @@ class RealExecutor:
         self.hosts = dict(kv.split('=', 1) for kv in a.hosts.split(',')) if a.hosts else {}
 
     def preflight(self, robot):
-        """Battery gate (read-only I2C, pi_check.py) + server running. Returns (ok, info)."""
-        p = ssh(robot, 'python3 -', stdin=(self.a.repo / 'real_robot/pi_check.py').read_text(), timeout=40)
+        """Battery gate (retry-hardened I2C via green_room_skill.check_battery_ssh) + server running. Returns (ok, info)."""
+        mv = None
+        bat_err = None
         try:
-            d = json.loads(p.stdout.strip().splitlines()[-1])
-        except Exception:
-            return False, {'error': 'pi_check failed', 'stderr': p.stderr[-200:]}
-        mv = (d.get('battery') or {}).get('mv')
+            if str(KIT) not in sys.path:
+                sys.path.insert(0, str(KIT))
+            import green_room_skill as _grs
+            mv = _grs.check_battery_ssh(robot, str(SSH_CFG), BATTERY_MIN_MV)
+        except Exception as e:
+            bat_err = str(e)
+            # Extract battery mV if check_battery_ssh reported a low-voltage cutoff vs transient error.
+            m_mv = re.search(r'(\d{4,5})\s*mV', bat_err)
+            if m_mv:
+                mv = int(m_mv.group(1))
         srv = ssh(robot, 'pgrep -af scripts/masterpi_robot_server.py | grep -v pgrep || true').stdout.strip()
-        info = {'battery_mv': mv, 'server': srv[:300], 'video': (d.get('camera') or {}).get('devices', [])[:2]}
+        info = {'battery_mv': mv, 'server': srv[:300]}
+        if bat_err is not None:
+            return False, dict(info, error=bat_err)
         if mv is None or mv < BATTERY_MIN_MV:
             return False, dict(info, error=f'battery {mv} mV < {BATTERY_MIN_MV}')
         if not srv:
@@ -356,22 +372,47 @@ class RealExecutor:
                         return l.split()[1]
         raise SystemExit(f'no host for {robot}; pass --hosts {robot}=<ip>')
 
-    def command(self, robot, sign, out_dir):
+    def command(self, robot, sign, out_dir, is_final=False):
         a = self.a
         cfg = resolve_calibration(a.config_dir, robot, a.skill_backend, a.config_variant)
         host = self.host_of(robot) if not a.dry_run else f'<{robot}-host>'
         if a.skill_backend == 'green_room':
-            subcmd = 'pick-and-sign-place' if a.skill_mode == 'sign' else 'pick-and-door-place'
-            argv = [
-                sys.executable, str(GREEN_ROOM_SKILL), subcmd,
-                '--rig', robot,
+            if a.skill_mode == 'mixed':
+                subcmd = 'pick-and-sign-place' if is_final else 'pick-and-door-place'
+            elif a.skill_mode == 'sign':
+                subcmd = 'pick-and-sign-place'
+            else:
+                subcmd = 'pick-and-door-place'
+            if a.pick_policy == 'act':
+                argv = [
+                    a.actor_python, str(ACT_3COLOR_SKILL), subcmd,
+                    '--rig', robot,
+                    '--color', a.color,
+                    '--model', a.model,
+                ]
+            else:
+                argv = [
+                    sys.executable, str(GREEN_ROOM_SKILL), subcmd,
+                    '--rig', robot,
+                    '--color', a.color,
+                ]
+            if subcmd == 'pick-and-door-place':
+                argv += ['--door-detector', 'carpet']
+                door_dir = (getattr(a, 'parsed_door_directions', None) or {}).get(robot)
+                if door_dir:
+                    argv += ['--direction', door_dir]
+            argv += [
                 '--host', host,
                 '--ssh-target', robot,
                 '--ssh-config', str(SSH_CFG),
                 '--calibration', str(cfg),
                 '--repo-root', str(a.repo),
                 '--sign', str(sign),
-                '--marker-dict', a.marker_dict,
+                '--wb-temp', str(a.wb_temp),
+            ]
+            if subcmd == 'pick-and-sign-place':
+                argv += ['--marker-dict', a.marker_dict]
+            argv += [
                 '--out-dir', str(out_dir),
                 '--min-battery-mv', str(BATTERY_MIN_MV),
                 '--cap-s', str(a.cap_s),
@@ -381,20 +422,23 @@ class RealExecutor:
             return argv
         argv = [sys.executable, str(a.repo / 'scripts/real_skill_test.py'), 'place', '--side', 'real',
                 '--host', host, '--calibration', str(cfg),
-                '--sign', str(sign), '--kind', 'red', '--after-pick', '--model', a.model, '--actor-python', a.actor_python,
+                '--sign', str(sign), '--kind', a.color, '--after-pick', '--model', a.model, '--actor-python', a.actor_python,
                 '--actor-threads', '2', '--cap-s', str(a.cap_s), '--out', str(out_dir)]
         return argv
 
-    def run(self, robot, action, out_dir):
+    def run(self, robot, action, out_dir, target=None):
         sign = int(re.search(r'sign(\d+)', action).group(1))
-        argv = self.command(robot, sign, out_dir)
+        is_final = (target is not None and f'sign{sign}' == target)
+        argv = self.command(robot, sign, out_dir, is_final=is_final)
         if self.a.skill_backend == 'act':
             env_txt = ' '.join(f'{k}={v}' for k, v in SKILL_ENV.items())
             cmd_str = env_txt + ' ' + shlex.join(argv)
+            subcmd = 'place'
         else:
             cmd_str = shlex.join(argv)
+            subcmd = argv[2]
         self.log('skill_command', robot=robot, action=action, backend=self.a.skill_backend,
-                 skill_mode=self.a.skill_mode, cmd=cmd_str)
+                 skill_mode=self.a.skill_mode, skill_subcmd=subcmd, color=self.a.color, is_final=is_final, cmd=cmd_str)
         if self.a.dry_run:
             return {'ok': True, 'dry_run': True, 'frames': 0}
         ok, info = self.preflight(robot)
@@ -423,7 +467,7 @@ class RealExecutor:
             res['ok'] = bool(summ.get('finished')) and not summ.get('abort_reason') and p.returncode == 0
             res['judged_by'] = 'summary_auto'
         else:
-            ans = input(f'[{robot}] {action}: is the red box now resting at sign{sign} zone? [y/n/q] ').strip().lower()
+            ans = input(f'[{robot}] {action}: is the {self.a.color} box now resting at sign{sign} zone? [y/n/q] ').strip().lower()
             if ans == 'q':
                 res.update(ok=False, abort=True, judged_by='operator')
             else:
@@ -451,13 +495,15 @@ def run_trial(a):
     if not any(sha.startswith(s) for s in EXPECTED_SHAS) and not a.dry_run:
         raise SystemExit(f'repo at {sha}, expected one of {EXPECTED_SHAS} (pass --allow-sha to override)') if not a.allow_sha else None
     log('trial_start', trial=tid, mode=a.mode, robots=robots, fault=a.fault, planner=a.planner, dry_run=a.dry_run,
-        skill_backend=a.skill_backend, skill_mode=a.skill_mode, marker_dict=a.marker_dict, sign_ids=a.parsed_sign_ids,
+        skill_backend=a.skill_backend, skill_mode=a.skill_mode, pick_policy=a.pick_policy, color=a.color,
+        marker_dict=a.marker_dict, sign_ids=a.parsed_sign_ids,
+        door_directions=a.parsed_door_directions, wb_temp=a.wb_temp,
         battery_min_mv=BATTERY_MIN_MV,
         repo_sha=sha, repo_dirty=bool(dirty), horizon=HORIZON,
         skill_env=SKILL_ENV if a.skill_backend == 'act' else {},
         config_variant=a.config_variant or 'unified', model=a.nim_model if a.planner == 'nemotron' else None)
 
-    world = World(robots, sign_ids=a.parsed_sign_ids)
+    world = World(robots, sign_ids=a.parsed_sign_ids, color=a.color)
     planner = ReplayPlanner() if a.planner == 'replay' else NemotronPlanner(a.nim_model, a.thinking, a.max_tokens)
     execu = RealExecutor(a, log)
     history, m = [], {'llm_calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'tokens_estimated': a.planner == 'replay',
@@ -481,13 +527,20 @@ def run_trial(a):
             if plan is None:
                 m['unreadable'] += 1
                 plan = []
+            _idle_strs = {'', '{}', 'null', 'none'}
             for entry in plan:
                 step = {}
                 if isinstance(entry, dict):
                     for name, act in entry.items():
-                        idx = next((i for i in range(len(robots)) if agent(i) == name or robots[i] == name), None)
-                        if idx is not None and isinstance(act, str):
-                            step[idx] = act
+                        nm = str(name).strip()
+                        idx = next(
+                            (i for i in range(len(robots))
+                             if nm in (agent(i), robots[i], f'{agent(i)} ({robots[i]})')
+                             or nm.startswith(agent(i))),
+                            None,
+                        )
+                        if idx is not None and isinstance(act, str) and act.strip().lower() not in _idle_strs:
+                            step[idx] = act.strip()
                 joint.append(step)
             if link_down:
                 for step in joint:
@@ -495,6 +548,7 @@ def run_trial(a):
                         log('fault', round=rnd, fault_kind='drop_r2', lost_command=step.pop(1), robot=robots[1])
                         m['fault_events'] += 1
         else:
+            _idle_strs = {'', '{}', 'null', 'none'}
             earlier, lists = {}, {}
             for i, rb in enumerate(robots):
                 prompt = build_prompt(world, history, 'own', speaker=agent(i), earlier=earlier, announcement=announcement)
@@ -513,7 +567,11 @@ def run_trial(a):
                 else:
                     earlier[agent(i)] = own
             for s in range(max([len(v) for v in lists.values()] + [0])):
-                joint.append({i: v[s] for i, v in lists.items() if s < len(v) and isinstance(v[s], str)})
+                joint.append({
+                    i: v[s].strip()
+                    for i, v in lists.items()
+                    if s < len(v) and isinstance(v[s], str) and v[s].strip().lower() not in _idle_strs
+                })
         announcement = ''
         log('joint_plan', round=rnd, plan={str(k): v for k, v in enumerate([{robots[i]: x for i, x in st.items()} for st in joint])})
         # ---- execution: each step's actions in robot order, checked against the doable list at that moment ----
@@ -530,7 +588,7 @@ def run_trial(a):
                     log('invalid', round=rnd, step=s, robot=robots[i], action=act, doable=world.doable(i))
                     continue
                 before = world.box
-                res = execu.run(robots[i], act, tdir / f'r{rnd}_s{s}_{robots[i]}')
+                res = execu.run(robots[i], act, tdir / f'r{rnd}_s{s}_{robots[i]}', target=world.target)
                 m['skill_wall_s'] += res.get('wall_s', 0) or 0
                 log('skill_result', round=rnd, step=s, robot=robots[i], action=act, **res)
                 if res.get('abort'):
@@ -542,7 +600,7 @@ def run_trial(a):
                 world.apply(act)
                 m['actions_executed'] += 1
                 progressed = True
-                history.append({'state': f'box_red at {before}', 'action': {agent(i): act}})
+                history.append({'state': f'{world.box_name} at {before}', 'action': {agent(i): act}})
                 if world.box != world.target or (world.n > 1 and world.sign_index(world.box) < world.n):
                     if world.box != world.target:
                         m['handovers'] += 1
@@ -552,7 +610,7 @@ def run_trial(a):
                     old = world.target
                     world.target = world.signs[world.n - 2]
                     world.delivered = world.box == world.target
-                    announcement = f"Order change: the destination of box_red is now {world.target} (was {old})."
+                    announcement = f"Order change: the destination of {world.box_name} is now {world.target} (was {old})."
                     m['fault_events'] += 1
                     log('fault', round=rnd, fault_kind='order_change', old=old, new=world.target, plan_discarded=True)
                     break
@@ -566,7 +624,7 @@ def run_trial(a):
     wall = time.monotonic() - t_start
     metrics = {'trial': tid, 'mode': a.mode, 'robots': robots, 'n_robots': len(robots), 'fault': a.fault,
                'planner': a.planner, 'skill_backend': a.skill_backend, 'skill_mode': a.skill_mode,
-               'marker_dict': a.marker_dict, 'sign_ids': a.parsed_sign_ids,
+               'pick_policy': a.pick_policy, 'color': a.color, 'marker_dict': a.marker_dict, 'sign_ids': a.parsed_sign_ids,
                'dry_run': a.dry_run, 'delivered': world.delivered,
                'R0_delivery_rate': 1.0 if world.delivered else 0.0, 'final_box': world.box, 'target': world.target,
                'wall_s': round(wall, 1), 'aborted': aborted,
@@ -624,12 +682,20 @@ def main(argv=None):
     p.add_argument('--max-tokens', type=int, default=2048)
     p.add_argument('--skill-backend', choices=('green_room', 'act'), default='green_room',
                    help='physical skill executor: green_room (default, deterministic Dec 23) or act (legacy fallback)')
-    p.add_argument('--skill-mode', choices=('sign', 'door'), default='sign',
-                   help='green_room handover mode: sign (pick-and-sign-place) or door (pick-and-door-place)')
+    p.add_argument('--skill-mode', choices=('mixed', 'sign', 'door'), default='mixed',
+                   help='green_room routing: mixed (default: doorway handover + final sign), sign (all sign), door (all doorway)')
+    p.add_argument('--pick-policy', choices=('act', 'deterministic'), default='act',
+                   help='Stage-1 pick policy for green_room backend: act (default, 3-color ACT via act_3color_pick.py) or deterministic')
+    p.add_argument('--color', choices=('red', 'blue', 'yellow', 'green'), default='red',
+                   help='target cube color (default: red; passed to green_room_skill.py --color)')
     p.add_argument('--marker-dict', choices=('auto', 'apriltag36h11', '4x4_50'), default='auto',
                    help='fiducial marker dictionary passed to green_room_skill.py (default: auto = 36h11 + 4x4_50)')
     p.add_argument('--sign-ids', default='',
                    help='comma-separated non-negative sign IDs per room (e.g. 0,1 or 11,12,13); default 11,12[,13]')
+    p.add_argument('--door-directions', default='',
+                   help='comma-separated robot=left|right doorway scan directions for pick-and-door-place (e.g. ugrp1=right,ras1=right,ras2=left)')
+    p.add_argument('--wb-temp', default='auto',
+                   help='pick white balance passed to act_3color_pick.py / green_room_skill.py ("auto" or Kelvin e.g. 3800; default: auto)')
     p.add_argument('--check-nim', action='store_true',
                    help='send 1 tiny JSON prompt to NVIDIA NIM, print health JSON, exit 0 on HTTP 200')
     p.add_argument('--dry-run', action='store_true', help='plan + build skill commands + metrics, no robot contact')
@@ -666,6 +732,23 @@ def main(argv=None):
     else:
         sign_ids = [11 + k for k in range(len(robots))]
     a.parsed_sign_ids = sign_ids
+    door_dirs = {}
+    if a.door_directions:
+        for item in [x.strip() for x in a.door_directions.split(',') if x.strip()]:
+            if '=' not in item:
+                p.error(f'--door-directions entry {item!r} must be robot=left|right')
+            rk, dv = [s.strip() for s in item.split('=', 1)]
+            if dv not in ('left', 'right'):
+                p.error(f'--door-directions direction for {rk!r} must be left or right, got {dv!r}')
+            door_dirs[rk] = dv
+    a.parsed_door_directions = door_dirs
+    if str(a.wb_temp).lower() != 'auto':
+        try:
+            int(a.wb_temp)
+        except ValueError:
+            p.error(f'--wb-temp must be "auto" or an integer Kelvin temperature, got {a.wb_temp!r}')
+    else:
+        a.wb_temp = 'auto'
     for r in robots:
         cfg = resolve_calibration(a.config_dir, r, a.skill_backend, a.config_variant)
         if not cfg.exists():

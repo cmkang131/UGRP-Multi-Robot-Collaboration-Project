@@ -36,7 +36,8 @@ import cv2
 import numpy as np
 
 MODES = ('pick', 'pick-and-door-place', 'pick-and-sign-place', 'door-to-pick')
-COLORS = ('red', 'blue', 'yellow')
+COLORS = ('red', 'blue', 'yellow', 'green')
+DOOR_DETECTORS = ('carpet', 'v2')
 MARKER_DICTS = ('auto', 'apriltag36h11', '4x4_50')
 ARUCO_DICT_MAP = {
     'apriltag36h11': cv2.aruco.DICT_APRILTAG_36h11,
@@ -48,17 +49,17 @@ DIRECTIONS = ('left', 'right')
 COLOR_PROFILES: dict[str, dict[str, Any]] = {
     'red': {
         'pick_wb': 3800,
-        'hue_ranges': ((0, 7), (165, 179)),
-        's_min': 101,
-        'v_min': 101,
+        'hue_ranges': ((0, 8), (158, 179)),
+        's_min': 120,
+        'v_min': 100,
         'glare_v_min': 235,
         'glare_s_min': 35,
     },
     'blue': {
         'pick_wb': 'auto',
-        'hue_ranges': ((92, 130),),
-        's_min': 95,
-        'v_min': 60,
+        'hue_ranges': ((101, 116),),
+        's_min': 80,
+        'v_min': 105,
         'glare_v_min': 230,
         'glare_s_min': 25,
     },
@@ -69,6 +70,14 @@ COLOR_PROFILES: dict[str, dict[str, Any]] = {
         'v_min': 110,
         'glare_v_min': 235,
         'glare_s_min': 40,
+    },
+    'green': {
+        'pick_wb': 'auto',
+        'hue_ranges': ((55, 86),),
+        's_min': 95,
+        'v_min': 155,
+        'glare_v_min': 225,
+        'glare_s_min': 25,
     },
 }
 
@@ -88,12 +97,32 @@ DEFAULT_S3_TOUCH = 1235
 DEFAULT_S5_TOUCH = 2500
 DEFAULT_TARGET_CX = 304.0
 DEFAULT_TARGET_CY = 386.0
-DEFAULT_MAX_MISS_BACK = 6
+DEFAULT_MAX_MISS_BACK = 2
 DEFAULT_WB_TEMP = 3800
 PAN_HOLD_MAX_SHIFT_PX = 45.0
-DIAMOND_FLAT_ERR_DEG = 22.0
-MAX_DIAMOND_ORBITS = 2
+DIAMOND_FLAT_ERR_DEG = 15.0
+MAX_DIAMOND_ORBITS = 6
+DIAMOND_ORBIT_STRAFE_PULSES = 3
+DIAMOND_ORBIT_ROT_PULSES = 2
+DIAMOND_ORBIT_DUR_S = 0.09
+NEAR_LOCK_DX_PX = 8.0
+NEAR_LOCK_DY_PX = 8.0
+SIDE_WALL_PROX_Y_FRAC = 0.72
+WALL_COMP_MIN_PX = 400
+WALL_STALL_CONSECUTIVE_PULSES = 3
+WALL_STALL_MIN_PROGRESS_PX = 4.0
+WALL_STALL_MAX_STICTION_BOOST = 0.01
+WALL_STALL_MAX_CUM_DIR_PULSES = 10
+FRONT_WALL_Y_MAX_FRAC = 0.72
+FRONT_WALL_LOWER_CENTER_FRAC = 0.35
+FRONT_WALL_COMBINED_FRAC = 0.55
+FRONT_WALL_SMOOTH_LAP_MAX = 40.0
+FRONT_WALL_BACK_MAX_PULSES = 2
+FRONT_WALL_BACK_MIN_DIFF = 2.5
+BLUE_GLARE_SEED_MIN_PX = 120
+BLUE_GLARE_COMP_MAX_PX = 15000
 DEFAULT_SIGN_TARGET_HEIGHT_PX = 95.0
+DEFAULT_DOOR_TARGET_WIDTH_PX = 340
 EDGE_RECOVER_DX_PX = 80.0
 EDGE_RECOVER_MAX_PULSES = 3
 
@@ -139,6 +168,7 @@ def _build_rig_preset(
     pan_order: list[int],
     touch_s3: int = DEFAULT_S3_TOUCH,
     touch_s5: int = DEFAULT_S5_TOUCH,
+    far_stop_cy: float = 0.0,
 ) -> dict[str, Any]:
     return {
         's4_offset_pwm': s4_offset_pwm,
@@ -146,6 +176,7 @@ def _build_rig_preset(
         'default_direction': default_direction,
         'target_cx': float(target_cx),
         'target_cy': float(target_cy),
+        'far_stop_cy': float(far_stop_cy),
         'stop_distance_cm': stop_distance_cm,
         'fwd_step_cm': fwd_step_cm,
         'touch_s3': touch_s3,
@@ -172,9 +203,9 @@ RIG_PRESETS: dict[str, dict[str, Any]] = {
         s4_offset_pwm=-100,
         s4_cap=2500,
         default_direction='left',
-        target_cx=304.0,
-        target_cy=386.0,
-        stop_distance_cm=32.0,
+        target_cx=328.0,
+        target_cy=398.0,
+        stop_distance_cm=28.0,
         fwd_step_cm=1.15,
         far_s4=2420,
         near_s4=2500,
@@ -191,7 +222,7 @@ RIG_PRESETS: dict[str, dict[str, Any]] = {
         default_direction='right',
         target_cx=270.0,
         target_cy=386.0,
-        stop_distance_cm=34.0,
+        stop_distance_cm=28.0,
         fwd_step_cm=1.0,
         far_s4=2320,
         near_s4=2400,
@@ -208,14 +239,17 @@ RIG_PRESETS: dict[str, dict[str, Any]] = {
         s4_offset_pwm=0,
         s4_cap=2400,
         default_direction='left',
-        target_cx=304.0,
-        target_cy=386.0,
-        stop_distance_cm=34.0,
+        target_cx=328.0,
+        target_cy=365.0,
+        far_stop_cy=400.0,
+        stop_distance_cm=28.0,
         fwd_step_cm=1.0,
         far_s4=2320,
         near_s4=2400,
         pre_s4=1720,
+        touch_s3=1000,
         touch_s4=1930,
+        touch_s5=2410,
         mid_lift_s4=1950,
         verify_s4=2000,
         carry_search_s4=2100,
@@ -327,9 +361,39 @@ def _color_mask_bgr(im: np.ndarray, color: str = 'red') -> np.ndarray:
     hue = np.zeros(h.shape, dtype=bool)
     for lo, hi in prof['hue_ranges']:
         hue |= (h >= lo) & (h <= hi)
-    return (
+    base = (
         hue & (((s >= prof['s_min']) & (v >= prof['v_min'])) | ((v >= prof['glare_v_min']) & (s >= prof['glare_s_min'])))
     ).astype(np.uint8)
+    if color in ('red', 'blue'):
+        # Recover blown-out white top-face glare (V>=220, S<=45) connected to a substantial
+        # colored side-face seed (>=120 px) without letting tiny edge specks attach to wall posters.
+        nb, lab_b, st_b, _ = cv2.connectedComponentsWithStats(base, 8)
+        seed = np.zeros_like(base)
+        for i in range(1, nb):
+            if int(st_b[i, cv2.CC_STAT_AREA]) >= BLUE_GLARE_SEED_MIN_PX:
+                seed[lab_b == i] = 1
+        if np.any(seed):
+            if color == 'blue':
+                # Bridge sunlit cyan/white top faces (H=85..116, S<=115 or white S<=55, V>=205) touching blue seed.
+                glare = ((v >= 205) & ((s <= 55) | ((h >= 85) & (h <= 116) & (s <= 115)))).astype(np.uint8)
+                dil_k = np.ones((5, 5), np.uint8)
+            else:
+                glare = ((v >= 220) & (s <= 45)).astype(np.uint8)
+                dil_k = np.ones((3, 3), np.uint8)
+            seed_dil = cv2.dilate(seed, dil_k, iterations=1)
+            n_g, lab_g, st_g, _ = cv2.connectedComponentsWithStats(glare, 8)
+            filled = base.copy()
+            for i in range(1, n_g):
+                area = int(st_g[i, cv2.CC_STAT_AREA])
+                if area <= BLUE_GLARE_COMP_MAX_PX:
+                    comp = (lab_g == i)
+                    if np.any(comp & (seed_dil > 0)):
+                        filled[comp] = 1
+            return filled
+    if color == 'green':
+        # Bridge thin specular top/side bevel into one unified cube blob.
+        return cv2.morphologyEx(base, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    return base
 
 
 def _red_mask_bgr(im: np.ndarray) -> np.ndarray:
@@ -341,16 +405,32 @@ def detect_color_raw(jpeg_bytes: bytes, color: str = 'red') -> tuple[int, float,
     im = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
     if im is None:
         return None
+    h_img = im.shape[0]
     m = _color_mask_bgr(im, color=color)
     n, _, st, _ = cv2.connectedComponentsWithStats(m, 8)
     best = None
     for i in range(1, n):
         area = int(st[i, cv2.CC_STAT_AREA])
-        if area >= 200 and (best is None or area > best[0]):
-            x = int(st[i, cv2.CC_STAT_LEFT])
-            y = int(st[i, cv2.CC_STAT_TOP])
-            w = int(st[i, cv2.CC_STAT_WIDTH])
-            bh = int(st[i, cv2.CC_STAT_HEIGHT])
+        if area < 200 or area > 65000:
+            continue
+        x = int(st[i, cv2.CC_STAT_LEFT])
+        y = int(st[i, cv2.CC_STAT_TOP])
+        w = int(st[i, cv2.CC_STAT_WIDTH])
+        bh = int(st[i, cv2.CC_STAT_HEIGHT])
+        if color == 'green':
+            # Reject dark forest-green walls / top-edge highlights while allowing held bottom-edge cubes.
+            if y <= 2 or w <= 0 or bh <= 0:
+                continue
+            at_bottom = (y + bh) >= (h_img - 3)
+            if at_bottom:
+                if area > 45000:
+                    continue
+            else:
+                asp = w / float(bh)
+                fill = area / float(w * bh)
+                if area > 45000 or not (0.35 <= asp <= 2.3) or fill < 0.42:
+                    continue
+        if best is None or area > best[0]:
             best = (area, float(x + w / 2.0), float(y + bh / 2.0))
     return best
 
@@ -381,6 +461,418 @@ def detect_cube_flat_err_deg(jpeg_bytes: bytes, color: str = 'red') -> float | N
     return round(min(a, 90.0 - a), 2)
 
 
+def _green_wall_mask_bgr(im: np.ndarray) -> np.ndarray:
+    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    # Dark forest-green walls only (V<=150), excluding bright green cube + its JPEG border halo!
+    cube_green = cv2.dilate(_color_mask_bgr(im, 'green'), np.ones((9, 9), np.uint8), iterations=1)
+    return (h >= 38) & (h <= 92) & (s >= 45) & (v >= 25) & (v <= 150) & (cube_green == 0)
+
+
+def analyze_wall_proximity(jpeg_bytes: bytes) -> dict[str, Any]:
+    """Measure green-wall proximity across left / center / right thirds of a raw frame.
+
+    Uses bottom-most green wall y (95th percentile y / H = wall closeness) plus upper-half
+    green area per third, and flags bottom-left/bottom-right proximity (> 0.72 * H).
+    """
+    im = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
+    if im is None or im.size == 0:
+        return {
+            'left_y_max_frac': 0.0,
+            'center_y_max_frac': 0.0,
+            'right_y_max_frac': 0.0,
+            'left_area': 0,
+            'center_area': 0,
+            'right_area': 0,
+            'left_blocked': False,
+            'right_blocked': False,
+            'both_blocked': False,
+        }
+    h_img, w_img = im.shape[:2]
+    green_raw = _green_wall_mask_bgr(im).astype(np.uint8)
+    # Remove scattered dark-carpet noise specks: keep only real green wall panels (>= 400 px).
+    opened = cv2.morphologyEx(green_raw, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n_c, lab_c, st_c, _ = cv2.connectedComponentsWithStats(opened, 8)
+    green = np.zeros((h_img, w_img), dtype=bool)
+    for i in range(1, n_c):
+        if int(st_c[i, cv2.CC_STAT_AREA]) >= WALL_COMP_MIN_PX:
+            green |= (lab_c == i)
+    t1 = w_img // 3
+    t2 = (2 * w_img) // 3
+    thirds = {
+        'left': green[:, :t1],
+        'center': green[:, t1:t2],
+        'right': green[:, t2:],
+    }
+    upper_h = max(1, h_img // 2)
+    info: dict[str, Any] = {}
+    for name, sl in thirds.items():
+        ys, _ = np.nonzero(sl)
+        y_max_frac = float(np.percentile(ys, 95) / h_img) if ys.size >= 150 else 0.0
+        info[f'{name}_y_max_frac'] = round(y_max_frac, 3)
+        info[f'{name}_area'] = int(sl[:upper_h, :].sum())
+        info[f'{name}_total_area'] = int(ys.size)
+    info['left_blocked'] = info['left_y_max_frac'] > SIDE_WALL_PROX_Y_FRAC
+    info['right_blocked'] = info['right_y_max_frac'] > SIDE_WALL_PROX_Y_FRAC
+    info['both_blocked'] = bool(info['left_blocked'] and info['right_blocked'])
+    return info
+
+
+def choose_safe_orbit_direction(jpeg_bytes: bytes) -> tuple[str, str, dict[str, Any]]:
+    """Choose wall-avoiding diamond orbit direction using left/center/right green-wall proximity.
+
+    Picks the orbit side that swings the chassis toward the open room center (away from the
+    closer/larger green wall), ignores sub-threshold noise (< 150 px) so open carpet never
+    flips orbit direction randomly, and reports side-wall proximity flags for the stop guard.
+    """
+    prox = analyze_wall_proximity(jpeg_bytes)
+    left_area = prox['left_area'] if prox['left_area'] >= 150 else 0
+    right_area = prox['right_area'] if prox['right_area'] >= 150 else 0
+    left_score = prox['left_y_max_frac'] * 1000.0 + left_area * 0.01
+    right_score = prox['right_y_max_frac'] * 1000.0 + right_area * 0.01
+    if prox['right_blocked'] and not prox['left_blocked']:
+        return ('str_l', 'rot_r', prox)
+    if prox['left_blocked'] and not prox['right_blocked']:
+        return ('str_r', 'rot_l', prox)
+    if right_score > left_score + 50.0:
+        return ('str_l', 'rot_r', prox)
+    return ('str_r', 'rot_l', prox)
+
+
+def choose_open_orbit_direction(jpeg_bytes: bytes) -> tuple[str, str]:
+    """Backwards-compatible wrapper returning (strafe_kind, rot_kind) away from closer green wall."""
+    strafe_kind, rot_kind, _ = choose_safe_orbit_direction(jpeg_bytes)
+    return (strafe_kind, rot_kind)
+
+
+def analyze_front_wall_clearance(image_or_bytes: bytes | np.ndarray) -> dict[str, Any]:
+    """Detect whether the robot is too close to a front wall/poster to spin or advance safely.
+
+    Combines clean green-wall panels (`WALL_COMP_MIN_PX = 400`), AWB-shifted teal close-wall
+    panels (`H in [85, 108]`, `>= 2500 px`), bright white A4 posters (`V >= 230, S <= 30`,
+    below ceiling glare), smooth nose-to-wall Laplacian variance (`< 40`), and full-height
+    left/right side-wall rub (`top_sky_half < 0.10` with wall frac `> 0.50`).
+    """
+    im = _decode_image(image_or_bytes) if not isinstance(image_or_bytes, np.ndarray) else image_or_bytes
+    if im is None or im.size == 0:
+        return {
+            'front_blocked': False,
+            'wall_frac': 0.0,
+            'wall_plus_poster_frac': 0.0,
+            'center_y_max_frac': 0.0,
+            'lower_center_frac': 0.0,
+            'top_sky': 1.0,
+            'lap_full': 999.0,
+            'side_wall_full_height': False,
+            'poster_clipped_top': False,
+        }
+    h_img, w_img = im.shape[:2]
+    gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+
+    lap_full = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    top_strip = (v[:max(1, int(0.12 * h_img)), :] >= 180) & (s[:max(1, int(0.12 * h_img)), :] <= 55)
+    top_sky = float(top_strip.mean())
+    top_sky_l = float(top_strip[:, :w_img // 2].mean())
+    top_sky_r = float(top_strip[:, w_img // 2:].mean())
+
+    k5 = np.ones((5, 5), np.uint8)
+    g1 = cv2.morphologyEx(_green_wall_mask_bgr(im).astype(np.uint8), cv2.MORPH_OPEN, k5)
+    # Nose-to-wall Auto WB can shift dark green walls into teal (H=85..108, V=25..125); require huge panel >= 2500 px.
+    g2_raw = ((h >= 85) & (h <= 108) & (s >= 45) & (v >= 25) & (v <= 125)).astype(np.uint8)
+    g2 = cv2.morphologyEx(g2_raw, cv2.MORPH_OPEN, k5)
+    wall = np.zeros((h_img, w_img), dtype=bool)
+    for mask_u8, min_area in ((g1, WALL_COMP_MIN_PX), (g2, 2500)):
+        n_c, lab_c, st_c, _ = cv2.connectedComponentsWithStats(mask_u8, 8)
+        for i in range(1, n_c):
+            if int(st_c[i, cv2.CC_STAT_AREA]) >= min_area:
+                wall |= (lab_c == i)
+
+    # White A4 poster mask (below ceiling glare y >= 0.15*H).
+    pw = ((v >= 230) & (s <= 30)).astype(np.uint8)
+    pw_full = cv2.morphologyEx(pw, cv2.MORPH_OPEN, k5)
+    poster_clipped_top = False
+    n_pf, _, st_pf, _ = cv2.connectedComponentsWithStats(pw_full, 8)
+    for i in range(1, n_pf):
+        y_top = int(st_pf[i, cv2.CC_STAT_TOP])
+        bh = int(st_pf[i, cv2.CC_STAT_HEIGHT])
+        bw = int(st_pf[i, cv2.CC_STAT_WIDTH])
+        area = int(st_pf[i, cv2.CC_STAT_AREA])
+        if y_top <= 3 and (y_top + bh) >= int(0.45 * h_img) and bw < int(0.75 * w_img) and area >= 2000:
+            poster_clipped_top = True
+            break
+
+    pw_body = pw.copy()
+    pw_body[:int(0.15 * h_img), :] = 0
+    pw_body = cv2.morphologyEx(pw_body, cv2.MORPH_OPEN, k5)
+    poster = np.zeros((h_img, w_img), dtype=bool)
+    n_p, lab_p, st_p, _ = cv2.connectedComponentsWithStats(pw_body, 8)
+    for i in range(1, n_p):
+        if int(st_p[i, cv2.CC_STAT_AREA]) >= WALL_COMP_MIN_PX:
+            poster |= (lab_p == i)
+
+    combined = wall | poster
+    cband = combined[:, int(0.25 * w_img):int(0.75 * w_img)]
+    ys, _ = np.nonzero(cband)
+    center_y_max_frac = float(np.percentile(ys, 95) / h_img) if ys.size >= WALL_COMP_MIN_PX else 0.0
+    lower_center_frac = float(combined[int(FRONT_WALL_Y_MAX_FRAC * h_img):, int(0.20 * w_img):int(0.80 * w_img)].mean())
+    wall_frac = float(wall.mean())
+    wall_plus_poster_frac = float(combined.mean())
+
+    wall_left_frac = float(wall[:, :w_img // 2].mean())
+    wall_right_frac = float(wall[:, w_img // 2:].mean())
+    side_wall_full_height = bool(
+        (top_sky_l < 0.10 and wall_left_frac > 0.50)
+        or (top_sky_r < 0.10 and wall_right_frac > 0.50)
+    )
+
+    front_blocked = bool(
+        (wall_plus_poster_frac > FRONT_WALL_COMBINED_FRAC)
+        or (
+            center_y_max_frac > FRONT_WALL_Y_MAX_FRAC
+            and lower_center_frac > FRONT_WALL_LOWER_CENTER_FRAC
+            and wall_plus_poster_frac > 0.45
+        )
+        or (lap_full < FRONT_WALL_SMOOTH_LAP_MAX and top_sky < 0.25)
+        or side_wall_full_height
+    )
+    return {
+        'front_blocked': front_blocked,
+        'wall_frac': round(wall_frac, 3),
+        'wall_plus_poster_frac': round(wall_plus_poster_frac, 3),
+        'center_y_max_frac': round(center_y_max_frac, 3),
+        'lower_center_frac': round(lower_center_frac, 3),
+        'top_sky': round(top_sky, 3),
+        'lap_full': round(lap_full, 1),
+        'side_wall_full_height': side_wall_full_height,
+        'poster_clipped_top': poster_clipped_top,
+    }
+
+
+def _frame_gray_mean_diff(jpeg_a: bytes, jpeg_b: bytes) -> float:
+    """Return mean absolute grayscale difference between two JPEG frames (for rear-wall stall checks)."""
+    im_a = cv2.imdecode(np.frombuffer(jpeg_a, np.uint8), cv2.IMREAD_GRAYSCALE)
+    im_b = cv2.imdecode(np.frombuffer(jpeg_b, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if im_a is None or im_b is None or im_a.shape != im_b.shape:
+        return 999.0
+    return float(np.mean(np.abs(im_a.astype(np.float32) - im_b.astype(np.float32))))
+
+
+class WallContactStallError(RuntimeError):
+    """Raised when consecutive pulses fail to move the robot due to physical wall contact."""
+
+
+class WallContactStallTracker:
+    """Detects physical wall contact when consecutive same-direction pulses yield < 4 px net progress.
+
+    Shared by `NEAR_ALIGN` (`green_room_skill.py`) and `ACT_APPROACH` (`act_3color_pick.py`) so the
+    chassis NEVER hammers a wall repeatedly.
+    """
+
+    def __init__(
+        self,
+        *,
+        consec_limit: int = WALL_STALL_CONSECUTIVE_PULSES,
+        min_progress_px: float = WALL_STALL_MIN_PROGRESS_PX,
+        max_cum_dir_pulses: int = WALL_STALL_MAX_CUM_DIR_PULSES,
+    ):
+        self.consec_limit = int(consec_limit)
+        self.min_progress_px = float(min_progress_px)
+        self.max_cum_dir_pulses = int(max_cum_dir_pulses)
+        self.last_dir: str | None = None
+        self.consec_dir_count: int = 0
+        self.pos_window: list[tuple[float, float]] = []
+        self.blocked_dirs: set[str] = set()
+        self.dir_counts: dict[str, int] = {}
+
+    def reset_streak(self) -> None:
+        self.last_dir = None
+        self.consec_dir_count = 0
+        self.pos_window = []
+
+    def record_before_pulse(self, direction: str, cx: float, cy: float) -> None:
+        if direction != self.last_dir:
+            self.last_dir = direction
+            self.consec_dir_count = 1
+            self.pos_window = [(float(cx), float(cy))]
+        else:
+            self.consec_dir_count += 1
+            if not self.pos_window:
+                self.pos_window = [(float(cx), float(cy))]
+        self.dir_counts[direction] = self.dir_counts.get(direction, 0) + 1
+
+    def check_after_pulse(self, cx: float, cy: float) -> tuple[bool, float, str | None]:
+        """Evaluate rolling-window net progress along the active direction's axis."""
+        if self.last_dir is None or not self.pos_window:
+            return (False, 0.0, None)
+        self.pos_window.append((float(cx), float(cy)))
+        if len(self.pos_window) > self.consec_limit + 1:
+            self.pos_window = self.pos_window[-(self.consec_limit + 1):]
+        ref_cx, ref_cy = self.pos_window[0]
+        if self.last_dir in ('fwd', 'back'):
+            net_prog = abs(float(cy) - ref_cy)
+        else:
+            net_prog = abs(float(cx) - ref_cx)
+        if len(self.pos_window) >= self.consec_limit + 1 and net_prog < self.min_progress_px:
+            stalled_dir = self.last_dir
+            self.blocked_dirs.add(stalled_dir)
+            self.reset_streak()
+            return (True, round(net_prog, 2), stalled_dir)
+        if (
+            self.last_dir in ('str_l', 'str_r', 'back')
+            and self.dir_counts.get(self.last_dir, 0) >= self.max_cum_dir_pulses
+            and net_prog < self.min_progress_px * 2.0
+        ):
+            stalled_dir = self.last_dir
+            self.blocked_dirs.add(stalled_dir)
+            self.reset_streak()
+            return (True, round(net_prog, 2), stalled_dir)
+        return (False, round(net_prog, 2), None)
+
+
+def detect_carpet_doorway_gap(
+    jpeg_bytes: bytes,
+    *,
+    min_width_px: int = 90,
+) -> dict[str, Any] | None:
+    """Detect a green-wall doorway opening on dark grey carpet while rejecting white A4 posters.
+
+    Primary pass: finds a wide vertical gap (width >= min_width_px) bounded on BOTH left and right
+    by dark-green walls (H in [38, 92], S >= 45, V >= 25) where the lower strip (0.65H..0.95H) is
+    continuous non-green, non-A4-paper grey carpet.
+
+    Fallback pass (when the opposite room's green wall is visible through the doorway in carry_wall
+    pose): detects a wide upper-wall green-top step-down valley (>= 30 px lower than BOTH taller
+    foreground green jambs on left and right), while still rejecting solid walls with A4 posters.
+    """
+    im = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
+    if im is None or im.size == 0:
+        return None
+    h_img, w_img = im.shape[:2]
+    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    green = _green_wall_mask_bgr(im)
+    paper_white = (v >= 230) & (s <= 30)
+
+    # Primary pass: foreground green wall columns with uninterrupted carpet gap between them.
+    wall_col = (
+        (green[int(0.15 * h_img):int(0.75 * h_img), :].mean(axis=0) >= 0.22)
+        | (green[int(0.20 * h_img):int(0.45 * h_img), :].mean(axis=0) >= 0.45)
+    )
+    wall_u8 = wall_col.astype(np.uint8).reshape(1, -1)
+    wall_u8 = cv2.morphologyEx(wall_u8, cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
+    wall_col = wall_u8.reshape(-1) > 0
+
+    gaps: list[dict[str, Any]] = []
+    x = 0
+    while x < w_img:
+        if wall_col[x]:
+            x += 1
+            continue
+        x0 = x
+        while x < w_img and not wall_col[x]:
+            x += 1
+        x1 = x
+        width = x1 - x0
+        left_wall_px = int(wall_col[:x0].sum())
+        right_wall_px = int(wall_col[x1:].sum())
+        if width < int(min_width_px) or left_wall_px < 15 or right_wall_px < 15:
+            continue
+        bot_g = green[int(0.65 * h_img):int(0.95 * h_img), x0:x1]
+        bot_w = paper_white[int(0.65 * h_img):int(0.95 * h_img), x0:x1]
+        carpet_frac = float((~bot_g & ~bot_w).mean())
+        mid_paper_frac = float(paper_white[int(0.35 * h_img):int(0.75 * h_img), x0:x1].mean())
+        if carpet_frac < 0.70 or mid_paper_frac > 0.45:
+            continue
+        cx = (x0 + x1) / 2.0
+        gaps.append({
+            'method': 'carpet_gap',
+            'x0': int(x0),
+            'x1': int(x1),
+            'cx': round(cx, 1),
+            'width_px': int(width),
+            'dx_px': round(cx - w_img / 2.0, 1),
+            'carpet_frac': round(carpet_frac, 3),
+            'mid_paper_frac': round(mid_paper_frac, 3),
+        })
+    if gaps:
+        return max(gaps, key=lambda g: g['width_px'])
+
+    # Fallback pass: upper-wall green-top step-down (opposite room's green wall visible through doorway).
+    green_vert = cv2.blur(green.astype(np.float32), (1, 13)) >= 0.55
+    top_y = np.full(w_img, h_img, dtype=np.float32)
+    for col in range(w_img):
+        ys = np.nonzero(green_vert[:, col])[0]
+        if ys.size:
+            top_y[col] = float(ys[0])
+    padded = np.pad(top_y, (4, 4), mode='edge')
+    top_s = np.array([np.median(padded[i:i + 9]) for i in range(w_img)], dtype=np.float32)
+
+    span = 6
+    margin = 25
+    down_edges = [
+        i for i in range(margin, w_img - int(min_width_px) - margin)
+        if (top_s[i + span] - top_s[i - span]) >= 35.0
+    ]
+    up_edges = [
+        i for i in range(margin + int(min_width_px), w_img - margin)
+        if (top_s[i - span] - top_s[i + span]) >= 35.0
+    ]
+
+    def _cluster_peaks(idxs: list[int], sign: int) -> list[int]:
+        if not idxs:
+            return []
+        out: list[int] = []
+        grp = [idxs[0]]
+        for k in idxs[1:]:
+            if k - grp[-1] <= 12:
+                grp.append(k)
+            else:
+                out.append(max(grp, key=lambda c: sign * (top_s[c + span] - top_s[c - span])))
+                grp = [k]
+        out.append(max(grp, key=lambda c: sign * (top_s[c + span] - top_s[c - span])))
+        return out
+
+    downs = _cluster_peaks(down_edges, +1)
+    ups = _cluster_peaks(up_edges, -1)
+    best_step: dict[str, Any] | None = None
+    for x0 in downs:
+        for x1 in ups:
+            width = x1 - x0
+            if width < int(min_width_px):
+                continue
+            ly = float(np.median(top_s[max(0, x0 - 30):max(1, x0 - 4)]))
+            ry = float(np.median(top_s[min(w_img - 1, x1 + 4):min(w_img, x1 + 30)]))
+            if ly >= 0.42 * h_img or ry >= 0.42 * h_img or abs(ly - ry) > 85.0:
+                continue
+            valley = top_s[x0 + 8:x1 - 8]
+            if valley.size < 20:
+                continue
+            v_low = float(np.percentile(valley, 20))
+            step_drop = v_low - max(ly, ry)
+            if step_drop < 30.0:
+                continue
+            mid_paper_frac = float(paper_white[int(0.35 * h_img):int(0.75 * h_img), x0:x1].mean())
+            if mid_paper_frac > 0.45:
+                continue
+            cx = (x0 + x1) / 2.0
+            cand = {
+                'method': 'upper_wall_step_down',
+                'x0': int(x0),
+                'x1': int(x1),
+                'cx': round(cx, 1),
+                'width_px': int(width),
+                'dx_px': round(cx - w_img / 2.0, 1),
+                'step_drop_px': round(step_drop, 1),
+                'left_top_y': round(ly, 1),
+                'right_top_y': round(ry, 1),
+            }
+            if best_step is None or cand['width_px'] > best_step['width_px']:
+                best_step = cand
+    return best_step
+
+
 def detect_warped(
     adapter: Any,
     jpeg_bytes: bytes,
@@ -389,6 +881,44 @@ def detect_warped(
     """Detect colored cube in warped frame using glare-immune bounding-box center (x+w/2, y+h/2)."""
     warped = adapter.transform_frame(jpeg_bytes)
     return detect_color_raw(warped, color=color), warped
+
+
+def _detect_shadowed_held_green_raw(jpeg_bytes: bytes) -> tuple[int, float, float] | None:
+    """Bottom-edge shadowed held-green fallback for `verify_pan_hold` ONLY.
+
+    A green cube rigidly gripped at the bottom edge (y >= 0.80*H, touching bottom edge)
+    can fall into wrist-camera shadow (V ~ 110..145, just below `v_min=155`) while keeping
+    vivid green chroma (H in [72, 86], S >= 160). Requiring the component to start strictly
+    below `y0 = int(0.80 * H)` (`y > y0`) rejects green walls extending down from above.
+    """
+    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+    im = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if im is None:
+        return None
+    h_img, _w_img = im.shape[:2]
+    y0 = int(0.80 * h_img)
+    roi = im[y0:, :]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    mask = ((h >= 72) & (h <= 86) & (s >= 160) & (v >= 95)).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    best: tuple[int, float, float] | None = None
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        x = int(stats[i, cv2.CC_STAT_LEFT])
+        y = int(stats[i, cv2.CC_STAT_TOP]) + y0
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if area < 400 or area > 45000:
+            continue
+        if y <= y0 or (y + bh) < h_img - 3:
+            continue
+        cand = (area, x + bw / 2.0, y + bh / 2.0)
+        if best is None or cand[0] > best[0]:
+            best = cand
+    return best
 
 
 def verify_pan_hold(
@@ -406,6 +936,14 @@ def verify_pan_hold(
     """
     b1250 = detect_color_raw(frame_1250, color=color)
     b1500 = detect_color_raw(frame_1500, color=color)
+    shadow_fallback = False
+    if color == 'green':
+        if b1250 is None:
+            b1250 = _detect_shadowed_held_green_raw(frame_1250)
+            shadow_fallback = shadow_fallback or (b1250 is not None)
+        if b1500 is None:
+            b1500 = _detect_shadowed_held_green_raw(frame_1500)
+            shadow_fallback = shadow_fallback or (b1500 is not None)
     info: dict[str, Any] = {
         'ok': False,
         'color': color,
@@ -413,6 +951,7 @@ def verify_pan_hold(
         'blob_1500': list(b1500) if b1500 is not None else None,
         'shift_px': None,
         'max_shift_px': float(max_shift_px),
+        'shadow_fallback': shadow_fallback,
     }
     if b1250 is None or b1500 is None:
         info['reason'] = 'cube_missing_in_pan_verify'
@@ -685,9 +1224,9 @@ class RobotSession:
 
         if do_init:
             self.init_servos_calls += 1
-            res = self.link.init_servos(dict(self.pwm), 2.0)
+            res = self.link.init_servos(dict(self.pwm), 1.5)
             print('init', res, flush=True)
-            self._sleep(2.3)
+            self._sleep(1.65)
 
     def _validate_pwm_dict(self, target: dict[str, int], *, context: str) -> None:
         for k, v in target.items():
@@ -721,10 +1260,17 @@ class RobotSession:
             'pwm': dict(self.pwm),
         }
 
-    def smooth_to(self, target: dict[str, int], max_step: int = 150, pause: float = 0.25) -> None:
+    def smooth_to(
+        self,
+        target: dict[str, int],
+        max_step: int = 180,
+        pause: float = 0.16,
+        settle: float = 0.20,
+    ) -> None:
         self.check_deadline()
         norm = {str(k): int(v) for k, v in target.items()}
         self._validate_pwm_dict(norm, context='smooth_to')
+        moved = False
         while True:
             self.check_deadline()
             done = True
@@ -732,15 +1278,17 @@ class RobotSession:
                 d = v - self.pwm[k]
                 if d:
                     done = False
+                    moved = True
                     self.pwm[k] += max(-max_step, min(max_step, d))
             if done:
                 break
             res = self.link.send(self._row())
             assert res['status'] == 'applied', res
             self._sleep(pause)
-        self._sleep(0.35)
+        if moved and settle > 0:
+            self._sleep(settle)
 
-    def pulse(self, kind: str, n: int = 1, speed: float = 0.35, dur: float = 0.09, gap: float = 0.22) -> None:
+    def pulse(self, kind: str, n: int = 1, speed: float = 0.35, dur: float = 0.09, gap: float = 0.08) -> None:
         self.check_deadline()
         s = float(speed)
         w = {
@@ -751,7 +1299,7 @@ class RobotSession:
             'str_r': (s, -s, -s, s),
             'str_l': (-s, s, s, -s),
         }[kind]
-        if not (dur <= 0.10 and 0.33 <= s <= 0.40):
+        if not (0.03 <= dur <= 0.15 and 0.33 <= s <= 0.40):
             raise ValueError(f'unsafe pulse speed={s} dur={dur}')
         for _ in range(n):
             self.check_deadline()
@@ -759,17 +1307,31 @@ class RobotSession:
             assert res['status'] == 'applied', res
             self._sleep(dur + gap)
         self.link.stop('pulse end')
+        self._sleep(0.08)
 
-    def frame(self, name: str | None = None, wait: float = 0.50) -> bytes:
+    def frame(self, name: str | None = None, wait: float = 0.20, *, flush: bool = False) -> bytes:
         self.check_deadline()
-        self._sleep(wait)
+        if wait > 0:
+            self._sleep(wait)
         t0 = time.monotonic()
         while True:
             self.check_deadline()
             f = self.cam.newest()
             if f and f[0]['t_arrival_laptop'] > t0:
                 break
-            self._sleep(0.05)
+            self._sleep(0.03)
+        # On live cameras, optionally discard 1 post-motion JPEG and wait for the next fresh one
+        # to eliminate stale-frame double-firing without long blind sleeps.
+        if flush and (f[0]['t_arrival_laptop'] - time.monotonic()) < 1.0:
+            t1 = f[0]['t_arrival_laptop']
+            deadline_flush = time.monotonic() + 0.35
+            while time.monotonic() < deadline_flush:
+                self.check_deadline()
+                f2 = self.cam.newest()
+                if f2 and f2[0]['t_arrival_laptop'] > t1:
+                    f = f2
+                    break
+                self._sleep(0.03)
         if name:
             (self.out_dir / name).write_bytes(f[1])
         return f[1]
@@ -795,48 +1357,64 @@ def _run_far_search_and_approach(
     *,
     color: str = 'red',
 ) -> None:
-    """FAR pan scan -> rotate to center -> forward approach -> smooth to NEAR."""
+    """FAR pan scan -> rotate to center -> coarse-to-fine forward approach -> smooth to NEAR."""
     found_pan = None
     for pan in preset['pan_order']:
-        session.smooth_to({'6': pan}, max_step=200, pause=0.25)
-        b, _ = detect_warped(adapter, session.frame(wait=0.50), color=color)
+        session.smooth_to({'6': pan}, max_step=250, pause=0.14, settle=0.15)
+        b, _ = detect_warped(adapter, session.frame(wait=0.18, flush=True), color=color)
         print(f'[FAR_SEARCH] color={color} pan={pan} blob={b}', flush=True)
         if b is not None:
             found_pan = pan
             break
-    session.smooth_to({'6': 1500}, max_step=200, pause=0.25)
+    session.smooth_to({'6': 1500}, max_step=250, pause=0.14, settle=0.20)
     if found_pan is None:
-        session.frame('far_not_found.jpg', wait=0.4)
+        # Re-check pan=1500 in FAR after sweep (catches a cube placed/settled during scan).
+        b_recheck, _ = detect_warped(adapter, session.frame(wait=0.22, flush=True), color=color)
+        print(f'[FAR_RECHECK_1500] color={color} blob={b_recheck}', flush=True)
+        if b_recheck is not None:
+            found_pan = 1500
+    if found_pan is None:
+        # Probe NEAR once in case the cube is sitting right under the robot's nose (< 15 cm, below FAR FOV).
+        # Wait >= 0.45s after smooth_to(near) so physical arm finishes FAR->NEAR travel before snapping.
+        session.smooth_to(preset['near'], max_step=180, pause=0.16, settle=0.35)
+        b_near, _ = detect_warped(adapter, session.frame(wait=0.45, flush=True), color=color)
+        print(f'[FAR_NOSE_PROBE] color={color} blob={b_near}', flush=True)
+        if b_near is not None:
+            return
+        session.frame('far_not_found.jpg', wait=0.20)
         raise RuntimeError(f'{color} cube not found in {rig} FAR pan scan')
 
     if found_pan != 1500:
         rot_kind = 'rot_r' if found_pan < 1500 else 'rot_l'
         for i in range(18):
-            b, _ = detect_warped(adapter, session.frame(wait=0.45), color=color)
+            b, _ = detect_warped(adapter, session.frame(wait=0.14, flush=True), color=color)
             print(f'[FAR_ROT] i={i} kind={rot_kind} blob={b}', flush=True)
             if b is not None and 240 <= b[1] <= 400:
                 break
-            session.pulse(rot_kind, n=1 if b is not None else 2, speed=0.35, dur=0.08, gap=0.20)
+            session.pulse(rot_kind, n=1 if b is not None else 2, speed=0.40, dur=0.11, gap=0.08)
 
+    far_stop_cy = float(preset.get('far_stop_cy', 0.0))
     for i in range(32):
-        b, _ = detect_warped(adapter, session.frame(wait=0.45), color=color)
+        b, _ = detect_warped(adapter, session.frame(wait=0.14, flush=True), color=color)
         print(f'[FAR_FWD] i={i} blob={b}', flush=True)
         if b is None:
             print('[FAR_FWD] lost at bottom (close!), switching to NEAR', flush=True)
             break
-        area, cx, _ = b
-        if area >= 5000:
+        area, cx, cy = b
+        if area >= 5000 and cy >= far_stop_cy:
             print('[FAR_FWD] close enough for NEAR!', flush=True)
             break
         if cx < 245:
-            session.pulse('rot_l', n=1, speed=0.35, dur=0.06, gap=0.20)
+            session.pulse('rot_l', n=1, speed=0.40, dur=0.07, gap=0.08)
         elif cx > 375:
-            session.pulse('rot_r', n=1, speed=0.35, dur=0.06, gap=0.20)
+            session.pulse('rot_r', n=1, speed=0.40, dur=0.07, gap=0.08)
+        elif area < 2500:
+            session.pulse('fwd', n=1, speed=0.40, dur=0.14, gap=0.08)
         else:
-            session.pulse('fwd', n=1, speed=0.35, dur=0.10, gap=0.20)
+            session.pulse('fwd', n=1, speed=0.40, dur=0.10, gap=0.08)
 
-    session.frame('after_far.jpg', wait=0.45)
-    session.smooth_to(preset['near'], max_step=150, pause=0.25)
+    session.frame('after_far.jpg', wait=0.16)
+    session.smooth_to(preset['near'], max_step=180, pause=0.16, settle=0.35)
 
 
 class PickVerifyFailedError(RuntimeError):
@@ -885,48 +1463,173 @@ def run_stage1_pick(
 
     miss_streak = 0
     diamond_orbits = 0
+    committed_orbit_dir: tuple[str, str] | None = None
+    prev_orbit_err: float | None = None
+    orbit_flipped_once = False
+    last_axis: str | None = None
+    last_err_val: float | None = None
+    stiction_boost = {'dx': 0.0, 'dy': 0.0}
+    stall_tracker = WallContactStallTracker()
+    pending_pulse_check = False
     locked = False
-    for step in range(45):
-        b, warped_step = detect_warped(adapter, session.frame(wait=0.50), color=color)
+    for step in range(55):
+        raw_step = session.frame(wait=0.14, flush=True)
+        b, warped_step = detect_warped(adapter, raw_step, color=color)
         print(f'[NEAR_ALIGN] step={step} color={color} blob={b}', flush=True)
         if b is None:
             miss_streak += 1
+            last_axis = None
+            pending_pulse_check = False
+            stall_tracker.reset_streak()
+            if 'back' in stall_tracker.blocked_dirs:
+                session.frame('near_wall_stall.jpg', wait=0.20)
+                raise WallContactStallError('wall_contact_stall: back blocked during miss_streak')
             if miss_streak > max_miss_back:
-                session.frame('near_not_found.jpg', wait=0.4)
+                session.frame('near_not_found.jpg', wait=0.20)
                 raise RuntimeError(f'{color} cube not visible in NEAR after {max_miss_back} back pulses')
-            session.pulse('back', n=1, speed=0.35, dur=0.08, gap=0.22)
+            session.pulse('back', n=1, speed=0.35, dur=0.06, gap=0.08)
             continue
         miss_streak = 0
         _, cx, cy = b
         dx, dy = cx - cx_tgt, cy - cy_tgt
-        if abs(dx) <= 50.0 and abs(dy) <= 50.0 and diamond_orbits < MAX_DIAMOND_ORBITS:
-            flat_err = detect_cube_flat_err_deg(warped_step, color=color)
-            if flat_err is not None and flat_err > DIAMOND_FLAT_ERR_DEG:
-                diamond_orbits += 1
+
+        if pending_pulse_check:
+            stalled, net_prog, stalled_dir = stall_tracker.check_after_pulse(cx, cy)
+            pending_pulse_check = False
+            if stalled and stalled_dir is not None:
                 print(
-                    f'[NEAR_ALIGN] diamond detected (flat_err={flat_err:.1f}deg > {DIAMOND_FLAT_ERR_DEG}) '
-                    f'-> orbit {diamond_orbits}/{MAX_DIAMOND_ORBITS}',
+                    f'[NEAR_ALIGN] WALL_CONTACT_STALL dir={stalled_dir} net_prog={net_prog:.1f}px '
+                    f'< {WALL_STALL_MIN_PROGRESS_PX}px -> blocking {stalled_dir}',
                     flush=True,
                 )
-                session.pulse('str_r', n=2, speed=0.35, dur=0.08, gap=0.22)
-                session.pulse('rot_l', n=2, speed=0.35, dur=0.08, gap=0.22)
-                continue
-        if abs(dx) <= 5.0 and abs(dy) <= 6.0:
-            print('[NEAR_ALIGN] LOCKED!', flush=True)
+                stiction_boost = {'dx': 0.0, 'dy': 0.0}
+                last_axis, last_err_val = None, None
+
+        if abs(dx) <= 60.0 and abs(dy) <= 60.0 and diamond_orbits < MAX_DIAMOND_ORBITS:
+            flat_err = detect_cube_flat_err_deg(warped_step, color=color)
+            if flat_err is not None and flat_err > DIAMOND_FLAT_ERR_DEG:
+                safe_s, safe_r, prox = choose_safe_orbit_direction(raw_step)
+                if prox['both_blocked'] or (
+                    safe_s in stall_tracker.blocked_dirs
+                    and ('str_l' if safe_s == 'str_r' else 'str_r') in stall_tracker.blocked_dirs
+                ):
+                    print(
+                        f'[NEAR_ALIGN] side-wall proximity stop guard (left={prox["left_y_max_frac"]}, '
+                        f'right={prox["right_y_max_frac"]} > {SIDE_WALL_PROX_Y_FRAC}) -> stop orbiting',
+                        flush=True,
+                    )
+                    diamond_orbits = MAX_DIAMOND_ORBITS
+                else:
+                    if committed_orbit_dir is None:
+                        committed_orbit_dir = (safe_s, safe_r)
+                    elif (
+                        prev_orbit_err is not None
+                        and flat_err > prev_orbit_err + 4.0
+                        and not orbit_flipped_once
+                    ):
+                        # Orbit moved angle toward 45 deg instead of 0 deg -> flip once and commit monotonically.
+                        committed_orbit_dir = (
+                            ('str_l', 'rot_r') if committed_orbit_dir[0] == 'str_r' else ('str_r', 'rot_l')
+                        )
+                        orbit_flipped_once = True
+                    strafe_kind, rot_kind = committed_orbit_dir
+                    if strafe_kind == 'str_r' and (prox['right_blocked'] or 'str_r' in stall_tracker.blocked_dirs):
+                        strafe_kind, rot_kind = ('str_l', 'rot_r')
+                        committed_orbit_dir = (strafe_kind, rot_kind)
+                    elif strafe_kind == 'str_l' and (prox['left_blocked'] or 'str_l' in stall_tracker.blocked_dirs):
+                        strafe_kind, rot_kind = ('str_r', 'rot_l')
+                        committed_orbit_dir = (strafe_kind, rot_kind)
+                    prev_orbit_err = flat_err
+                    diamond_orbits += 1
+                    last_axis = None
+                    stall_tracker.reset_streak()
+                    print(
+                        f'[NEAR_ALIGN] diamond detected (flat_err={flat_err:.1f}deg > {DIAMOND_FLAT_ERR_DEG}) '
+                        f'-> monotonic wall-safe orbit {diamond_orbits}/{MAX_DIAMOND_ORBITS} ({strafe_kind}x{DIAMOND_ORBIT_STRAFE_PULSES}+{rot_kind}x{DIAMOND_ORBIT_ROT_PULSES}, '
+                        f'wall_y=L:{prox["left_y_max_frac"]}/C:{prox["center_y_max_frac"]}/R:{prox["right_y_max_frac"]})',
+                        flush=True,
+                    )
+                    session.pulse(strafe_kind, n=DIAMOND_ORBIT_STRAFE_PULSES, speed=0.38, dur=DIAMOND_ORBIT_DUR_S, gap=0.08)
+                    session.pulse(rot_kind, n=DIAMOND_ORBIT_ROT_PULSES, speed=0.38, dur=DIAMOND_ORBIT_DUR_S, gap=0.08)
+                    continue
+
+        if abs(dx) <= NEAR_LOCK_DX_PX and abs(dy) <= NEAR_LOCK_DY_PX:
+            print(f'[NEAR_ALIGN] LOCKED! (dx={dx:+.1f}, dy={dy:+.1f})', flush=True)
             locked = True
             break
-        if abs(dx) > 120.0:
-            session.pulse('rot_l' if dx < 0 else 'rot_r', n=1, speed=0.35, dur=0.07, gap=0.22)
-        elif abs(dy) > 6.0:
-            kind = 'back' if dy > 0 else 'fwd'
-            dur = 0.08 if abs(dy) > 28 else (0.05 if abs(dy) > 14 else 0.04)
-            session.pulse(kind, n=1, speed=0.35, dur=dur, gap=0.22)
-        elif abs(dx) > 5.0:
-            kind = 'str_r' if dx > 0 else 'str_l'
-            dur = 0.08 if abs(dx) > 24 else (0.05 if abs(dx) > 12 else 0.04)
-            session.pulse(kind, n=1, speed=0.35, dur=dur, gap=0.22)
 
-    b, warped = detect_warped(adapter, session.frame(wait=0.55), color=color)
+        # Cap stiction boost to at most ONE single +0.01s bump (never hammer into a wall!).
+        if last_axis == 'dy' and last_err_val is not None:
+            if abs(dy - last_err_val) < 2.0 and (dy * last_err_val > 0) and stiction_boost['dy'] <= 0.0:
+                stiction_boost['dy'] = WALL_STALL_MAX_STICTION_BOOST
+            elif dy * last_err_val < 0:
+                stiction_boost['dy'] = -0.01
+            else:
+                stiction_boost['dy'] = 0.0
+        elif last_axis == 'dx' and last_err_val is not None:
+            if abs(dx - last_err_val) < 2.0 and (dx * last_err_val > 0) and stiction_boost['dx'] <= 0.0:
+                stiction_boost['dx'] = WALL_STALL_MAX_STICTION_BOOST
+            elif dx * last_err_val < 0:
+                stiction_boost['dx'] = -0.01
+            else:
+                stiction_boost['dx'] = 0.0
+
+        # Prioritize large yaw offset first, then max(|dx|, |dy|) with wall-proximity + stall guards.
+        if abs(dx) > 120.0:
+            kind = 'rot_l' if dx < 0 else 'rot_r'
+            if kind in stall_tracker.blocked_dirs:
+                session.frame('near_wall_stall.jpg', wait=0.20)
+                raise WallContactStallError(f'wall_contact_stall: {kind} blocked during large-dx align')
+            last_axis, last_err_val = None, None
+            stall_tracker.record_before_pulse(kind, cx, cy)
+            pending_pulse_check = True
+            session.pulse(kind, n=1, speed=0.40, dur=0.09, gap=0.08)
+        elif abs(dx) > NEAR_LOCK_DX_PX and (abs(dx) >= abs(dy) or abs(dy) <= NEAR_LOCK_DY_PX):
+            kind = 'str_r' if dx > 0 else 'str_l'
+            prox_step = analyze_wall_proximity(raw_step)
+            side_blocked = (kind == 'str_l' and prox_step['left_blocked']) or (
+                kind == 'str_r' and prox_step['right_blocked']
+            )
+            if side_blocked or kind in stall_tracker.blocked_dirs:
+                rot_sub = 'rot_l' if kind == 'str_l' else 'rot_r'
+                if rot_sub in stall_tracker.blocked_dirs:
+                    session.frame('near_wall_stall.jpg', wait=0.20)
+                    raise WallContactStallError(f'wall_contact_stall: {kind} and {rot_sub} blocked')
+                print(
+                    f'[NEAR_ALIGN] {kind} blocked (side_wall={side_blocked}, stalled={kind in stall_tracker.blocked_dirs}) '
+                    f'-> substituting gentle {rot_sub}',
+                    flush=True,
+                )
+                last_axis, last_err_val = None, None
+                stall_tracker.record_before_pulse(rot_sub, cx, cy)
+                pending_pulse_check = True
+                session.pulse(rot_sub, n=1, speed=0.38, dur=0.07, gap=0.08)
+            else:
+                if abs(dx) > 45.0:
+                    spd, base_dur, max_d = 0.40, 0.10, 0.11
+                else:
+                    spd, base_dur, max_d = 0.35, 0.06, 0.09
+                dur = round(min(max_d, max(0.04, base_dur + stiction_boost['dx'])), 3)
+                last_axis, last_err_val = 'dx', dx
+                stall_tracker.record_before_pulse(kind, cx, cy)
+                pending_pulse_check = True
+                session.pulse(kind, n=1, speed=spd, dur=dur, gap=0.08)
+        elif abs(dy) > NEAR_LOCK_DY_PX:
+            kind = 'back' if dy > 0 else 'fwd'
+            if kind in stall_tracker.blocked_dirs:
+                session.frame('near_wall_stall.jpg', wait=0.20)
+                raise WallContactStallError(f'wall_contact_stall: {kind} blocked')
+            if abs(dy) > 45.0:
+                spd, base_dur, max_d = 0.40, 0.09, 0.11
+            else:
+                spd, base_dur, max_d = 0.35, 0.05, 0.09
+            dur = round(min(max_d, max(0.04, base_dur + stiction_boost['dy'])), 3)
+            last_axis, last_err_val = 'dy', dy
+            stall_tracker.record_before_pulse(kind, cx, cy)
+            pending_pulse_check = True
+            session.pulse(kind, n=1, speed=spd, dur=dur, gap=0.08)
+
+    b, warped = detect_warped(adapter, session.frame(wait=0.20, flush=True), color=color)
     (session.out_dir / f'golden_{rig}.jpg').write_bytes(warped)
     print(f'[GOLDEN_{rig.upper()}] color={color} blob={b} locked={locked}', flush=True)
     if not locked:
@@ -941,25 +1644,24 @@ def run_stage1_pick(
     verify_closed = dict(preset['verify_closed'])
     verify_closed['1'] = s1_close
 
-    session.smooth_to(pre, max_step=140, pause=0.25)
-    session.smooth_to(touch, max_step=140, pause=0.25)
+    session.smooth_to(pre, max_step=160, pause=0.20, settle=0.20)
+    session.smooth_to(touch, max_step=140, pause=0.22, settle=0.25)
     session._sleep(0.45)
-    session.frame('fb_straddle.jpg', wait=0.4)
-    session.smooth_to(pinch, max_step=140, pause=0.25)
+    session.frame('fb_straddle.jpg', wait=0.20)
+    session.smooth_to(pinch, max_step=140, pause=0.22, settle=0.25)
     session._sleep(0.50)
-    session.frame('fb_pinch.jpg', wait=0.4)
+    session.frame('fb_pinch.jpg', wait=0.20)
 
     # Lock carry guard immediately after pinch so gripper cannot open accidentally.
     session.lock_gripper_for_carry()
 
-    session.smooth_to(mid_lift, max_step=140, pause=0.28)
-    session.smooth_to(verify_closed, max_step=140, pause=0.28)
-    session._sleep(0.60)
-    session.frame('verify_pick_closed.jpg', wait=0.5)
-    session.smooth_to({'6': 1250}, max_step=150, pause=0.30)
-    frame_1250 = session.frame('verify_pan_1250.jpg', wait=0.5)
-    session.smooth_to({'6': 1500}, max_step=150, pause=0.30)
-    frame_1500 = session.frame('verify_pan_1500.jpg', wait=0.5)
+    session.smooth_to(mid_lift, max_step=160, pause=0.22, settle=0.20)
+    session.smooth_to(verify_closed, max_step=160, pause=0.22, settle=0.25)
+    session.frame('verify_pick_closed.jpg', wait=0.35)
+    session.smooth_to({'6': 1250}, max_step=200, pause=0.20, settle=0.20)
+    frame_1250 = session.frame('verify_pan_1250.jpg', wait=0.30, flush=True)
+    session.smooth_to({'6': 1500}, max_step=200, pause=0.20, settle=0.20)
+    frame_1500 = session.frame('verify_pan_1500.jpg', wait=0.30, flush=True)
     assert_gripper_closed(session.pwm, context='post-pick verify')
     print(f'[VERIFY_PWM_LOGICAL] {json.dumps(session.pwm)}', flush=True)
 
@@ -969,6 +1671,38 @@ def run_stage1_pick(
     if not skip_hold_check and not hold_ok:
         raise PickVerifyFailedError(hold_info)
     return dict(session.pwm), hold_info
+
+
+def _clear_front_wall_before_spin(
+    session: RobotSession,
+    *,
+    check_fn: Any = None,
+    label: str = 'SCAN',
+) -> Any:
+    """Back 1-2 short pulses if nose-to-wall before chassis rotation scan; stop early if rear-stalled or target appears."""
+    prev_raw = session.frame(wait=0.16, flush=True)
+    clr = analyze_front_wall_clearance(prev_raw)
+    if not clr['front_blocked'] and not clr['poster_clipped_top']:
+        return None
+    print(f'[{label}_WALL_CLEAR] front_blocked={clr["front_blocked"]} poster_clipped={clr["poster_clipped_top"]} clr={clr} -> backing up before spin', flush=True)
+    for b_idx in range(FRONT_WALL_BACK_MAX_PULSES):
+        session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+        after_raw = session.frame(wait=0.18, flush=True)
+        diff = _frame_gray_mean_diff(prev_raw, after_raw)
+        if check_fn is not None:
+            found = check_fn(after_raw)
+            if found is not None:
+                print(f'[{label}_WALL_CLEAR] target appeared after back {b_idx + 1} (diff={diff:.1f})', flush=True)
+                return found
+        after_clr = analyze_front_wall_clearance(after_raw)
+        print(f'[{label}_WALL_CLEAR] back {b_idx + 1}/{FRONT_WALL_BACK_MAX_PULSES} diff={diff:.1f} front_blocked={after_clr["front_blocked"]}', flush=True)
+        if diff < FRONT_WALL_BACK_MIN_DIFF:
+            print(f'[{label}_WALL_CLEAR] back stalled (diff={diff:.1f} < {FRONT_WALL_BACK_MIN_DIFF}) -> stop backing', flush=True)
+            break
+        if not after_clr['front_blocked'] and not after_clr['poster_clipped_top']:
+            break
+        prev_raw = after_raw
+    return None
 
 
 def run_stage2_sign_place(
@@ -991,59 +1725,97 @@ def run_stage2_sign_place(
     # Smoothly move to upright forward search pose while preserving current closed gripper PWM.
     carry_s1 = int(session.pwm['1'])
     carry_search = {**preset['carry_search'], '1': carry_s1}
-    session.smooth_to(carry_search, max_step=150, pause=0.25)
+    session.smooth_to(carry_search, max_step=180, pause=0.16, settle=0.20)
 
     # Phase A: Pan sweep for sign ID.
     found_pan = None
     found_marker = None
     for pan in preset['pan_order']:
-        session.smooth_to({'6': pan}, max_step=200, pause=0.25)
-        m = detect_aruco_sign(session.frame(wait=0.45), sign, marker_dict=marker_dict)
+        session.smooth_to({'6': pan}, max_step=250, pause=0.14, settle=0.15)
+        m = detect_aruco_sign(session.frame(wait=0.18, flush=True), sign, marker_dict=marker_dict)
         print(f'[SIGN_PAN] sign={sign} pan={pan} marker={m is not None}', flush=True)
         if m is not None:
             found_pan = pan
             found_marker = m
             break
-    session.smooth_to({'6': 1500}, max_step=200, pause=0.25)
+    session.smooth_to({'6': 1500}, max_step=250, pause=0.14, settle=0.15)
 
-    # Phase B: If not found via pan, do bounded chassis rotation scan in requested direction.
+    # Phase B: If not found via pan, clear close front wall/clipped poster first, then bounded rotation scan.
+    if found_marker is None:
+        m_cleared = _clear_front_wall_before_spin(
+            session,
+            check_fn=lambda raw: detect_aruco_sign(raw, sign, marker_dict=marker_dict),
+            label='SIGN',
+        )
+        if m_cleared is not None:
+            found_pan = 1500
+            found_marker = m_cleared
     if found_marker is None:
         scan_kind = 'rot_l' if direction == 'left' else 'rot_r'
         for step in range(max_scan_rot_steps):
-            m = detect_aruco_sign(session.frame(wait=0.40), sign, marker_dict=marker_dict)
+            m = detect_aruco_sign(session.frame(wait=0.18, flush=True), sign, marker_dict=marker_dict)
             print(f'[SIGN_SCAN] sign={sign} step={step} marker={m is not None}', flush=True)
             if m is not None:
                 found_pan = 1500
                 found_marker = m
                 break
-            session.pulse(scan_kind, n=1, speed=0.35, dur=0.09, gap=0.20)
+            session.pulse(scan_kind, n=1, speed=0.40, dur=0.12, gap=0.08)
     if found_marker is None:
-        session.frame(f'sign{sign}_not_found.jpg', wait=0.4)
+        session.frame(f'sign{sign}_not_found.jpg', wait=0.20)
         raise RuntimeError(f'ArUco/AprilTag sign {sign} not found (dict={marker_dict})')
 
     # Phase C: If found off-center pan, rotate chassis to bring sign into front view (pan=1500).
+    phase_c_seen_dx: float | None = None
     if found_pan != 1500:
         rot_kind = 'rot_r' if found_pan < 1500 else 'rot_l'
         for step in range(18):
-            m = detect_aruco_sign(session.frame(wait=0.40), sign, marker_dict=marker_dict)
+            m = detect_aruco_sign(session.frame(wait=0.16, flush=True), sign, marker_dict=marker_dict)
             if m is not None:
                 img_cx = m['img_w'] / 2.0
-                if abs(m['cx'] - img_cx) <= 85.0:
+                phase_c_seen_dx = m['cx'] - img_cx
+                found_marker = m
+                if abs(phase_c_seen_dx) <= 85.0:
                     break
-            session.pulse(rot_kind, n=1, speed=0.35, dur=0.08, gap=0.20)
+            session.pulse(rot_kind, n=1, speed=0.40, dur=0.11, gap=0.08)
 
-    # Phase D: Center & gently approach until marker height reaches target standoff.
+    # Phase D: Center & coarse-to-fine approach until marker height reaches target standoff.
     aligned_marker = None
     lost_streak = 0
-    last_dx: float | None = found_marker['cx'] - (found_marker['img_w'] / 2.0)
+    blind_back_count = 0
+    last_seen_marker = found_marker
+    last_h_px = float(found_marker['height_px'])
+    if phase_c_seen_dx is not None:
+        last_dx: float | None = phase_c_seen_dx
+    elif found_pan != 1500:
+        # Panned frame's internal dx has the opposite sign relative to pan=1500; use pan side (#395).
+        last_dx = float(100 if found_pan < 1500 else -100)
+    else:
+        last_dx = found_marker['cx'] - (found_marker['img_w'] / 2.0)
+
     for step in range(max_approach_steps):
         assert_gripper_closed(session.pwm, context=f'sign_approach_step_{step}')
-        m = detect_aruco_sign(session.frame(wait=0.40), sign, marker_dict=marker_dict)
+        raw_step = session.frame(wait=0.14, flush=True)
+        m = detect_aruco_sign(raw_step, sign, marker_dict=marker_dict)
+        clr = analyze_front_wall_clearance(raw_step)
         if m is None:
+            if (
+                clr['front_blocked']
+                and last_h_px >= target_height_px * 0.80
+                and last_dx is not None
+                and abs(last_dx) <= 65.0
+            ):
+                print(
+                    f'[SIGN_APPROACH] step={step} front_blocked while centered tag was close '
+                    f'(last_h={last_h_px:.1f}px >= {target_height_px * 0.80:.1f}, last_dx={last_dx:+.1f}px) -> arrived cleanly!',
+                    flush=True,
+                )
+                aligned_marker = last_seen_marker
+                session.frame(f'sign{sign}_aligned.jpg', wait=0.20)
+                break
             lost_streak += 1
             if lost_streak > 6:
                 print(f'[SIGN_APPROACH] step={step} lost_streak={lost_streak} -> abort', flush=True)
-                session.frame(f'sign{sign}_lost.jpg', wait=0.4)
+                session.frame(f'sign{sign}_lost.jpg', wait=0.20)
                 raise RuntimeError(f'lost sign {sign} during approach')
             if last_dx is not None and abs(last_dx) > EDGE_RECOVER_DX_PX and lost_streak <= EDGE_RECOVER_MAX_PULSES:
                 rot_kind = 'rot_r' if last_dx > 0 else 'rot_l'
@@ -1052,49 +1824,75 @@ def run_stage2_sign_place(
                     f'edge_recover={rot_kind} (last_dx={last_dx:+.1f}px)',
                     flush=True,
                 )
-                session.pulse(rot_kind, n=1, speed=0.35, dur=0.07, gap=0.20)
+                session.pulse(rot_kind, n=1, speed=0.40, dur=0.08, gap=0.08)
+            elif clr['front_blocked']:
+                if blind_back_count < 1:
+                    blind_back_count += 1
+                    print(f'[SIGN_APPROACH] step={step} front_blocked & m=None -> single gentle back', flush=True)
+                    session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
+                    continue
+                session.frame(f'sign{sign}_lost.jpg', wait=0.20)
+                raise WallContactStallError(f'wall_contact_stall: front wall blocked while searching sign {sign}')
+            elif blind_back_count < 1:
+                blind_back_count += 1
+                print(f'[SIGN_APPROACH] step={step} lost_streak={lost_streak} fallback=back (1/1)', flush=True)
+                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.08)
             else:
-                print(f'[SIGN_APPROACH] step={step} lost_streak={lost_streak} fallback=back', flush=True)
-                session.pulse('back', n=1, speed=0.35, dur=0.07, gap=0.20)
+                session.frame(f'sign{sign}_lost.jpg', wait=0.20)
+                raise RuntimeError(f'lost sign {sign} during approach')
             continue
         lost_streak = 0
+        blind_back_count = 0
+        last_seen_marker = m
         img_cx = m['img_w'] / 2.0
         dx = m['cx'] - img_cx
         last_dx = dx
         h_px = m['height_px']
+        last_h_px = float(h_px)
         print(f'[SIGN_APPROACH] step={step} dict={m["marker_dict"]} dx={dx:+.1f}px h={h_px:.1f}px (target {target_height_px:.1f})', flush=True)
-        if h_px >= target_height_px and abs(dx) <= 45.0:
+        if (h_px >= target_height_px and abs(dx) <= 45.0) or (
+            clr['front_blocked'] and h_px >= target_height_px * 0.85 and abs(dx) <= 65.0
+        ):
             aligned_marker = m
-            session.frame(f'sign{sign}_aligned.jpg', wait=0.35)
+            session.frame(f'sign{sign}_aligned.jpg', wait=0.20)
             break
         if abs(dx) > 45.0:
             rot_kind = 'rot_l' if dx < 0 else 'rot_r'
-            dur = 0.08 if abs(dx) > 100.0 else 0.06
-            session.pulse(rot_kind, n=1, speed=0.35, dur=dur, gap=0.20)
+            if abs(dx) > 90.0:
+                session.pulse(rot_kind, n=1, speed=0.40, dur=0.11, gap=0.08)
+            else:
+                session.pulse(rot_kind, n=1, speed=0.38, dur=0.07, gap=0.08)
         else:
-            dur = 0.09 if h_px < target_height_px * 0.75 else 0.06
-            session.pulse('fwd', n=1, speed=0.35, dur=dur, gap=0.20)
+            if clr['front_blocked'] and h_px >= target_height_px * 0.80:
+                print(f'[SIGN_APPROACH] step={step} front_blocked at h={h_px:.1f}px -> stop advancing & place', flush=True)
+                aligned_marker = m
+                session.frame(f'sign{sign}_aligned.jpg', wait=0.20)
+                break
+            if h_px < target_height_px * 0.75:
+                session.pulse('fwd', n=1, speed=0.40, dur=0.13, gap=0.08)
+            else:
+                session.pulse('fwd', n=1, speed=0.35, dur=0.06, gap=0.08)
     if aligned_marker is None:
         raise RuntimeError(f'sign {sign} approach step budget ({max_approach_steps}) exceeded')
 
     # Phase E: Lower smoothly to floor-touch with gripper closed, then arm release and open s1=2000.
     assert_gripper_closed(session.pwm, context='before_place_lower')
-    session.smooth_to({**preset['place_pre'], '1': carry_s1}, max_step=140, pause=0.25)
-    session.smooth_to({**preset['place_touch'], '1': carry_s1}, max_step=140, pause=0.25)
-    session._sleep(0.40)
+    session.smooth_to({**preset['place_pre'], '1': carry_s1}, max_step=160, pause=0.20, settle=0.20)
+    session.smooth_to({**preset['place_touch'], '1': carry_s1}, max_step=140, pause=0.22, settle=0.25)
+    session._sleep(0.45)
 
     session.arm_release()
-    session.smooth_to(preset['place_release'], max_step=140, pause=0.25)
+    session.smooth_to(preset['place_release'], max_step=140, pause=0.22, settle=0.25)
     session._sleep(0.50)
 
     # Lift & retract cleanly, back up slightly, and snap post-place verification frame.
     retract_mid = dict(preset['place_pre'])
     retract_mid['1'] = GRIPPER_OPEN_PWM
-    session.smooth_to(retract_mid, max_step=140, pause=0.25)
-    session.smooth_to(preset['place_retract'], max_step=140, pause=0.25)
-    session.pulse('back', n=2, speed=0.35, dur=0.09, gap=0.22)
+    session.smooth_to(retract_mid, max_step=180, pause=0.16, settle=0.15)
+    session.smooth_to(preset['place_retract'], max_step=180, pause=0.16, settle=0.15)
+    session.pulse('back', n=2, speed=0.35, dur=0.07, gap=0.08)
     verify_file = f'post_place_verify_sign{sign}.jpg'
-    session.frame(verify_file, wait=0.45)
+    session.frame(verify_file, wait=0.25)
     return {
         'sign': sign,
         'marker_dict': aligned_marker['marker_dict'],
@@ -1104,6 +1902,145 @@ def run_stage2_sign_place(
             'cx': round(aligned_marker['cx'], 1),
             'height_px': round(aligned_marker['height_px'], 1),
         },
+        'verify_image': verify_file,
+    }
+
+
+def run_stage2_carpet_door_place(
+    session: RobotSession,
+    rig: str,
+    direction: str,
+    *,
+    target_width_px: int = DEFAULT_DOOR_TARGET_WIDTH_PX,
+    max_scan_rot_steps: int = 20,
+    max_approach_steps: int = 35,
+) -> dict[str, Any]:
+    """Carry cube on masterpi_robot_server.py -> lock green-wall/carpet doorway -> approach -> soft-place."""
+    preset = RIG_PRESETS[rig]
+    assert_gripper_closed(session.pwm, context='carpet_door_place_start')
+    if not session.carrying:
+        session.lock_gripper_for_carry()
+
+    carry_s1 = int(session.pwm['1'])
+    carry_wall = {**preset['carry_search'], '1': carry_s1}
+    session.smooth_to(carry_wall, max_step=180, pause=0.16, settle=0.20)
+
+    # Phase A: Pan sweep in wall-seeing pose for carpet doorway gap.
+    found_pan = None
+    found_gap = None
+    for pan in preset['pan_order']:
+        session.smooth_to({'6': pan}, max_step=250, pause=0.14, settle=0.15)
+        g = detect_carpet_doorway_gap(session.frame(wait=0.18, flush=True))
+        print(f'[DOOR_PAN] pan={pan} gap={g}', flush=True)
+        if g is not None:
+            found_pan = pan
+            found_gap = g
+            break
+    session.smooth_to({'6': 1500}, max_step=250, pause=0.14, settle=0.15)
+
+    # Phase B: If not seen during pan sweep, clear close front wall before rotating in --direction.
+    if found_gap is None:
+        g_cleared = _clear_front_wall_before_spin(
+            session,
+            check_fn=detect_carpet_doorway_gap,
+            label='DOOR',
+        )
+        if g_cleared is not None:
+            found_pan = 1500
+            found_gap = g_cleared
+    if found_gap is None:
+        scan_kind = 'rot_l' if direction == 'left' else 'rot_r'
+        for step in range(max_scan_rot_steps):
+            g = detect_carpet_doorway_gap(session.frame(wait=0.18, flush=True))
+            print(f'[DOOR_SCAN] step={step} dir={direction} gap={g}', flush=True)
+            if g is not None:
+                found_pan = 1500
+                found_gap = g
+                break
+            session.pulse(scan_kind, n=1, speed=0.40, dur=0.12, gap=0.08)
+    if found_gap is None:
+        session.frame('doorway_not_found.jpg', wait=0.20)
+        raise RuntimeError(f'carpet doorway gap not found (direction={direction})')
+
+    # Phase C: Bring off-center doorway into front view (pan=1500).
+    phase_c_seen_dx: float | None = None
+    if found_pan != 1500:
+        rot_kind = 'rot_r' if found_pan < 1500 else 'rot_l'
+        for _ in range(18):
+            g = detect_carpet_doorway_gap(session.frame(wait=0.16, flush=True))
+            if g is not None:
+                phase_c_seen_dx = float(g['dx_px'])
+                found_gap = g
+                if abs(phase_c_seen_dx) <= 85.0:
+                    break
+            session.pulse(rot_kind, n=1, speed=0.40, dur=0.11, gap=0.08)
+
+    # Phase D: Center |dx| <= 40 px and coarse-to-fine approach until doorway width >= target_width_px (NO back retreats!).
+    aligned_gap = None
+    lost_streak = 0
+    if phase_c_seen_dx is not None:
+        last_dx: float = phase_c_seen_dx
+    elif found_pan != 1500:
+        last_dx = float(100 if found_pan < 1500 else -100)
+    else:
+        last_dx = float(found_gap['dx_px'])
+    for step in range(max_approach_steps):
+        assert_gripper_closed(session.pwm, context=f'door_approach_step_{step}')
+        g = detect_carpet_doorway_gap(session.frame(wait=0.14, flush=True))
+        if g is None:
+            lost_streak += 1
+            if lost_streak > 6:
+                session.frame('doorway_lost.jpg', wait=0.20)
+                raise RuntimeError('lost carpet doorway gap during approach')
+            rot_kind = 'rot_r' if last_dx >= 0 else 'rot_l'
+            print(f'[DOOR_APPROACH] step={step} lost_streak={lost_streak} recover={rot_kind}', flush=True)
+            session.pulse(rot_kind, n=1, speed=0.40, dur=0.08, gap=0.08)
+            continue
+        lost_streak = 0
+        dx = float(g['dx_px'])
+        last_dx = dx
+        width_px = int(g['width_px'])
+        print(
+            f'[DOOR_APPROACH] step={step} dx={dx:+.1f}px width={width_px}px (target {target_width_px})',
+            flush=True,
+        )
+        if width_px >= int(target_width_px) and abs(dx) <= 40.0:
+            aligned_gap = g
+            session.frame('doorway_aligned.jpg', wait=0.20)
+            break
+        if abs(dx) > 40.0:
+            rot_kind = 'rot_l' if dx < 0 else 'rot_r'
+            if abs(dx) > 90.0:
+                session.pulse(rot_kind, n=1, speed=0.40, dur=0.11, gap=0.08)
+            else:
+                session.pulse(rot_kind, n=1, speed=0.38, dur=0.07, gap=0.08)
+        elif width_px < int(target_width_px * 0.78):
+            session.pulse('fwd', n=1, speed=0.40, dur=0.13, gap=0.08)
+        else:
+            session.pulse('fwd', n=1, speed=0.35, dur=0.08, gap=0.08)
+    if aligned_gap is None:
+        raise RuntimeError(f'carpet doorway approach step budget ({max_approach_steps}) exceeded')
+
+    # Phase E: Soft-place at rig touch pose, open s1=2000, retract, back 2 short pulses, snap post_place_doorway.jpg.
+    assert_gripper_closed(session.pwm, context='before_door_place_lower')
+    session.smooth_to({**preset['place_pre'], '1': carry_s1}, max_step=160, pause=0.20, settle=0.20)
+    session.smooth_to({**preset['place_touch'], '1': carry_s1}, max_step=140, pause=0.22, settle=0.25)
+    session._sleep(0.45)
+
+    session.arm_release()
+    session.smooth_to(preset['place_release'], max_step=140, pause=0.22, settle=0.25)
+    session._sleep(0.50)
+
+    retract_mid = dict(preset['place_pre'])
+    retract_mid['1'] = GRIPPER_OPEN_PWM
+    session.smooth_to(retract_mid, max_step=180, pause=0.16, settle=0.15)
+    session.smooth_to(preset['place_retract'], max_step=180, pause=0.16, settle=0.15)
+    session.pulse('back', n=2, speed=0.35, dur=0.07, gap=0.08)
+    verify_file = 'post_place_doorway.jpg'
+    session.frame(verify_file, wait=0.25)
+    return {
+        'detector': 'carpet',
+        'aligned_gap': aligned_gap,
         'verify_image': verify_file,
     }
 
@@ -1158,6 +2095,7 @@ def build_dry_run_plan(
     direction: str,
     min_battery_mv: int,
     skip_far: bool,
+    door_detector: str = 'carpet',
     remote_door_script: str = REMOTE_DOOR_SCRIPT_DEFAULT,
     remote_runtime: str = REMOTE_RUNTIME_DEFAULT,
     remote_ras2_optics: str = REMOTE_RAS2_OPTICS_DEFAULT,
@@ -1199,28 +2137,42 @@ def build_dry_run_plan(
             'restore_auto_wb',
         ]
     elif mode == 'pick-and-door-place':
-        plan['remote_door_cmd'] = build_remote_door_place_cmd(
-            rig=rig,
-            direction=direction,
-            handoff_pose=handoff_pose,
-            min_battery_mv=min_battery_mv,
-            remote_door_script=remote_door_script,
-            remote_runtime=remote_runtime,
-            remote_ras2_optics=remote_ras2_optics,
-            remote_lens=remote_lens,
-            stop_distance_cm=stop_distance_cm,
-            fwd_step_cm=fwd_step_cm,
-        )
-        plan['planned_steps'] = [
-            'battery_check_ssh',
-            'set_wb_3800K',
-            'stage1_pick_skip_far' if skip_far else 'stage1_pick_far_and_near',
-            'assert_gripper_closed',
-            'kill_term_remote_server_keep_stm32_latch',
-            'set_wb_auto',
-            'remote_track_door_segment_v2_place_on_door_line',
-            'restore_auto_wb',
-        ]
+        if door_detector == 'v2':
+            plan['remote_door_cmd'] = build_remote_door_place_cmd(
+                rig=rig,
+                direction=direction,
+                handoff_pose=handoff_pose,
+                min_battery_mv=min_battery_mv,
+                remote_door_script=remote_door_script,
+                remote_runtime=remote_runtime,
+                remote_ras2_optics=remote_ras2_optics,
+                remote_lens=remote_lens,
+                stop_distance_cm=stop_distance_cm,
+                fwd_step_cm=fwd_step_cm,
+            )
+            plan['planned_steps'] = [
+                'battery_check_ssh',
+                'set_wb_3800K',
+                'stage1_pick_skip_far' if skip_far else 'stage1_pick_far_and_near',
+                'assert_gripper_closed',
+                'kill_term_remote_server_keep_stm32_latch',
+                'set_wb_auto',
+                'remote_track_door_segment_v2_place_on_door_line',
+                'restore_auto_wb',
+            ]
+        else:
+            plan['planned_steps'] = [
+                'battery_check_ssh',
+                'set_pick_wb',
+                'stage1_pick_skip_far' if skip_far else 'stage1_pick_far_and_near',
+                'assert_gripper_closed_no_init_servos',
+                'set_wb_auto',
+                'carry_wall_detect_carpet_doorway_gap',
+                'center_and_approach_doorway_no_back_retreat',
+                'soft_place_open_s1_2000_retract_back2',
+                'snap_post_place_doorway.jpg',
+                'restore_auto_wb',
+            ]
     elif mode == 'door-to-pick':
         plan['planned_steps'] = [
             'battery_check_ssh',
@@ -1248,6 +2200,8 @@ def execute_skill(
     sign: int | None = None,
     color: str = 'red',
     marker_dict: str = 'auto',
+    door_detector: str = 'carpet',
+    door_target_width_px: int = DEFAULT_DOOR_TARGET_WIDTH_PX,
     direction: str | None = None,
     out_dir: str | Path = './green_room_out',
     min_battery_mv: int = MIN_BATTERY_FLOOR_MV,
@@ -1256,7 +2210,7 @@ def execute_skill(
     handoff_pose_json: str | None = None,
     dry_run: bool = False,
     cap_s: float = 240.0,
-    wb_temp: int | None = None,
+    wb_temp: str | int | None = None,
     cx: float | None = None,
     cy: float | None = None,
     skip_hold_check: bool = False,
@@ -1284,7 +2238,7 @@ def execute_skill(
     resolved_cx = float(RIG_PRESETS[rig]['target_cx'] if cx is None else cx)
     resolved_cy = float(RIG_PRESETS[rig]['target_cy'] if cy is None else cy)
     resolved_pick_wb: str | int = (
-        int(wb_temp)
+        ('auto' if str(wb_temp).lower() == 'auto' else int(wb_temp))
         if wb_temp is not None
         else (COLOR_PROFILES[color]['pick_wb'] if color in COLOR_PROFILES else DEFAULT_WB_TEMP)
     )
@@ -1298,6 +2252,7 @@ def execute_skill(
         'sign': sign,
         'marker_dict': marker_dict,
         'marker_dict_requested': marker_dict,
+        'door_detector': door_detector,
         'direction': resolved_direction,
         'target_cx': resolved_cx,
         'target_cy': resolved_cy,
@@ -1331,6 +2286,8 @@ def execute_skill(
             raise ValueError(f'unsupported rig: {rig}')
         if color not in COLORS:
             raise ValueError(f'unsupported color: {color} (expected one of {COLORS})')
+        if door_detector not in DOOR_DETECTORS:
+            raise ValueError(f'unsupported door_detector: {door_detector} (expected one of {DOOR_DETECTORS})')
         if marker_dict not in MARKER_DICTS:
             raise ValueError(f'unsupported marker_dict: {marker_dict} (expected one of {MARKER_DICTS})')
         if int(min_battery_mv) < MIN_BATTERY_FLOOR_MV:
@@ -1346,8 +2303,8 @@ def execute_skill(
 
         skip_pick_pose: dict[str, int] | None = None
         if skip_pick:
-            if mode != 'pick-and-sign-place':
-                raise ValueError('--skip-pick is only supported with mode pick-and-sign-place')
+            if not (mode == 'pick-and-sign-place' or (mode == 'pick-and-door-place' and door_detector == 'carpet')):
+                raise ValueError('--skip-pick is supported with pick-and-sign-place or pick-and-door-place (--door-detector carpet)')
             if not handoff_pose_json:
                 raise ValueError('--skip-pick requires --handoff-pose JSON with s1 <= 1700')
             skip_pick_pose = parse_handoff_pose_json(handoff_pose_json, rig)
@@ -1363,6 +2320,7 @@ def execute_skill(
                 direction=resolved_direction,
                 min_battery_mv=min_battery_mv,
                 skip_far=skip_far,
+                door_detector=door_detector,
                 remote_door_script=remote_door_script,
                 remote_runtime=remote_runtime,
                 remote_ras2_optics=remote_ras2_optics,
@@ -1372,16 +2330,28 @@ def execute_skill(
             )
             if skip_pick and skip_pick_pose is not None:
                 summary['handoff_pose'] = logical_to_raw_handoff_pose(rig, skip_pick_pose)
-                summary['planned_steps'] = [
-                    'battery_check_ssh',
-                    'attach_session_no_init_servos_lock_gripper',
-                    'set_wb_auto',
-                    f'carry_search_aruco_sign_{sign}',
-                    'center_and_gentle_approach',
-                    'floor_touch_open_s1_2000_retract',
-                    f'snap_post_place_verify_sign{sign}.jpg',
-                    'restore_auto_wb',
-                ]
+                if mode == 'pick-and-door-place':
+                    summary['planned_steps'] = [
+                        'battery_check_ssh',
+                        'attach_session_no_init_servos_lock_gripper',
+                        'set_wb_auto',
+                        'carry_wall_detect_carpet_doorway_gap',
+                        'center_and_approach_doorway_no_back_retreat',
+                        'soft_place_open_s1_2000_retract_back2',
+                        'snap_post_place_doorway.jpg',
+                        'restore_auto_wb',
+                    ]
+                else:
+                    summary['planned_steps'] = [
+                        'battery_check_ssh',
+                        'attach_session_no_init_servos_lock_gripper',
+                        'set_wb_auto',
+                        f'carry_search_aruco_sign_{sign}',
+                        'center_and_gentle_approach',
+                        'floor_touch_open_s1_2000_retract',
+                        f'snap_post_place_verify_sign{sign}.jpg',
+                        'restore_auto_wb',
+                    ]
             else:
                 summary['handoff_pose'] = plan['handoff_pose']
                 summary['planned_steps'] = plan['planned_steps']
@@ -1399,8 +2369,8 @@ def execute_skill(
                 raise ValueError('--calibration is required for live execution')
             if not Path(calibration).exists() and adapter_factory is None:
                 raise FileNotFoundError(f'calibration file not found: {calibration}')
-        if mode == 'pick-and-door-place' and not ssh_target:
-            raise ValueError('pick-and-door-place requires --ssh-target for Stage 2 remote handoff')
+        if mode == 'pick-and-door-place' and door_detector == 'v2' and not ssh_target:
+            raise ValueError('pick-and-door-place (--door-detector v2) requires --ssh-target for Stage 2 remote handoff')
 
         if ssh_target:
             summary['battery_mv'] = check_battery_fn(ssh_target, ssh_config, int(min_battery_mv))
@@ -1538,63 +2508,104 @@ def execute_skill(
             summary['finished'] = True
 
         elif mode == 'pick-and-door-place':
-            _apply_pick_wb()
-            logical_pwm, hold_info = run_stage1_pick(
-                session,
-                adapter,
-                rig,
-                color=color,
-                skip_far=skip_far,
-                far_fallback=False,
-                target_cx=resolved_cx,
-                target_cy=resolved_cy,
-                skip_hold_check=skip_hold_check,
-            )
-            summary['pan_hold_check'] = hold_info
-            assert_gripper_closed(logical_pwm, context='before_door_handoff')
-            handoff_pose = logical_to_raw_handoff_pose(rig, logical_pwm)
-            summary['handoff_pose'] = handoff_pose
+            if door_detector == 'carpet':
+                if skip_pick and skip_pick_pose is not None:
+                    session.lock_gripper_for_carry()
+                    summary['handoff_pose'] = logical_to_raw_handoff_pose(rig, skip_pick_pose)
+                    if ssh_target:
+                        set_wb_fn(ssh_target, ssh_config, 'auto')
+                        wb_dirty = False
+                        summary['wb_restored'] = True
+                        session._sleep(0.5)
+                else:
+                    _apply_pick_wb()
+                    logical_pwm, hold_info = run_stage1_pick(
+                        session,
+                        adapter,
+                        rig,
+                        color=color,
+                        skip_far=skip_far,
+                        far_fallback=False,
+                        target_cx=resolved_cx,
+                        target_cy=resolved_cy,
+                        skip_hold_check=skip_hold_check,
+                    )
+                    summary['pan_hold_check'] = hold_info
+                    summary['handoff_pose'] = logical_to_raw_handoff_pose(rig, logical_pwm)
+                    if ssh_target:
+                        set_wb_fn(ssh_target, ssh_config, 'auto')
+                        wb_dirty = False
+                        summary['wb_restored'] = True
+                        session._sleep(0.5)
+                summary['door_place'] = run_stage2_carpet_door_place(
+                    session,
+                    rig,
+                    resolved_direction,
+                    target_width_px=int(door_target_width_px),
+                )
+                summary['finished'] = True
+            else:
+                _apply_pick_wb()
+                logical_pwm, hold_info = run_stage1_pick(
+                    session,
+                    adapter,
+                    rig,
+                    color=color,
+                    skip_far=skip_far,
+                    far_fallback=False,
+                    target_cx=resolved_cx,
+                    target_cy=resolved_cy,
+                    skip_hold_check=skip_hold_check,
+                )
+                summary['pan_hold_check'] = hold_info
+                assert_gripper_closed(logical_pwm, context='before_door_handoff')
+                handoff_pose = logical_to_raw_handoff_pose(rig, logical_pwm)
+                summary['handoff_pose'] = handoff_pose
 
-            # Close local client without init_servos, then SIGTERM server so STM32 keeps gripper latched.
-            session.close()
-            stop_server_fn(ssh_target, ssh_config)
+                # Close local client without init_servos, then SIGTERM server so STM32 keeps gripper latched.
+                session.close()
+                stop_server_fn(ssh_target, ssh_config)
 
-            # Restore Auto WB=1 before Stage 2 doorway tracker.
-            set_wb_fn(ssh_target, ssh_config, 'auto')
-            wb_dirty = False
-            summary['wb_restored'] = True
+                # Restore Auto WB=1 before Stage 2 doorway tracker.
+                set_wb_fn(ssh_target, ssh_config, 'auto')
+                wb_dirty = False
+                summary['wb_restored'] = True
 
-            remote_cmd = build_remote_door_place_cmd(
-                rig=rig,
-                direction=resolved_direction,
-                handoff_pose=handoff_pose,
-                min_battery_mv=min_battery_mv,
-                remote_door_script=remote_door_script,
-                remote_runtime=remote_runtime,
-                remote_ras2_optics=remote_ras2_optics,
-                remote_lens=remote_lens,
-                stop_distance_cm=stop_distance_cm,
-                fwd_step_cm=fwd_step_cm,
-            )
-            summary['remote_door_cmd'] = remote_cmd
-            remaining_s = max(30.0, float(cap_s) - (time.monotonic() - t_start))
-            rc, stdout, stderr = run_door_fn(ssh_target, ssh_config, remote_cmd, remaining_s)
-            stage2_out: dict[str, Any] = {'rc': rc, 'stdout_tail': stdout[-1000:], 'stderr_tail': stderr[-500:]}
-            lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
-            if lines and lines[-1].startswith('{'):
-                try:
-                    stage2_out['parsed'] = json.loads(lines[-1])
-                except json.JSONDecodeError:
-                    pass
-            (out_path / 'stage2_door_result.json').write_text(json.dumps(stage2_out, indent=2) + '\n')
-            summary['stage2_door_rc'] = rc
-            if rc != 0:
-                raise RuntimeError(f'Stage 2 track_door_segment_v2.py failed (rc={rc}): {stderr.strip()[-200:]}')
-            summary['finished'] = True
+                remote_cmd = build_remote_door_place_cmd(
+                    rig=rig,
+                    direction=resolved_direction,
+                    handoff_pose=handoff_pose,
+                    min_battery_mv=min_battery_mv,
+                    remote_door_script=remote_door_script,
+                    remote_runtime=remote_runtime,
+                    remote_ras2_optics=remote_ras2_optics,
+                    remote_lens=remote_lens,
+                    stop_distance_cm=stop_distance_cm,
+                    fwd_step_cm=fwd_step_cm,
+                )
+                summary['remote_door_cmd'] = remote_cmd
+                remaining_s = max(30.0, float(cap_s) - (time.monotonic() - t_start))
+                rc, stdout, stderr = run_door_fn(ssh_target, ssh_config, remote_cmd, remaining_s)
+                stage2_out: dict[str, Any] = {'rc': rc, 'stdout_tail': stdout[-1000:], 'stderr_tail': stderr[-500:]}
+                lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
+                if lines and lines[-1].startswith('{'):
+                    try:
+                        stage2_out['parsed'] = json.loads(lines[-1])
+                    except json.JSONDecodeError:
+                        pass
+                (out_path / 'stage2_door_result.json').write_text(json.dumps(stage2_out, indent=2) + '\n')
+                summary['stage2_door_rc'] = rc
+                if rc != 0:
+                    raise RuntimeError(f'Stage 2 track_door_segment_v2.py failed (rc={rc}): {stderr.strip()[-200:]}')
+                summary['finished'] = True
 
     except PickVerifyFailedError as exc:
         summary['pan_hold_check'] = exc.hold_info
         summary['abort_reason'] = 'pick_verify_failed'
+        summary['finished'] = False
+    except WallContactStallError as exc:
+        summary['abort_reason'] = 'wall_contact_stall'
+        summary['wall_stall_detail'] = str(exc)
         summary['finished'] = False
     except Exception as exc:
         summary['abort_reason'] = str(exc)
@@ -1638,6 +2649,15 @@ def _non_negative_int(value: str) -> int:
     return iv
 
 
+def _wb_mode_arg(value: str) -> str | int:
+    if value.strip().lower() == 'auto':
+        return 'auto'
+    iv = int(value)
+    if not 2000 <= iv <= 8000:
+        raise argparse.ArgumentTypeError(f'WB Kelvin must be in 2000..8000 or "auto", got {value}')
+    return iv
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description='Unified CLI executor for all 4 green-room physical skills (ras1/ras2/ugrp1).'
@@ -1658,7 +2678,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f'Skill mode (flag form): {", ".join(MODES)}',
     )
     ap.add_argument('--rig', choices=sorted(RIG_PRESETS), required=True)
-    ap.add_argument('--color', choices=COLORS, default='red', help='Target cube color: red (default), blue, or yellow')
+    ap.add_argument('--color', choices=COLORS, default='red', help='Target cube color: red (default), blue, yellow, or green')
     ap.add_argument('--host', default=None, help='Robot IP/hostname (required for live runs)')
     ap.add_argument('--cmd-port', type=int, default=8765)
     ap.add_argument('--cam-port', type=int, default=8766)
@@ -1668,6 +2688,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--repo-root', default=REPO_ROOT_DEFAULT, help='Repo root containing real_robot/')
     ap.add_argument('--sign', type=_non_negative_int, default=None, help='Marker sign ID (non-negative int, e.g. 0, 1, 2, 11, 12, 13)')
     ap.add_argument('--marker-dict', choices=MARKER_DICTS, default='auto', help='Marker dictionary: auto (apriltag36h11 + 4x4_50), apriltag36h11, or 4x4_50')
+    ap.add_argument('--door-detector', choices=DOOR_DETECTORS, default='carpet', help='Doorway detector for pick-and-door-place: carpet (default, stays on server) or v2 (remote track_door_segment_v2.py)')
+    ap.add_argument('--door-target-width-px', type=int, default=DEFAULT_DOOR_TARGET_WIDTH_PX, help=f'Target doorway opening width in px for carpet detector standoff (default: {DEFAULT_DOOR_TARGET_WIDTH_PX})')
     ap.add_argument('--direction', choices=DIRECTIONS, default=None, help='Search direction (default: left for ras1/ugrp1, right for ras2)')
     ap.add_argument('--out-dir', default='./green_room_out', help='Output directory (writes summary.json)')
     ap.add_argument('--min-battery-mv', type=int, default=MIN_BATTERY_FLOOR_MV, help='Battery cutoff mV (>= 6850)')
@@ -1676,9 +2698,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--handoff-pose', default=None, help='JSON logical PWM {"1":..,"3":..,"4":..,"5":..,"6":..} latched on robot (for --skip-pick)')
     ap.add_argument('--dry-run', action='store_true', help='Validate config/plan and write summary.json without robot contact')
     ap.add_argument('--cap-s', type=float, default=240.0, help='Wall-time cap in seconds (default: 240)')
-    ap.add_argument('--wb-temp', type=int, default=None, help='Override manual WB Kelvin for Stage 1 pick (default: color profile: red=3800, blue/yellow=auto)')
-    ap.add_argument('--cx', type=float, default=None, help='NEAR_ALIGN target cx in warped px (default: rig preset: ras1=304, ras2=270)')
-    ap.add_argument('--cy', type=float, default=None, help='NEAR_ALIGN target cy in warped px (default: rig preset: 386)')
+    ap.add_argument('--wb-temp', type=_wb_mode_arg, default=None, help='Override pick WB ("auto" or Kelvin e.g. 3800; default: red=3800, blue/yellow/green=auto)')
+    ap.add_argument('--cx', type=float, default=None, help='NEAR_ALIGN target cx in warped px (default: rig preset: ras1=328, ras2=270, ugrp1=328)')
+    ap.add_argument('--cy', type=float, default=None, help='NEAR_ALIGN target cy in warped px (default: rig preset: ras1=398, ras2=386, ugrp1=365)')
     ap.add_argument('--skip-hold-check', action='store_true', help='Skip automatic pan-hold verification after Stage 1 pick (debug only)')
     ap.add_argument('--sign-target-height-px', type=float, default=DEFAULT_SIGN_TARGET_HEIGHT_PX, help=f'Target marker height in px before floor-touch (default: {DEFAULT_SIGN_TARGET_HEIGHT_PX:.0f} for 80mm tags at ~25-30cm standoff)')
     ap.add_argument('--remote-door-script', default=REMOTE_DOOR_SCRIPT_DEFAULT)
@@ -1687,6 +2709,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--remote-lens', default=None)
     ap.add_argument('--stop-distance-cm', type=float, default=None)
     ap.add_argument('--fwd-step-cm', type=float, default=None)
+    ap.add_argument('--pick-policy', choices=('deterministic', 'act'), default='deterministic',
+                    help='Stage-1 pick policy: deterministic (default) or act (3-color ACT via act_3color_pick.py)')
+    ap.add_argument('--act-python', default=os.environ.get('UGRP_ACTOR_PYTHON', sys.executable),
+                    help='Python venv with torch+lerobot used when --pick-policy act')
+    ap.add_argument('--act-model', default=os.environ.get('UGRP_ACT_MODEL', str(Path.home() / 'models/solo-act-model-wide1-histmask-seg-step8000/actor')),
+                    help='ACT actor checkpoint dir used when --pick-policy act')
     return ap
 
 
@@ -1703,6 +2731,42 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
     mode = resolve_mode(ap, args)
+    if args.pick_policy == 'act' and not args.skip_pick:
+        act_script = Path(__file__).resolve().with_name('act_3color_pick.py')
+        act_mode = 'pick' if mode == 'door-to-pick' else mode
+        cmd = [
+            args.act_python, str(act_script), act_mode,
+            '--rig', args.rig, '--color', args.color,
+            '--cmd-port', str(args.cmd_port), '--cam-port', str(args.cam_port),
+            '--repo-root', str(args.repo_root), '--model', str(args.act_model),
+            '--marker-dict', args.marker_dict, '--door-detector', args.door_detector,
+            '--door-target-width-px', str(args.door_target_width_px),
+            '--out-dir', str(args.out_dir), '--min-battery-mv', str(args.min_battery_mv),
+            '--cap-s', str(args.cap_s),
+        ]
+        if args.host:
+            cmd += ['--host', args.host]
+        if args.ssh_target:
+            cmd += ['--ssh-target', args.ssh_target]
+        if args.ssh_config:
+            cmd += ['--ssh-config', args.ssh_config]
+        if args.calibration:
+            cmd += ['--calibration', args.calibration]
+        if args.sign is not None:
+            cmd += ['--sign', str(args.sign)]
+        if args.direction:
+            cmd += ['--direction', args.direction]
+        if args.cx is not None:
+            cmd += ['--cx', str(args.cx)]
+        if args.cy is not None:
+            cmd += ['--cy', str(args.cy)]
+        if args.skip_far:
+            cmd.append('--skip-far')
+        if args.skip_hold_check:
+            cmd.append('--skip-hold-check')
+        if args.dry_run:
+            cmd.append('--dry-run')
+        return int(subprocess.run(cmd).returncode)
     summary = execute_skill(
         mode=mode,
         rig=args.rig,
@@ -1716,6 +2780,8 @@ def main(argv: list[str] | None = None) -> int:
         sign=args.sign,
         color=args.color,
         marker_dict=args.marker_dict,
+        door_detector=args.door_detector,
+        door_target_width_px=args.door_target_width_px,
         direction=args.direction,
         out_dir=args.out_dir,
         min_battery_mv=args.min_battery_mv,

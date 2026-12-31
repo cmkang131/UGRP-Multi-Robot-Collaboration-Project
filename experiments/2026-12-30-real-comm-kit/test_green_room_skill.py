@@ -145,6 +145,15 @@ def test_ras2_and_ugrp1_hard_s4_cap_2400_all_poses():
         assert ras2[k]['3'] == 1155
         assert ras2[k]['4'] == 1930
         assert ras2[k]['5'] == 2410
+    # ugrp1 Dec 31 calibrated touch PWM (s3=1000, s4=1930, s5=2410, cx=328, cy=365, far_stop_cy=400)
+    ugrp1 = grs.RIG_PRESETS['ugrp1']
+    assert ugrp1['target_cx'] == 328.0
+    assert ugrp1['target_cy'] == 365.0
+    assert ugrp1['far_stop_cy'] == 400.0
+    for k in ('touch', 'place_touch', 'place_release'):
+        assert ugrp1[k]['3'] == 1000
+        assert ugrp1[k]['4'] == 1930
+        assert ugrp1[k]['5'] == 2410
 
 
 def test_ras1_offset_and_handoff_conversion():
@@ -212,8 +221,8 @@ def test_real_aruco_marker_pages_11_12_13(filename: str, expected_id: int):
     assert marker is not None, f'failed to detect ArUco DICT_4X4_50 ID {expected_id} in {filename}'
     assert marker['id'] == expected_id
     assert marker['marker_dict'] == '4x4_50'
-    assert marker['height_px'] > 100.0
-    assert marker['width_px'] > 100.0
+    assert marker['height_px'] > 100
+    assert marker['width_px'] > 100
     assert marker['area_px'] > 10000.0
 
     # Also verify JPEG bytes input path works identically.
@@ -234,7 +243,7 @@ def test_synthetic_apriltag_36h11_detection_ids_0_1_2(tag_id: int):
     assert m_auto is not None
     assert m_auto['id'] == tag_id
     assert m_auto['marker_dict'] == 'apriltag36h11'
-    assert m_auto['height_px'] > 100.0
+    assert m_auto['height_px'] > 100
 
     m_explicit = grs.detect_aruco_sign(jpeg, tag_id, marker_dict='apriltag36h11')
     assert m_explicit is not None
@@ -306,8 +315,26 @@ def test_cli_dry_run_all_modes(tmp_path: Path, mode: str, use_flag_mode: bool):
     assert summ['handoff_pose']['4'] <= 2400
     assert summ['handoff_pose']['1'] <= 1700
     if mode == 'pick-and-door-place':
-        assert '--place-on-door-line' in summ['remote_door_cmd']
-        assert '--direction right' in summ['remote_door_cmd']
+        assert summ['door_detector'] == 'carpet'
+        assert 'carry_wall_detect_carpet_doorway_gap' in summ['planned_steps']
+
+    # Also verify --door-detector v2 dry-run builds remote track_door_segment_v2.py command with --stop-distance-cm 28.0.
+    if mode == 'pick-and-door-place' and not use_flag_mode:
+        out_v2 = tmp_path / 'door_v2_dry'
+        proc_v2 = subprocess.run(
+            [
+                sys.executable, str(SCRIPT_PATH), 'pick-and-door-place',
+                '--rig', 'ras2', '--host', '<ras2-host>', '--door-detector', 'v2',
+                '--out-dir', str(out_v2), '--dry-run',
+            ],
+            capture_output=True, text=True, timeout=20,
+        )
+        assert proc_v2.returncode == 0, proc_v2.stderr
+        summ_v2 = json.loads((out_v2 / 'summary.json').read_text())
+        assert summ_v2['door_detector'] == 'v2'
+        assert '--place-on-door-line' in summ_v2['remote_door_cmd']
+        assert '--direction right' in summ_v2['remote_door_cmd']
+        assert '--stop-distance-cm 28.0' in summ_v2['remote_door_cmd']
 
 
 def test_dry_run_rejects_battery_below_floor(tmp_path: Path):
@@ -368,7 +395,7 @@ def test_mocked_pick_and_sign_place_wb_order_and_carry_invariants(tmp_path: Path
     summ = grs.execute_skill(
         mode='pick-and-sign-place',
         rig='ras2',
-        host='198.51.100.10',
+        host='203.0.113.10',
         ssh_target='ras2',
         calibration='fake_cal.json',
         sign=11,
@@ -412,6 +439,12 @@ def test_mocked_pick_and_sign_place_wb_order_and_carry_invariants(tmp_path: Path
     assert (out_dir / 'verify_pan_1250.jpg').exists()
     assert (out_dir / 'verify_pan_1500.jpg').exists()
     assert (out_dir / 'post_place_verify_sign11.jpg').exists()
+    post_place_backs = [
+        row for row in link.sent_rows[reopen_idx:]
+        if all(w < 0 for w in row['wheels'])
+    ]
+    assert len(post_place_backs) == 2
+    assert all(max(row['duration_s']) <= 0.07 for row in post_place_backs)
     assert (out_dir / 'summary.json').exists()
     assert link.closed and cam.closed and link.stops
 
@@ -442,7 +475,7 @@ def test_mocked_pick_and_sign_place_apriltag36h11_id0_auto_dict(tmp_path: Path):
     summ = grs.execute_skill(
         mode='pick-and-sign-place',
         rig='ras2',
-        host='198.51.100.10',
+        host='203.0.113.10',
         ssh_target='ras2',
         calibration='fake_cal.json',
         sign=0,
@@ -467,7 +500,7 @@ def test_mocked_pick_and_sign_place_apriltag36h11_id0_auto_dict(tmp_path: Path):
 def test_mocked_pick_and_door_place_sequence_and_handoff(tmp_path: Path):
     events: list[tuple[str, Any]] = []
     link = _FakeRobotLink()
-    cam = _FakeCameraLink(lambda _: _make_red_cube_jpeg(cx=304, cy=386, size=90))
+    cam = _FakeCameraLink(lambda _: _make_red_cube_jpeg(cx=328, cy=398, size=90))
 
     def make_session(**kwargs):
         return grs.RobotSession(
@@ -488,9 +521,10 @@ def test_mocked_pick_and_door_place_sequence_and_handoff(tmp_path: Path):
     summ = grs.execute_skill(
         mode='pick-and-door-place',
         rig='ras1',
-        host='198.51.100.11',
+        host='203.0.113.11',
         ssh_target='ras1',
         calibration='fake_cal.json',
+        door_detector='v2',
         out_dir=out_dir,
         skip_far=True,
         check_battery_fn=lambda _t, _c, _m: 7500,
@@ -558,7 +592,7 @@ def test_mocked_door_to_pick_wb_order_and_far_fallback(tmp_path: Path):
     summ = grs.execute_skill(
         mode='door-to-pick',
         rig='ras2',
-        host='198.51.100.10',
+        host='203.0.113.10',
         ssh_target='ras2',
         calibration='fake_cal.json',
         sign=11,
@@ -604,7 +638,7 @@ def test_miss_streak_abort_still_restores_auto_wb_and_stops_wheels(tmp_path: Pat
     summ = grs.execute_skill(
         mode='pick',
         rig='ras2',
-        host='198.51.100.10',
+        host='203.0.113.10',
         ssh_target='ras2',
         calibration='fake_cal.json',
         out_dir=out_dir,
@@ -616,7 +650,10 @@ def test_miss_streak_abort_still_restores_auto_wb_and_stops_wheels(tmp_path: Pat
     )
 
     assert summ['finished'] is False
-    assert 'after 6 back pulses' in (summ['abort_reason'] or '')
+    assert 'after 2 back pulses' in (summ['abort_reason'] or '')
+    back_rows = [row for row in link.sent_rows if all(w < 0 for w in row['wheels'])]
+    assert len(back_rows) == 2
+    assert all(max(row['duration_s']) <= 0.06 for row in back_rows)
     assert summ['wb_restored'] is True
     assert wb_calls == [3800, 'auto']
     assert link.closed and cam.closed and link.stops
@@ -625,7 +662,8 @@ def test_miss_streak_abort_still_restores_auto_wb_and_stops_wheels(tmp_path: Pat
 
 
 def test_rig_default_cx_cy_and_cli_override(tmp_path: Path):
-    assert grs.RIG_PRESETS['ras1']['target_cx'] == 304.0
+    assert grs.RIG_PRESETS['ras1']['target_cx'] == 328.0
+    assert grs.RIG_PRESETS['ras1']['target_cy'] == 398.0
     assert grs.RIG_PRESETS['ras2']['target_cx'] == 270.0
     assert grs.RIG_PRESETS['ras2']['target_cy'] == 386.0
 
@@ -726,7 +764,7 @@ def test_dropped_cube_aborts_before_stage2_sign_place(tmp_path: Path):
     summ = grs.execute_skill(
         mode='pick-and-sign-place',
         rig='ras2',
-        host='198.51.100.10',
+        host='203.0.113.10',
         ssh_target='ras2',
         calibration='fake_cal.json',
         sign=0,
@@ -768,7 +806,7 @@ def test_dropped_cube_aborts_before_stage2_sign_place(tmp_path: Path):
     summ2 = grs.execute_skill(
         mode='pick-and-sign-place',
         rig='ras2',
-        host='198.51.100.10',
+        host='203.0.113.10',
         ssh_target='ras2',
         calibration='fake_cal.json',
         sign=0,
@@ -790,8 +828,8 @@ def test_dropped_cube_aborts_before_stage2_sign_place(tmp_path: Path):
 
 
 def _make_rotated_red_cube_jpeg(cx: int = 275, cy: int = 386, size: int = 80, angle_deg: float = 0.0) -> bytes:
-    """Synthesize a red square rotated by angle_deg centered at (cx, cy)."""
-    img = np.full((480, 640, 3), (40, 140, 40), dtype=np.uint8)
+    """Synthesize a red square rotated by angle_deg centered at (cx, cy) on neutral grey carpet."""
+    img = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
     box = cv2.boxPoints(((float(cx), float(cy)), (float(size), float(size)), float(angle_deg)))
     cv2.fillConvexPoly(img, np.int32(np.round(box)), (20, 20, 235))
     ok, buf = cv2.imencode('.jpg', img)
@@ -821,7 +859,7 @@ def test_diamond_cube_detection_and_auto_orbit(tmp_path: Path):
     summ = grs.execute_skill(
         mode='pick',
         rig='ras2',
-        host='198.51.100.10',
+        host='203.0.113.10',
         ssh_target='ras2',
         calibration='fake_cal.json',
         out_dir=out_dir,
@@ -836,11 +874,13 @@ def test_diamond_cube_detection_and_auto_orbit(tmp_path: Path):
     )
 
     assert summ['finished'] is True
-    # Confirm str_r (n=2) + rot_l (n=2) orbit pulses fired before lowering arm!
+    assert grs.MAX_DIAMOND_ORBITS == 6
+    assert grs.DIAMOND_FLAT_ERR_DEG == 15.0
+    # Confirm str_r (n=3) + rot_l (n=2) monotonic orbit pulses fired before lowering arm!
     wheel_rows = [row['wheels'] for row in link.sent_rows if any(abs(w) > 0 for w in row['wheels'])]
     str_r_rows = [w for w in wheel_rows if w[0] > 0 and w[1] < 0 and w[2] < 0 and w[3] > 0]
     rot_l_rows = [w for w in wheel_rows if w[0] < 0 and w[1] > 0 and w[2] < 0 and w[3] > 0]
-    assert len(str_r_rows) == 2
+    assert len(str_r_rows) == 3
     assert len(rot_l_rows) == 2
 
 
@@ -882,7 +922,7 @@ def test_skip_pick_handoff_validation_and_carry_without_init_servos(tmp_path: Pa
     summ = grs.execute_skill(
         mode='pick-and-sign-place',
         rig='ras2',
-        host='198.51.100.20',
+        host='203.0.113.20',
         ssh_target='ras2',
         sign=0,
         marker_dict='apriltag36h11',
@@ -940,7 +980,7 @@ def test_sign_approach_edge_loss_rotates_toward_last_dx(tmp_path: Path):
     summ = grs.execute_skill(
         mode='pick-and-sign-place',
         rig='ras2',
-        host='198.51.100.20',
+        host='203.0.113.20',
         ssh_target='ras2',
         sign=0,
         marker_dict='apriltag36h11',
@@ -964,7 +1004,7 @@ def test_sign_approach_edge_loss_rotates_toward_last_dx(tmp_path: Path):
 
 
 def _make_colored_cube_jpeg(bgr: tuple[int, int, int], cx: int = 270, cy: int = 386, size: int = 90) -> bytes:
-    img = np.full((480, 640, 3), (40, 140, 40), dtype=np.uint8)
+    img = np.full((480, 640, 3), (25, 65, 25), dtype=np.uint8)  # dark forest-green background (V~65)
     half = size // 2
     img[cy - half:cy + half, cx - half:cx + half] = bgr
     ok, buf = cv2.imencode('.jpg', img)
@@ -977,6 +1017,7 @@ def _make_colored_cube_jpeg(bgr: tuple[int, int, int], cx: int = 270, cy: int = 
     [
         ('blue', (230, 80, 20), 'red'),
         ('yellow', (20, 230, 235), 'blue'),
+        ('green', (140, 215, 35), 'blue'),
     ],
 )
 def test_color_blue_and_yellow_detection_and_mock_pick(tmp_path: Path, color: str, bgr: tuple[int, int, int], other_color: str):
@@ -995,7 +1036,7 @@ def test_color_blue_and_yellow_detection_and_mock_pick(tmp_path: Path, color: st
         mode='pick',
         rig='ras2',
         color=color,
-        host='198.51.100.20',
+        host='203.0.113.20',
         ssh_target='ras2',
         calibration='fake_cal.json',
         out_dir=out_dir,
@@ -1026,3 +1067,773 @@ def test_recorded_live_blue_cube_detection_zero_fp():
     empty_or_red = KIT_DIR / 'runs' / 'ras2_newfloor_check' / 'far_auto_wb.jpg'
     if empty_or_red.exists():
         assert grs.detect_color_raw(empty_or_red.read_bytes(), color='blue') is None
+
+    # Verify wall poster / empty carpet / AE-brightened green wall frames still produce 0 FP.
+    for rel in (
+        'ras2_newfloor_check/auto_wb.jpg',
+        'ras2_arena_check/wall_pan_1500.jpg',
+        'dec31_ras1_blue_to_door12_v3/check_far_1500.jpg',
+        'dec31_ras1_blue_to_door12_v3/check_wall_1000.jpg',
+        'dec31_ras1_blue_to_door12_v3/reoriented_far.jpg',
+    ):
+        p = KIT_DIR / 'runs' / rel
+        if p.exists():
+            assert grs.detect_color_raw(p.read_bytes(), color='blue') is None, f'blue FP on {rel}'
+
+    # Verify blown-out white top-face glare recovery on real pick4 golden_ras2.jpg + ras1 blue_pick_7 + dec31!
+    glared_blue = KIT_DIR / 'runs' / 'relay_b1_ras2_blue_pick4' / 'golden_ras2.jpg'
+    if glared_blue.exists():
+        b_glare = grs.detect_color_raw(glared_blue.read_bytes(), color='blue')
+        assert b_glare is not None
+        assert b_glare[0] >= 9000, f'expected full top+side blue cube area >= 9000, got {b_glare}'
+        assert 345.0 <= b_glare[2] <= 368.0, f'expected recovered cy ~ 352..356 (not bottom-biased 386), got {b_glare}'
+
+    for rel, min_a in (
+        ('relay_leg2_ras1_blue_pick_7/golden_ras1.jpg', 9000),
+        ('dec31_ras1_blue_to_door12_v2/golden_ras1.jpg', 9000),
+        ('dec31_ras1_blue_to_door12_v4/golden_ras1.jpg', 10000),
+        ('dec31_check_ras1/far_auto.jpg', 2500),
+    ):
+        p = KIT_DIR / 'runs' / rel
+        if p.exists():
+            b_pos = grs.detect_color_raw(p.read_bytes(), color='blue')
+            assert b_pos is not None and b_pos[0] >= min_a, f'expected solid blue cube in {rel}, got {b_pos}'
+
+
+def test_blue_rejects_purple_sonar_led():
+    """Neighbor MasterPi purple/violet sonar LEDs (H >= 118) must NOT trigger color='blue'."""
+    assert grs.COLOR_PROFILES['blue']['hue_ranges'] == ((101, 116),)
+    assert grs.COLOR_PROFILES['blue']['s_min'] == 80
+    assert grs.COLOR_PROFILES['blue']['v_min'] == 105
+    img = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    # Paint a bright purple/violet patch (HSV H ~ 130..140 -> BGR (230, 60, 180)).
+    img[220:300, 260:340] = (230, 60, 180)
+    ok, buf = cv2.imencode('.jpg', img)
+    assert ok
+    assert grs.detect_color_raw(buf.tobytes(), color='blue') is None
+
+
+def test_green_cube_detection_rejects_forest_walls_and_blue_cubes():
+    # Synthetic dark forest-green wall + thin bright top-edge highlight -> MUST return None!
+    im_wall = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    im_wall[20:340, 0:640] = (28, 85, 22)     # dark forest-green wall (V=85)
+    im_wall[25:33, 100:260] = (120, 210, 40)  # thin wide top-edge highlight (asp=20 -> rejected!)
+    ok, buf_wall = cv2.imencode('.jpg', im_wall)
+    assert ok
+    assert grs.detect_color_raw(buf_wall.tobytes(), color='green') is None
+
+    # Bright green cube in bottom-left/bottom-right NEAR must NOT trip wall proximity!
+    im_gcube = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    im_gcube[340:440, 120:240] = (140, 215, 35)
+    im_gcube[340:440, 400:520] = (140, 215, 35)
+    ok_g, buf_g = cv2.imencode('.jpg', im_gcube)
+    assert ok_g
+    prox_g = grs.analyze_wall_proximity(buf_g.tobytes())
+    assert prox_g['left_blocked'] is False and prox_g['right_blocked'] is False and prox_g['both_blocked'] is False
+
+    # Real recorded ugrp1 green-cube positive frames & 0-FP negative wall/blue frames!
+    runs = KIT_DIR / 'runs'
+    for rel in (
+        'ugrp1_green_check/far_pan_1500.jpg',
+        'ugrp1_green_check/far_pan_1250.jpg',
+        'ugrp1_green_check/far_pan_1750.jpg',
+        'ugrp1_green_zprobe/golden_near_warped.jpg',
+    ):
+        p = runs / rel
+        if p.exists():
+            b = grs.detect_color_raw(p.read_bytes(), color='green')
+            assert b is not None and b[0] >= 1800, f'expected solid green cube in {rel}, got {b}'
+
+    for rel in (
+        'ugrp1_green_check/far_pan_2000.jpg',
+        'ugrp1_green_check/wall_pan_1500.jpg',
+        'ugrp1_green_check/wall_pan_2000.jpg',
+        'ras2_arena_check/wall_pan_1500.jpg',
+        'ras1_arena_check/wall_pan_1500.jpg',
+        'ras2_newfloor_check/far_auto_wb.jpg',
+        'dec31_check_ras1/far_auto.jpg',
+    ):
+        p = runs / rel
+        if p.exists():
+            assert grs.detect_color_raw(p.read_bytes(), color='green') is None, f'FP on {rel}'
+
+
+def test_red_connected_glare_fill_synthetic_and_live():
+    # Synthetic dark-grey carpet + blown-out white top square touching a red side strip
+    # PLUS a detached white wall poster elsewhere (must NOT be filled!).
+    img = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    img[20:140, 460:580] = (250, 250, 250)  # detached white poster -> must be ignored
+    img[300:380, 220:320] = (250, 250, 250)  # blown-out white cube top (y=300..380)
+    img[380:410, 220:320] = (20, 20, 235)    # red cube side strip (y=380..410)
+    ok, buf = cv2.imencode('.jpg', img)
+    assert ok
+    b = grs.detect_color_raw(buf.tobytes(), color='red')
+    assert b is not None and b[0] >= 10000
+    assert abs(b[1] - 270.0) <= 2.0 and abs(b[2] - 355.0) <= 3.0
+
+    assert grs.COLOR_PROFILES['red']['hue_ranges'] == ((0, 8), (158, 179))
+    assert grs.COLOR_PROFILES['red']['s_min'] >= 120
+    runs = KIT_DIR / 'runs'
+    for rel, min_area in (
+        ('dec31_ras2_demo_red_pick3/far_not_found.jpg', 1400),
+        ('dec31_ras2_red_pick/near_not_found.jpg', 9000),
+        ('dec31_ras2_red_pick2/golden_ras2.jpg', 10000),
+    ):
+        p = runs / rel
+        if p.exists():
+            br = grs.detect_color_raw(p.read_bytes(), color='red')
+            assert br is not None and br[0] >= min_area, f'expected glared red recovery in {rel}, got {br}'
+
+    # 0 FP on negative frames (carpet, green wall, blue cube, green cube).
+    for rel in (
+        'ras2_newfloor_check/auto_wb.jpg',
+        'ras2_arena_check/wall_pan_1500.jpg',
+        'dec31_check_ras1/far_auto.jpg',
+        'dec31_check_ras2/far_check.jpg',
+        'ugrp1_green_check/far_pan_1500.jpg',
+    ):
+        p = runs / rel
+        if p.exists():
+            assert grs.detect_color_raw(p.read_bytes(), color='red') is None, f'red FP on {rel}'
+
+
+def test_near_align_prioritizes_max_err_and_locks_monotonic_orbit(tmp_path: Path):
+    """Verify max(|dx|,|dy|) axis priority, +-12/+-14 lock tol, and monotonic non-canceling diamond orbit."""
+    # Frame 1: dx=+80 (cx=350 vs 270), dy=+25 (cy=411 vs 386) -> MUST strafe dx first (not dy!).
+    # Frame 2: dx=+10, dy=+12 (within +-12/+-14 lock tol) but 40-deg diamond -> orbit 1 (str_r x2 + rot_l x1).
+    # Frame 3: 30-deg diamond (still improving) -> orbit 2 MUST keep SAME str_r+rot_l direction (no flip!).
+    # Frame 4: flat 0-deg at (275, 391) (dx=+6, dy=+6 <= 8.0) -> LOCKS cleanly!
+    f_dx_big = _make_rotated_red_cube_jpeg(cx=350, cy=411, size=80, angle_deg=0.0)
+    f_diam1 = _make_rotated_red_cube_jpeg(cx=280, cy=398, size=80, angle_deg=40.0)
+    f_diam2 = _make_rotated_red_cube_jpeg(cx=276, cy=394, size=80, angle_deg=28.0)
+    f_flat_ok = _make_rotated_red_cube_jpeg(cx=275, cy=391, size=80, angle_deg=0.0)
+
+    seq = [f_dx_big, f_diam1, f_diam2, f_flat_ok, f_flat_ok, f_flat_ok, f_flat_ok, f_flat_ok, f_flat_ok]
+    idx = {'i': 0}
+
+    def frame_provider(_n: int) -> bytes:
+        i = min(idx['i'], len(seq) - 1)
+        idx['i'] += 1
+        return seq[i]
+
+    link = _FakeRobotLink()
+    cam = _FakeCameraLink(frame_provider)
+    summ = grs.execute_skill(
+        mode='pick',
+        rig='ras2',
+        host='203.0.113.20',
+        ssh_target='ras2',
+        calibration='fake_cal.json',
+        out_dir=tmp_path / 'near_align_monotonic',
+        skip_far=True,
+        check_battery_fn=lambda _t, _c, _m: 7600,
+        set_wb_fn=lambda _t, _c, _m: None,
+        adapter_factory=lambda _r, _c: _IdentityAdapter(),
+        session_factory=lambda **kw: grs.RobotSession(
+            kw['host'], kw['cmd_port'], kw['cam_port'], kw['init_pwm'], kw['s4_cap'],
+            kw['do_init'], kw['out_dir'], cap_s=kw['cap_s'], link=link, cam=cam, sleep_fn=lambda _: None,
+        ),
+    )
+    assert summ['finished'] is True
+    wheel_rows = [row['wheels'] for row in link.sent_rows if any(abs(w) > 0 for w in row['wheels'])]
+    # 1st pulse (for dx=+80, dy=+25): str_r = (+, -, -, +)
+    w0 = wheel_rows[0]
+    assert w0[0] > 0 and w0[1] < 0 and w0[2] < 0 and w0[3] > 0, f'expected str_r for larger dx, got {w0}'
+    # Next 10 pulses = 2 monotonic orbits of (str_r x3 + rot_l x2), ZERO str_l self-cancellation!
+    str_l_rows = [w for w in wheel_rows if w[0] < 0 and w[1] > 0 and w[2] > 0 and w[3] < 0]
+    assert str_l_rows == []
+    rot_l_rows = [w for w in wheel_rows if w[0] < 0 and w[1] > 0 and w[2] < 0 and w[3] > 0]
+    assert len(rot_l_rows) == 4
+
+
+def test_wall_proximity_ignores_scattered_carpet_specks_and_live_ras1():
+    assert grs.NEAR_LOCK_DX_PX == 8.0
+    assert grs.NEAR_LOCK_DY_PX == 8.0
+    assert grs.DIAMOND_FLAT_ERR_DEG == 15.0
+    # Synthetic grey carpet with scattered 4x4 dark-green specks in lower left/right (must NOT trigger blocked!).
+    im = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    for y in range(360, 460, 12):
+        for x in range(20, 180, 20):
+            im[y:y + 4, x:x + 4] = (30, 100, 30)
+        for x in range(460, 620, 20):
+            im[y:y + 4, x:x + 4] = (30, 100, 30)
+    ok, buf = cv2.imencode('.jpg', im)
+    assert ok
+    prox = grs.analyze_wall_proximity(buf.tobytes())
+    assert prox['left_blocked'] is False and prox['right_blocked'] is False and prox['both_blocked'] is False
+
+    # Verify on real ras1 carpet frames from dec31_ras1_blue_to_door12_v2 if present!
+    for rel in ('dec31_ras1_blue_to_door12_v2/golden_ras1.jpg', 'dec31_ras1_blue_to_door12_v2/verify_pan_1500.jpg'):
+        p = KIT_DIR / 'runs' / rel
+        if p.exists():
+            pr = grs.analyze_wall_proximity(p.read_bytes())
+            assert pr['left_blocked'] is False and pr['right_blocked'] is False and pr['both_blocked'] is False
+            assert pr['left_y_max_frac'] < 0.35 and pr['right_y_max_frac'] < 0.35
+
+
+def test_coarse_to_fine_speed_scaling_and_live_flush(tmp_path: Path):
+    """Verify brisk coarse pulses (<=0.40, <=0.15s) when far, precision (0.35) when close, and live 1-frame flush."""
+    link = _FakeRobotLink()
+
+    class _LiveClockCam:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.closed = False
+
+        def newest(self):
+            self.calls += 1
+            # Simulate live camera arrival timestamps (~0.02s ahead of t0) so flush=True discards 1 stale JPEG.
+            return ({'t_arrival_laptop': time.monotonic() + 0.02 + 0.005 * self.calls}, f'frame-{self.calls}'.encode())
+
+        def close(self) -> None:
+            self.closed = True
+
+    live_cam = _LiveClockCam()
+    sleeps: list[float] = []
+    session = grs.RobotSession(
+        '127.0.0.1',
+        8765,
+        8766,
+        grs.RIG_PRESETS['ras2']['near'],
+        s4_cap=2400,
+        do_init=False,
+        out_dir=tmp_path,
+        link=link,
+        cam=live_cam,
+        sleep_fn=lambda s: sleeps.append(s),
+    )
+    data = session.frame(wait=0.14, flush=True)
+    assert data == b'frame-2'  # frame-1 flushed, fresh frame-2 returned!
+    # Coarse pulse (speed=0.40, dur=0.14) allowed; server-rejected (>0.40) or dur (>0.15) refused.
+    session.pulse('fwd', n=1, speed=0.40, dur=0.14, gap=0.08)
+    with pytest.raises(ValueError, match='unsafe pulse'):
+        session.pulse('fwd', n=1, speed=0.42, dur=0.14)
+    with pytest.raises(ValueError, match='unsafe pulse'):
+        session.pulse('fwd', n=1, speed=0.40, dur=0.16)
+    session.close()
+
+
+def test_blue_connected_glare_fill_synthetic():
+    # Synthetic dark-grey carpet + blown-out white top square touching a blue bottom strip
+    # PLUS a detached white wall poster elsewhere (must NOT be filled!).
+    img = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    img[20:140, 460:580] = (250, 250, 250)  # detached white poster -> must be ignored
+    img[300:380, 220:320] = (250, 250, 250)  # blown-out white cube top (y=300..380)
+    img[380:410, 220:320] = (230, 80, 20)    # blue cube side strip (y=380..410)
+    ok, buf = cv2.imencode('.jpg', img)
+    assert ok
+    b = grs.detect_color_raw(buf.tobytes(), color='blue')
+    assert b is not None
+    # Full cube spans y=300..410 -> cy = 355.0, area ~ 11000 px (not 3000 px at y=395!).
+    assert b[0] >= 10000
+    assert abs(b[1] - 270.0) <= 2.0
+    assert abs(b[2] - 355.0) <= 3.0
+
+
+def _make_wall_side_jpeg(wall_side: str | None, cube_angle_deg: float | None = None) -> bytes:
+    """Neutral dark-grey carpet frame with a synthetic green wall in upper left or right half."""
+    img = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    if wall_side == 'right':
+        img[0:220, 340:640] = (40, 150, 40)
+    elif wall_side == 'left':
+        img[0:220, 0:300] = (40, 150, 40)
+    if cube_angle_deg is not None:
+        box = cv2.boxPoints(((270.0, 386.0), (80.0, 80.0), float(cube_angle_deg)))
+        cv2.fillConvexPoly(img, np.int32(np.round(box)), (20, 20, 235))
+    ok, buf = cv2.imencode('.jpg', img)
+    assert ok
+    return buf.tobytes()
+
+
+def test_choose_open_orbit_direction_and_wall_safe_diamond_orbit(tmp_path: Path):
+    # Green wall on RIGHT -> orbit LEFT ('str_l', 'rot_r') away from wall.
+    assert grs.choose_open_orbit_direction(_make_wall_side_jpeg('right')) == ('str_l', 'rot_r')
+    # Green wall on LEFT -> orbit RIGHT ('str_r', 'rot_l') away from wall.
+    assert grs.choose_open_orbit_direction(_make_wall_side_jpeg('left')) == ('str_r', 'rot_l')
+    # No wall (neutral grey carpet) -> default ('str_r', 'rot_l').
+    assert grs.choose_open_orbit_direction(_make_wall_side_jpeg(None)) == ('str_r', 'rot_l')
+
+    # End-to-end mocked NEAR_ALIGN with green wall on RIGHT + 45-deg diamond cube: must fire str_l + rot_r!
+    diamond_right_wall = _make_wall_side_jpeg('right', cube_angle_deg=45.0)
+    flat_right_wall = _make_wall_side_jpeg('right', cube_angle_deg=0.0)
+    link = _FakeRobotLink()
+    state = {'reads': 0}
+
+    def frame_provider(_n: int) -> bytes:
+        state['reads'] += 1
+        return diamond_right_wall if state['reads'] == 1 else flat_right_wall
+
+    cam = _FakeCameraLink(frame_provider)
+    summ = grs.execute_skill(
+        mode='pick',
+        rig='ras2',
+        host='203.0.113.20',
+        ssh_target='ras2',
+        calibration='fake_cal.json',
+        out_dir=tmp_path / 'wall_safe_orbit',
+        skip_far=True,
+        check_battery_fn=lambda _t, _c, _m: 7600,
+        set_wb_fn=lambda _t, _c, _m: None,
+        adapter_factory=lambda _r, _c: _IdentityAdapter(),
+        session_factory=lambda **kw: grs.RobotSession(
+            kw['host'], kw['cmd_port'], kw['cam_port'], kw['init_pwm'], kw['s4_cap'],
+            kw['do_init'], kw['out_dir'], cap_s=kw['cap_s'], link=link, cam=cam, sleep_fn=lambda _: None,
+        ),
+    )
+    assert summ['finished'] is True
+    wheel_rows = [row['wheels'] for row in link.sent_rows if any(abs(w) > 0 for w in row['wheels'])]
+    # str_l = (-s, s, s, -s), rot_r = (s, -s, s, -s)
+    str_l_rows = [w for w in wheel_rows if w[0] < 0 and w[1] > 0 and w[2] > 0 and w[3] < 0]
+    rot_r_rows = [w for w in wheel_rows if w[0] > 0 and w[1] < 0 and w[2] > 0 and w[3] < 0]
+    assert len(str_l_rows) == 3
+    assert len(rot_r_rows) == 2
+
+
+def test_side_wall_proximity_stop_and_reverse_guard(tmp_path: Path):
+    # Right bottom corner wall extends below 0.72 * H -> right_blocked=True -> forces ('str_l', 'rot_r').
+    img_r = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    img_r[120:420, 440:640] = (30, 120, 30)  # right third green wall down to y=420 (> 0.72*480=345.6)
+    img_r[0:180, 0:200] = (30, 120, 30)      # distant left wall high up (y <= 180)
+    ok, buf_r = cv2.imencode('.jpg', img_r)
+    assert ok
+    s, r, prox = grs.choose_safe_orbit_direction(buf_r.tobytes())
+    assert (s, r) == ('str_l', 'rot_r')
+    assert prox['right_blocked'] is True and prox['left_blocked'] is False
+
+    # Both bottom-left AND bottom-right corners jammed with close green walls -> both_blocked -> NO orbit pulses!
+    img_both = np.full((480, 640, 3), (55, 55, 55), dtype=np.uint8)
+    img_both[100:430, 0:190] = (30, 120, 30)
+    img_both[100:430, 450:640] = (30, 120, 30)
+    box = cv2.boxPoints(((270.0, 386.0), (80.0, 80.0), 45.0))
+    cv2.fillConvexPoly(img_both, np.int32(np.round(box)), (20, 20, 235))
+    ok2, buf_both = cv2.imencode('.jpg', img_both)
+    assert ok2
+    _, _, prox_both = grs.choose_safe_orbit_direction(buf_both.tobytes())
+    assert prox_both['both_blocked'] is True
+
+    link = _FakeRobotLink()
+    cam = _FakeCameraLink(lambda _n: buf_both.tobytes())
+    summ = grs.execute_skill(
+        mode='pick',
+        rig='ras2',
+        host='203.0.113.20',
+        ssh_target='ras2',
+        calibration='fake_cal.json',
+        out_dir=tmp_path / 'both_walls_stop_orbit',
+        skip_far=True,
+        check_battery_fn=lambda _t, _c, _m: 7600,
+        set_wb_fn=lambda _t, _c, _m: None,
+        adapter_factory=lambda _r, _c: _IdentityAdapter(),
+        session_factory=lambda **kw: grs.RobotSession(
+            kw['host'], kw['cmd_port'], kw['cam_port'], kw['init_pwm'], kw['s4_cap'],
+            kw['do_init'], kw['out_dir'], cap_s=kw['cap_s'], link=link, cam=cam, sleep_fn=lambda _: None,
+        ),
+    )
+    assert summ['finished'] is True
+    # Must NOT have fired any strafe/orbit wheel pulses when both side walls are close!
+    wheel_rows = [row['wheels'] for row in link.sent_rows if any(abs(w) > 0 for w in row['wheels'])]
+    assert wheel_rows == []
+
+
+def test_detect_carpet_doorway_gap_synthetic_and_live():
+    # Synthetic doorway: dark green walls on left & right, continuous grey carpet in center gap.
+    im_door = np.full((480, 640, 3), (95, 95, 95), dtype=np.uint8)
+    im_door[0:280, 0:110] = (20, 95, 20)
+    im_door[0:290, 440:640] = (20, 95, 20)
+    ok, buf_door = cv2.imencode('.jpg', im_door)
+    assert ok
+    gap = grs.detect_carpet_doorway_gap(buf_door.tobytes())
+    assert gap is not None
+    assert 95 <= gap['x0'] <= 120 and 430 <= gap['x1'] <= 450
+    assert gap['width_px'] >= 300 and gap['carpet_frac'] >= 0.9
+
+    # Synthetic solid green wall with hanging white A4 poster -> MUST return None!
+    im_poster = np.full((480, 640, 3), (95, 95, 95), dtype=np.uint8)
+    im_poster[40:380, 0:640] = (20, 95, 20)
+    im_poster[170:370, 180:330] = (248, 248, 248)  # white A4 sheet
+    ok2, buf_poster = cv2.imencode('.jpg', im_poster)
+    assert ok2
+    assert grs.detect_carpet_doorway_gap(buf_poster.tobytes()) is None
+
+    # Verify directly on REAL live arena frames if present!
+    live_door = KIT_DIR / 'runs' / 'relay_b1_ras2_blue_pick6' / 'probes' / 'seg-000-survey-pan-1500-0.jpg'
+    if live_door.exists():
+        g_live = grs.detect_carpet_doorway_gap(live_door.read_bytes())
+        assert g_live is not None, 'failed to detect real Doorway 2|1 gap'
+        assert 50 <= g_live['x0'] <= 110 and 420 <= g_live['x1'] <= 480
+        assert g_live['width_px'] >= 300 and g_live['carpet_frac'] >= 0.9
+
+    live_poster = KIT_DIR / 'runs' / 'ras2_arena_check' / 'wall_pan_1500.jpg'
+    if live_poster.exists():
+        assert grs.detect_carpet_doorway_gap(live_poster.read_bytes()) is None
+
+    # Synthetic upper-wall step-down doorway (opposite room's green wall visible through gap).
+    im_step = np.full((480, 640, 3), (245, 245, 245), dtype=np.uint8)  # white ceiling
+    im_step[380:480, :] = (95, 95, 95)                                  # grey carpet
+    im_step[50:420, 0:150] = (20, 95, 20)                               # tall left foreground wall
+    im_step[160:380, 150:470] = (20, 95, 20)                            # lower distant room green wall
+    im_step[60:420, 470:640] = (20, 95, 20)                             # tall right foreground wall
+    ok3, buf_step = cv2.imencode('.jpg', im_step)
+    assert ok3
+    g_step = grs.detect_carpet_doorway_gap(buf_step.tobytes())
+    assert g_step is not None and g_step['method'] == 'upper_wall_step_down'
+    assert 135 <= g_step['x0'] <= 165 and 455 <= g_step['x1'] <= 485
+
+    # Verify upper-wall step-down directly on REAL live carry_wall doorway frames!
+    ras1_door = KIT_DIR / 'runs' / 'relay_ras1_red_door_1' / 'doorway_standoff.jpg'
+    if ras1_door.exists():
+        g_r1 = grs.detect_carpet_doorway_gap(ras1_door.read_bytes())
+        assert g_r1 is not None and g_r1['method'] == 'upper_wall_step_down'
+        assert g_r1['width_px'] >= 300 and abs(g_r1['dx_px']) <= 60.0
+
+    ras2_door = KIT_DIR / 'runs' / 'relay_b1_ras2_blue_door_4' / 'doorway_ready.jpg'
+    if ras2_door.exists():
+        g_r2 = grs.detect_carpet_doorway_gap(ras2_door.read_bytes())
+        assert g_r2 is not None and g_r2['method'] == 'upper_wall_step_down'
+        assert g_r2['width_px'] >= 200 and abs(g_r2['dx_px']) <= 60.0
+
+
+def test_mocked_pick_and_door_place_carpet_detector_and_skip_pick(tmp_path: Path):
+    """Default --door-detector carpet stays on server (no kill -TERM), approaches doorway, soft-places."""
+    wb_calls: list[str | int] = []
+    kill_called = []
+    link = _FakeRobotLink()
+
+    red_jpeg = _make_red_cube_jpeg(cx=270, cy=386, size=90)
+    # Far doorway (width=200 px, centered) -> Close doorway (width=360 px >= 340 px, centered).
+    def _make_door(width_px: int, cx: int = 320) -> bytes:
+        im = np.full((480, 640, 3), (95, 95, 95), dtype=np.uint8)
+        x0 = max(25, cx - width_px // 2)
+        x1 = min(615, cx + width_px // 2)
+        im[0:280, 0:x0] = (20, 95, 20)
+        im[0:280, x1:640] = (20, 95, 20)
+        ok, buf = cv2.imencode('.jpg', im)
+        assert ok
+        return buf.tobytes()
+
+    door_far = _make_door(200)
+    door_close = _make_door(360)
+    state = {'door_reads': 0}
+
+    def frame_provider(_n: int) -> bytes:
+        if not wb_calls or wb_calls[-1] == 3800:
+            return red_jpeg
+        state['door_reads'] += 1
+        return door_far if state['door_reads'] <= 2 else door_close
+
+    cam = _FakeCameraLink(frame_provider)
+    out_dir = tmp_path / 'carpet_door_mock'
+    summ = grs.execute_skill(
+        mode='pick-and-door-place',
+        rig='ras2',
+        host='203.0.113.20',
+        ssh_target='ras2',
+        calibration='fake_cal.json',
+        door_detector='carpet',
+        out_dir=out_dir,
+        skip_far=True,
+        check_battery_fn=lambda _t, _c, _m: 7600,
+        set_wb_fn=lambda _t, _c, m: wb_calls.append(m),
+        stop_server_fn=lambda _t, _c: kill_called.append(True),
+        adapter_factory=lambda _r, _c: _IdentityAdapter(),
+        session_factory=lambda **kw: grs.RobotSession(
+            kw['host'], kw['cmd_port'], kw['cam_port'], kw['init_pwm'], kw['s4_cap'],
+            kw['do_init'], kw['out_dir'], cap_s=kw['cap_s'], link=link, cam=cam, sleep_fn=lambda _: None,
+        ),
+    )
+
+    assert summ['finished'] is True
+    assert summ['door_detector'] == 'carpet'
+    assert summ['wb_restored'] is True
+    assert wb_calls == [3800, 'auto']
+    assert kill_called == []  # stayed on masterpi_robot_server.py!
+    assert len(link.init_calls) == 1
+    assert summ['door_place']['detector'] == 'carpet'
+    assert summ['door_place']['aligned_gap']['width_px'] >= 340
+    assert (out_dir / 'doorway_aligned.jpg').exists()
+    assert (out_dir / 'post_place_doorway.jpg').exists()
+
+    # Verify ZERO blind back-wall retreats during approach, and exactly 2 short post-place back pulses!
+    s1_vals = [row['pwm']['1'] for row in link.sent_rows]
+    first_closed = next(i for i, v in enumerate(s1_vals) if v <= 1700)
+    reopen_idx = next(i for i in range(first_closed + 1, len(s1_vals)) if s1_vals[i] > 1700)
+    approach_backs = [row for row in link.sent_rows[first_closed:reopen_idx] if all(w < 0 for w in row['wheels'])]
+    assert approach_backs == []
+    post_backs = [row for row in link.sent_rows[reopen_idx:] if all(w < 0 for w in row['wheels'])]
+    assert len(post_backs) == 2 and all(max(r['duration_s']) <= 0.07 for r in post_backs)
+
+    # Also test --skip-pick --handoff-pose with pick-and-door-place --door-detector carpet (ZERO init_servos!).
+    link2 = _FakeRobotLink()
+    cam2 = _FakeCameraLink(lambda _n: door_close)
+    out_dir2 = tmp_path / 'carpet_door_skip_pick'
+    summ2 = grs.execute_skill(
+        mode='pick-and-door-place',
+        rig='ras2',
+        host='203.0.113.20',
+        ssh_target='ras2',
+        door_detector='carpet',
+        skip_pick=True,
+        handoff_pose_json='{"1":1480,"3":650,"4":2000,"5":1950,"6":1500}',
+        out_dir=out_dir2,
+        check_battery_fn=lambda _t, _c, _m: 7600,
+        set_wb_fn=lambda _t, _c, _m: None,
+        session_factory=lambda **kw: grs.RobotSession(
+            kw['host'], kw['cmd_port'], kw['cam_port'], kw['init_pwm'], kw['s4_cap'],
+            kw['do_init'], kw['out_dir'], cap_s=kw['cap_s'], link=link2, cam=cam2, sleep_fn=lambda _: None,
+        ),
+    )
+    assert summ2['finished'] is True
+    assert len(link2.init_calls) == 0
+    assert (out_dir2 / 'post_place_doorway.jpg').exists()
+
+
+def test_verify_pan_hold_shadowed_held_green_fallback():
+    """Verify shadowed held green cube passes verify_pan_hold while keeping wall rejection strict."""
+    # 1. Synthetic shadowed held green cube at bottom edge (H=80, S=240, V=125 < v_min=155).
+    hsv = np.zeros((480, 640, 3), dtype=np.uint8)
+    hsv[:, :] = (0, 0, 120)  # grey carpet
+    hsv[456:480, 291:534] = (80, 240, 125)
+    bgr_1250 = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    bgr_1500 = bgr_1250.copy()
+    ok1, buf1 = cv2.imencode('.jpg', bgr_1250)
+    ok2, buf2 = cv2.imencode('.jpg', bgr_1500)
+    assert ok1 and ok2
+    j1, j2 = buf1.tobytes(), buf2.tobytes()
+
+    # Regular detect_color_raw stays strict (V >= 155) for FAR/NEAR wall safety!
+    assert grs.detect_color_raw(j1, color='green') is None
+    # verify_pan_hold triggers shadowed bottom-edge fallback and passes with ~0 px shift!
+    held, info = grs.verify_pan_hold(j1, j2, color='green')
+    assert held is True
+    assert info['shadow_fallback'] is True
+    assert info['shift_px'] < 5.0
+
+    # 2. Synthetic shadowed green wall extending above 0.80*H (y=100 to 480) MUST be rejected.
+    hsv_wall = np.zeros((480, 640, 3), dtype=np.uint8)
+    hsv_wall[:, :] = (0, 0, 120)
+    hsv_wall[100:480, 100:540] = (80, 210, 125)
+    _, wbuf = cv2.imencode('.jpg', cv2.cvtColor(hsv_wall, cv2.COLOR_HSV2BGR))
+    held_wall, wall_info = grs.verify_pan_hold(wbuf.tobytes(), wbuf.tobytes(), color='green')
+    assert held_wall is False
+    assert wall_info['blob_1250'] is None
+
+    # 3. Live regression check on ugrp1 ACT green hold frames when present on disk.
+    live_dir = Path(__file__).resolve().parent / 'runs' / 'dec31_ugrp1_act_green_id0_v2'
+    p1250 = live_dir / 'verify_pan_1250.jpg'
+    p1500 = live_dir / 'verify_pan_1500.jpg'
+    if p1250.exists() and p1500.exists():
+        held_live, live_info = grs.verify_pan_hold(p1250.read_bytes(), p1500.read_bytes(), color='green')
+        assert held_live is True
+        assert live_info['shadow_fallback'] is True
+        assert live_info['shift_px'] < 5.0
+
+
+def test_far_nose_probe_waits_for_near_settle(tmp_path):
+    """Verify FAR_NOSE_PROBE waits >= 0.45s after moving FAR->NEAR before probing (#392)."""
+    preset = grs.RIG_PRESETS['ugrp1']
+    empty_jpg = _make_blank_green_jpeg()
+    cube_jpg = _make_colored_cube_jpeg((40, 220, 40), cx=320, cy=365, size=80)
+    sleeps: list[float] = []
+    # 5 pan_order scans + 1 FAR_RECHECK_1500 return empty, then 7th frame (FAR_NOSE_PROBE) sees cube!
+    n_empty = len(preset['pan_order']) + 1
+    link = _FakeRobotLink()
+    cam = _FakeCameraLink(lambda n: empty_jpg if n <= n_empty else cube_jpg)
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, preset['far'], preset['s4_cap'],
+        True, tmp_path, cap_s=60, link=link, cam=cam, sleep_fn=lambda s: sleeps.append(s),
+    )
+    grs._run_far_search_and_approach(session, _IdentityAdapter(), preset, 'ugrp1', color='green')
+    # Last sleep before FAR_NOSE_PROBE frame must be >= 0.45s (and settle >= 0.35s right before it).
+    assert sleeps[-1] >= 0.45
+    assert sleeps[-2] >= 0.35
+    assert session.pwm['3'] == preset['near']['3']
+    assert session.pwm['4'] == preset['near']['4']
+    session.close()
+
+
+def test_wall_contact_stall_stops_hammering(tmp_path):
+    """Verify 3 stalled same-direction pulses stop wall hammering, substitute rot, and abort cleanly (#396/#397)."""
+    # 1. Unit check on rolling-window WallContactStallTracker (even after an initial good move!).
+    tracker = grs.WallContactStallTracker()
+    tracker.record_before_pulse('str_l', 250.0, 365.0)
+    assert tracker.check_after_pulse(275.0, 365.0)[0] is False  # good +25 px move
+    for cx_after in (275.5, 275.5, 276.0):
+        tracker.record_before_pulse('str_l', cx_after - 0.5, 365.0)
+        stalled, prog, sdir = tracker.check_after_pulse(cx_after, 365.0)
+    assert stalled is True
+    assert sdir == 'str_l'
+    assert prog < 4.0
+    assert 'str_l' in tracker.blocked_dirs
+
+    # 2. End-to-end NEAR_ALIGN with a stationary cube on grey carpet (dx=-35 -> str_l jammed against invisible rear/side wall):
+    # Must fire at most 3 str_l pulses (never hammering!), cap stiction boost to <= +0.01s,
+    # substitute gentle rot_l, then abort cleanly with WallContactStallError when rot_l also stalls!
+    preset = grs.RIG_PRESETS['ugrp1']
+    carpet_im = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    cx0, cy0 = int(preset['target_cx'] - 35), int(preset['target_cy'])
+    carpet_im[cy0 - 40:cy0 + 40, cx0 - 40:cx0 + 40] = (40, 220, 40)
+    ok_c, buf_c = cv2.imencode('.jpg', carpet_im)
+    assert ok_c
+    stuck_cube_jpg = buf_c.tobytes()
+    link = _FakeRobotLink()
+    cam = _FakeCameraLink(lambda _n: stuck_cube_jpg)
+    out_dir = tmp_path / 'stall_test'
+    summ = grs.execute_skill(
+        mode='pick',
+        rig='ugrp1',
+        color='green',
+        host='203.0.113.30',
+        ssh_target='ugrp1',
+        calibration='fake_cal.json',
+        skip_far=True,
+        out_dir=out_dir,
+        check_battery_fn=lambda _t, _c, _m: 7500,
+        set_wb_fn=lambda _t, _c, _m: None,
+        adapter_factory=lambda _r, _c: _IdentityAdapter(),
+        session_factory=lambda **kw: grs.RobotSession(
+            kw['host'], kw['cmd_port'], kw['cam_port'], kw['init_pwm'], kw['s4_cap'],
+            kw['do_init'], kw['out_dir'], cap_s=kw['cap_s'], link=link, cam=cam, sleep_fn=lambda _: None,
+        ),
+    )
+    assert summ['finished'] is False
+    assert summ['abort_reason'] == 'wall_contact_stall'
+    wheel_rows = [r for r in link.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    # Classify wheel commands: str_l = (-,+,+,-), rot_l = (-,+,-,+)
+    str_l_rows = [r for r in wheel_rows if r['wheels'][0] < 0 and r['wheels'][1] > 0 and r['wheels'][2] > 0 and r['wheels'][3] < 0]
+    rot_l_rows = [r for r in wheel_rows if r['wheels'][0] < 0 and r['wheels'][1] > 0 and r['wheels'][2] < 0 and r['wheels'][3] > 0]
+    assert len(str_l_rows) == 3  # stopped immediately after 3 stalled pulses!
+    assert len(rot_l_rows) == 3  # substituted gentle rot_l, then aborted cleanly when rot_l stalled!
+    # Stiction boost capped at +0.01s (base_dur=0.06 -> max 0.07s, NEVER 0.09s!).
+    assert all(max(r['duration_s']) <= 0.071 for r in str_l_rows)
+
+
+def test_near_align_side_wall_blocks_strafe(tmp_path):
+    """Verify NEAR_ALIGN checks analyze_wall_proximity before str_l/str_r and never strafes into a visible wall (#397)."""
+    # Left side wall extending down to bottom-left (y_max_frac > 0.72) + red cube at dx=-35 -> must substitute rot_l!
+    preset = grs.RIG_PRESETS['ras2']
+    wall_left_img = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    wall_left_img[40:460, 0:180] = (40, 90, 30)  # close left dark-green wall panel -> left_blocked=True!
+    cx = int(preset['target_cx'] - 35)
+    cy = int(preset['target_cy'])
+    wall_left_img[cy - 30:cy + 30, cx - 30:cx + 30] = (20, 20, 230)
+    ok, buf = cv2.imencode('.jpg', wall_left_img)
+    assert ok
+    left_blocked_jpg = buf.tobytes()
+    centered_jpg = _make_red_cube_jpeg(cx=int(preset['target_cx']), cy=int(preset['target_cy']), size=70)
+
+    link = _FakeRobotLink()
+    # First frame triggers side-wall check (substitutes rot_l), second frame is locked!
+    cam = _FakeCameraLink(lambda n: left_blocked_jpg if n <= 1 else centered_jpg)
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, preset['near'], preset['s4_cap'],
+        True, tmp_path, cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    grs.run_stage1_pick(session, _IdentityAdapter(), 'ras2', color='red', skip_far=True, skip_hold_check=True)
+    wheel_rows = [r for r in link.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    str_l_rows = [r for r in wheel_rows if r['wheels'][0] < 0 and r['wheels'][1] > 0 and r['wheels'][2] > 0 and r['wheels'][3] < 0]
+    rot_l_rows = [r for r in wheel_rows if r['wheels'][0] < 0 and r['wheels'][1] > 0 and r['wheels'][2] < 0 and r['wheels'][3] > 0]
+    assert len(str_l_rows) == 0  # NEVER strafed into visible left wall!
+    assert len(rot_l_rows) >= 1  # substituted gentle rot_l!
+    session.close()
+
+
+def test_sign_found_pan_last_dx_sign(tmp_path):
+    """Verify found_pan < 1500 initializes last_dx = +100 (rot_r) instead of panned frame's negative dx (#395 Bug A)."""
+    # Place AprilTag ID 2 on the LEFT edge of the frame (dx < 0) when seen at pan=1250 (right pan!).
+    # After Phase C fails to see it at pan=1500, Phase D edge_recover MUST rotate rot_r (toward pan=1250), NOT rot_l!
+    preset = grs.RIG_PRESETS['ras2']
+    # ras2 pan_order starts with [1500, 1250, ...]: frame 1 (pan=1500) blank, frame 2 (pan=1250) shows ID 2 on left side (dx < 0)!
+    # Phase C does 18 blank frames; then Phase D step 0 sees blank -> edge_recover MUST pulse rot_r; step 1 sees close centered ID 2!
+    blank_safe = _make_blank_green_jpeg()
+    # Make blank_safe NOT front_blocked (grey carpet + bright sky strip so wall clearance is False).
+    im_safe = np.full((480, 640, 3), 120, dtype=np.uint8)
+    im_safe[:60, :] = 245
+    _, buf_safe = cv2.imencode('.jpg', im_safe)
+    safe_blank_jpg = buf_safe.tobytes()
+
+    # Build marker at left of image (cx ~ 120, dx = -200!) for pan=1250 detection, and centered large marker for arrival.
+    tag_left_jpg = _make_aruco_frame_jpeg(2, marker_size=70, cx=120, cy=240, dict_name='apriltag36h11')
+    tag_arrived_jpg = _make_aruco_frame_jpeg(2, marker_size=110, cx=320, cy=240, dict_name='apriltag36h11')
+
+    # Frame schedule:
+    # 1: pan=1500 -> blank
+    # 2: pan=1250 -> tag_left_jpg (found_pan=1250, raw panned dx ~ -200!)
+    # 3..20: Phase C (18 frames) -> blank
+    # 21: Phase D step 0 -> blank (triggers edge_recover!)
+    # 22+: Phase D step 1 -> tag_arrived_jpg (locks & places!)
+    def frame_fn(n: int) -> bytes:
+        if n == 2:
+            return tag_left_jpg
+        if n >= 22:
+            return tag_arrived_jpg
+        return safe_blank_jpg
+
+    link = _FakeRobotLink()
+    cam = _FakeCameraLink(frame_fn)
+    handoff = {**preset['verify_closed'], '1': 1480}
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, handoff, preset['s4_cap'],
+        False, tmp_path, cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    session.lock_gripper_for_carry()
+    res = grs.run_stage2_sign_place(session, 'ras2', 2, 'right', marker_dict='apriltag36h11')
+    assert res['sign'] == 2
+    wheel_rows = [r for r in link.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    # Phase C pulses (18 rot_r) + Phase D step 0 edge_recover pulse (index 18) MUST be rot_r (+,-,+,-), NEVER rot_l!
+    edge_row = wheel_rows[18]
+    assert edge_row['wheels'][0] > 0 and edge_row['wheels'][1] < 0 and edge_row['wheels'][2] > 0 and edge_row['wheels'][3] < 0
+    session.close()
+
+
+def test_front_wall_clearance_on_sign2_lost(tmp_path):
+    """Verify analyze_front_wall_clearance catches nose-to-wall frames and triggers pre-spin backoff (#394/#397/#398)."""
+    # 1. Synthetic dark-green wall filling frame (nose-to-wall) -> front_blocked = True
+    wall_im = np.full((480, 640, 3), (45, 75, 25), dtype=np.uint8)  # dark green wall
+    _, wbuf = cv2.imencode('.jpg', wall_im)
+    clr_wall = grs.analyze_front_wall_clearance(wbuf.tobytes())
+    assert clr_wall['front_blocked'] is True
+
+    # 2. Synthetic safe open room (bright ceiling + grey carpet, small wall strip) -> front_blocked = False
+    safe_im = np.full((480, 640, 3), (125, 120, 120), dtype=np.uint8)
+    safe_im[:80, :] = (240, 240, 240)
+    safe_im[80:220, :] = (45, 75, 25)
+    # Add realistic carpet texture so Laplacian variance is high
+    rng = np.random.default_rng(7)
+    safe_im[220:, :] = np.clip(safe_im[220:, :].astype(int) + rng.integers(-25, 26, safe_im[220:, :].shape), 0, 255).astype(np.uint8)
+    _, sbuf = cv2.imencode('.jpg', safe_im)
+    clr_safe = grs.analyze_front_wall_clearance(sbuf.tobytes())
+    assert clr_safe['front_blocked'] is False
+
+    # 3. Live regression checks when sweep artifacts exist on disk.
+    runs = Path(__file__).resolve().parent / 'runs'
+    for rel, expected in [
+        ('dec31_sweep_ras2_act_red/sign2_lost.jpg', True),
+        ('dec31_sweep_ras1_act_blue_v2/sign1_not_found.jpg', True),
+        ('dec31_ras2_reinsert_check/wall_check.jpg', False),
+    ]:
+        p = runs / rel
+        if p.exists():
+            clr_live = grs.analyze_front_wall_clearance(p.read_bytes())
+            assert clr_live['front_blocked'] is expected, (rel, clr_live)
+
+    # 4. Pre-spin backoff in SIGN_SCAN: when pan sweep misses and front_blocked=True, backs up 1 pulse and finds tag!
+    preset = grs.RIG_PRESETS['ras1']
+    tag_arrived_jpg = _make_aruco_frame_jpeg(1, marker_size=110, cx=320, cy=240, dict_name='apriltag36h11')
+    n_pan = len(preset['pan_order'])
+    # Frames 1..n_pan: pan sweep misses (wall_im), Frame n_pan+1: _clear_front_wall_before_spin sees wall_im -> backs 1 pulse!
+    # Frame n_pan+2: after 1 back pulse, tag_arrived_jpg appears -> skips spinning and places cleanly!
+    link = _FakeRobotLink()
+    cam = _FakeCameraLink(lambda n: wbuf.tobytes() if n <= n_pan + 1 else tag_arrived_jpg)
+    handoff = {**preset['verify_closed'], '1': 1480}
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, handoff, preset['s4_cap'],
+        False, tmp_path, cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    session.lock_gripper_for_carry()
+    res = grs.run_stage2_sign_place(session, 'ras1', 1, 'left', marker_dict='apriltag36h11')
+    assert res['sign'] == 1
+    wheel_rows = [r for r in link.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    # First wheel command must be a gentle 'back' pulse to clear the front wall before spinning!
+    assert all(w < 0 for w in wheel_rows[0]['wheels'])
+    assert max(wheel_rows[0]['duration_s']) <= 0.08
+    session.close()
