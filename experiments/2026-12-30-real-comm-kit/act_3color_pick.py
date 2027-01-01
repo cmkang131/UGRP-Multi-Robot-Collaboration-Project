@@ -19,7 +19,7 @@ ZERO retraining across red, blue, green, and yellow cubes on ras1, ras2, and ugr
      (ZERO init_servos while carrying, s1 <= 1700 locked, Auto WB=1 restored in finally).
 
 Run with:
-  python act_3color_pick.py ...  # using a Python venv with torch + lerobot installed
+  python act_3color_pick.py ...
 """
 from __future__ import annotations
 
@@ -43,10 +43,7 @@ if str(KIT) not in sys.path:
 import green_room_skill as grs  # noqa: E402
 
 REPO_ROOT_DEFAULT = grs.REPO_ROOT_DEFAULT
-MODEL_DEFAULT = os.environ.get(
-    'UGRP_ACT_MODEL',
-    str(Path.home() / 'models/solo-act-model-wide1-histmask-seg-step8000/actor'),
-)
+MODEL_DEFAULT = os.environ.get('UGRP_ACT_MODEL', str(Path.home() / 'models/solo-act-model-wide1-histmask-seg-step8000/actor'))
 ACT_PYTHON_DEFAULT = os.environ.get('UGRP_ACTOR_PYTHON', sys.executable)
 MODES = ('pick', 'pick-and-door-place', 'pick-and-sign-place')
 COLORS = ('red', 'blue', 'green', 'yellow')
@@ -107,11 +104,11 @@ RIG_SERVO_SCALES: dict[str, dict[str, float]] = {
 }
 
 # Per-rig ACT NEAR_ALIGN handover targets (cx, cy) and 2D seg5 canonicalization to match ACT (cx~305, f_sim=620).
-# - ras1: (312, 386) from live v8 calibration (fixes v7 cy=406 OOD spike & centers jaws at s6~1500).
+# - ras1: (312, 394) proven live cy=393.6 blue_v2 winner (shift=1.41px) + jan1 red lift (fixes cy=384 jaws-behind-cube miss).
 # - ras2: (270, 386) proven first-try 1.58 px ACT winner (#363).
 # - ugrp1: (328, 365) + scale=0.78 proven 0.00 px ACT winner (#373).
 RIG_ACT_TARGET: dict[str, tuple[float, float]] = {
-    'ras1': (312.0, 386.0),
+    'ras1': (312.0, 394.0),
     'ras2': (grs.RIG_PRESETS['ras2']['target_cx'], grs.RIG_PRESETS['ras2']['target_cy']),
     'ugrp1': (grs.RIG_PRESETS['ugrp1']['target_cx'], grs.RIG_PRESETS['ugrp1']['target_cy']),
 }
@@ -256,12 +253,14 @@ def build_seg5_3color(
         clean[labels == i] = 255
 
     if clean.any():
-        # Close-up bottom-edge glare recovery for blue/red (>15k px sunlit top face at pinch, #390).
-        if color in ('blue', 'red') and np.any(clean[h_img - 5:, :] > 0):
+        # Close-up bottom-edge glare recovery for blue/red/green (>15k px sunlit top face at pinch/lift, #390/B7/#521).
+        if color in ('blue', 'red', 'green') and np.any(clean[max(0, h_img - 25):, :] > 0):
             hsv_c = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2HSV)
             hc, sc_img, vc = hsv_c[:, :, 0], hsv_c[:, :, 1], hsv_c[:, :, 2]
             if color == 'blue':
-                glare_hi = ((vc >= 200) & ((sc_img <= 65) | ((hc >= 85) & (hc <= 118) & (sc_img <= 125)))).astype(np.uint8)
+                glare_hi = ((vc >= 200) & ((sc_img <= 65) | ((hc >= 85) & (hc <= 122) & (sc_img <= 125)))).astype(np.uint8)
+            elif color == 'green':
+                glare_hi = ((vc >= 215) & ((sc_img <= 55) | ((hc >= 55) & (hc <= 95) & (sc_img <= 115)))).astype(np.uint8)
             else:
                 glare_hi = ((vc >= 215) & (sc_img <= 55)).astype(np.uint8)
             seed_dil = cv2.dilate(clean, np.ones((7, 7), np.uint8), iterations=1) > 0
@@ -269,8 +268,10 @@ def build_seg5_3color(
             for gi in range(1, ng):
                 ga = int(st_g[gi, cv2.CC_STAT_AREA])
                 gy = int(st_g[gi, cv2.CC_STAT_TOP])
+                gbw = int(st_g[gi, cv2.CC_STAT_WIDTH])
                 gbh = int(st_g[gi, cv2.CC_STAT_HEIGHT])
-                if 200 <= ga <= 120000 and gy >= int(0.30 * h_img) and (gy + gbh) >= (h_img - 15):
+                top_ok = (gy >= int(0.30 * h_img)) or (color == 'blue' and gbw < int(0.95 * w_img))
+                if 200 <= ga <= 220000 and top_ok and (gy + gbh) >= (h_img - 35):
                     comp = lab_g == gi
                     if np.any(comp & seed_dil):
                         clean[comp] = 255
@@ -389,6 +390,7 @@ class ColorAgnosticACTActor:
         self.actor = GraspActor.load(self.model_path, device=device)
         self.load_s = round(time.monotonic() - t0, 3)
         self.latencies_s: list[float] = []
+        self.daemon_used: bool = False
 
     def predict_from_seg5(self, observation: dict[str, Any], seg5_frames: list[np.ndarray]) -> list[list[float]]:
         """Run one ACT chunk forward pass given canonical observation + 4 seg5 (3,240,320) frames."""
@@ -526,7 +528,9 @@ class WallStallTracker:
             net_prog = _progress_toward_zero(self.run_errs[-(self.stall_consecutive + 1)], curr_err)
             recent_durs = self.run_durs[-self.stall_consecutive:]
             eff_min_net = min(self.min_net_px, 2.0) if (recent_durs and all(d <= 0.06 for d in recent_durs)) else self.min_net_px
-            if net_prog < eff_min_net:
+            if kind == 'fwd' and curr_err < -80.0:
+                eff_min_net = min(eff_min_net, 1.0)
+            if net_prog < eff_min_net and step_prog < 4.0:
                 self.blocked_dirs.add(kind)
                 self.stiction_boost[axis] = 0.0
                 self.reset_run()
@@ -574,8 +578,13 @@ def _run_wall_safe_approach_to_near(
     preset = grs.RIG_PRESETS[rig]
     if not skip_far:
         grs._run_far_search_and_approach(session, adapter, preset, rig, color=color)
+        getattr(session, '_sleep', time.sleep)(0.45)
     else:
         session.smooth_to(preset['near'], max_step=150, pause=0.25)
+        getattr(session, '_sleep', time.sleep)(0.45)
+    # Drain stale FAR / mid-tilt V4L2 frames before ACT_APPROACH step=0 (#576).
+    for _ in range(3):
+        session.frame(wait=0.06, flush=True)
 
     miss_streak = 0
     diamond_orbits = 0
@@ -584,11 +593,15 @@ def _run_wall_safe_approach_to_near(
     orbit_flipped_once = False
     stall = WallStallTracker()
     rot_sub_count = 0
+    fwd_sidestep_count = 0
     fwd_recover = 0
+    prev_cx: float | None = None
+    prev_jump_sign = 0
+    twin_jump_count = 0
     locked = False
 
     for step in range(70):
-        raw_step = session.frame(wait=0.14)
+        raw_step = session.frame(wait=0.14, flush=True)
         b, warped_step = grs.detect_warped(adapter, raw_step, color=color)
         if b is None:
             # Re-read once on transient motion blur before retreating.
@@ -598,6 +611,7 @@ def _run_wall_safe_approach_to_near(
                 raw_step, b, warped_step = raw_retry, b_retry, warped_retry
         print(f'[ACT_APPROACH] step={step} rig={rig} color={color} blob={b}', flush=True)
         if b is None:
+            prev_cx = None
             # Cube beyond the warp ROI at the TOP of the raw NEAR frame (still ahead of the gripper,
             # e.g. ugrp1 FAR stop at cy>=400 leaves it at raw cy~55): creep FORWARD, never back away.
             raw_b = grs.detect_color_raw(raw_step, color=color)
@@ -625,6 +639,28 @@ def _run_wall_safe_approach_to_near(
         _, cx, cy = b
         dx, dy = cx - target_cx, cy - target_cy
 
+        # Twin-target oscillation guard (#470 BUG 3): abort cleanly if cx alternates >= 180 px sign-flip jumps
+        # (e.g., ping-ponging between a neighbor robot's left & right orange wheels).
+        if prev_cx is not None:
+            dcx = float(cx) - prev_cx
+            if abs(dcx) >= 180.0:
+                jsign = 1 if dcx > 0 else -1
+                if prev_jump_sign != 0 and jsign == -prev_jump_sign:
+                    twin_jump_count += 1
+                    print(
+                        f'[ACT_APPROACH] twin-target sign-flip jump #{twin_jump_count} '
+                        f'(cx {prev_cx:.1f} -> {cx:.1f}, dcx={dcx:+.1f}px)',
+                        flush=True,
+                    )
+                    if twin_jump_count >= 3:
+                        session.frame('near_twin_oscillation.jpg', wait=0.12)
+                        raise RuntimeError(
+                            f'ACT_APPROACH twin_target_oscillation: {twin_jump_count} sign-flip jumps >= 180px '
+                            f'(cx={prev_cx:.1f}->{cx:.1f})'
+                        )
+                prev_jump_sign = jsign
+        prev_cx = float(cx)
+
         stalled_now, stalled_kind = stall.observe_after_pulse(dx, dy)
         if stalled_now:
             print(
@@ -633,17 +669,17 @@ def _run_wall_safe_approach_to_near(
                 flush=True,
             )
 
-        # ACT natively handles modest cube yaw (<= 24 deg); only orbit true 45-deg diamonds when centered.
-        if abs(dx) <= 35.0 and abs(dy) <= 45.0 and diamond_orbits < 2:
+        # Square diamond-angled cubes (flat_err > 15 deg) before ACT handover so 4.24 cm corners fit open jaws (#527).
+        if abs(dx) <= 45.0 and abs(dy) <= 55.0 and diamond_orbits < grs.MAX_DIAMOND_ORBITS:
             flat_err = grs.detect_cube_flat_err_deg(warped_step, color=color)
-            if flat_err is not None and flat_err > 24.0:
+            if flat_err is not None and flat_err > 15.0:
                 safe_s, safe_r, prox = grs.choose_safe_orbit_direction(raw_step)
                 if prox['both_blocked']:
                     diamond_orbits = grs.MAX_DIAMOND_ORBITS
                 else:
                     if committed_orbit_dir is None:
                         committed_orbit_dir = (safe_s, safe_r)
-                    elif prev_orbit_err is not None and flat_err > prev_orbit_err + 4.0 and not orbit_flipped_once:
+                    elif prev_orbit_err is not None and flat_err > prev_orbit_err + 0.5 and not orbit_flipped_once:
                         committed_orbit_dir = (
                             ('str_l', 'rot_r') if committed_orbit_dir[0] == 'str_r' else ('str_r', 'rot_l')
                         )
@@ -674,13 +710,23 @@ def _run_wall_safe_approach_to_near(
                         session.pulse(rot_kind, n=grs.DIAMOND_ORBIT_ROT_PULSES, speed=0.38, dur=grs.DIAMOND_ORBIT_DUR_S, gap=0.08)
                         continue
 
-        if abs(dx) <= grs.NEAR_LOCK_DX_PX and abs(dy) <= grs.NEAR_LOCK_DY_PX:
-            print(f'[ACT_APPROACH] LOCKED! (dx={dx:+.1f}, dy={dy:+.1f})', flush=True)
+        # Upgrade C (#629): tighter center-grasp lock band for real ugrp1 (dx<=8, dy<=5) & ras2 (dx<=6, dy<=4)
+        # while keeping canonical NEAR_LOCK tolerances on native sim camera or ras1.
+        if os.environ.get('UGRP_SIM_TWIN') == '1':
+            lock_dx, lock_dy = grs.NEAR_LOCK_DX_PX, grs.NEAR_LOCK_DY_PX
+        elif rig == 'ugrp1':
+            lock_dx, lock_dy = 8.0, 5.0
+        elif rig == 'ras2':
+            lock_dx, lock_dy = 6.0, 4.0
+        else:
+            lock_dx, lock_dy = grs.NEAR_LOCK_DX_PX, grs.NEAR_LOCK_DY_PX
+        if abs(dx) <= lock_dx and abs(dy) <= lock_dy:
+            print(f'[ACT_APPROACH] LOCKED! (dx={dx:+.1f}, dy={dy:+.1f}, tol={lock_dx}/{lock_dy})', flush=True)
             locked = True
             break
 
-        want_dx = abs(dx) > grs.NEAR_LOCK_DX_PX
-        want_dy = abs(dy) > grs.NEAR_LOCK_DY_PX
+        want_dx = abs(dx) > lock_dx
+        want_dy = abs(dy) > lock_dy
         dy_kind = 'back' if dy > 0 else 'fwd'
 
         if abs(dx) > 120.0:
@@ -725,6 +771,46 @@ def _run_wall_safe_approach_to_near(
             kind = dy_kind
             front_blocked = (kind == 'fwd') and _is_front_wall_blocked(raw_step)
             if front_blocked or kind in stall.blocked_dirs:
+                # If fwd is blocked by a side obstacle (e.g. another placed cube) while target is off-center,
+                # pivot toward the target (bounded by MAX_WALL_ROT_SUBSTITUTIONS) to route cleanly around it.
+                if kind == 'fwd' and abs(dx) > 45.0 and rot_sub_count < MAX_WALL_ROT_SUBSTITUTIONS:
+                    rot_kind = 'rot_l' if dx < 0 else 'rot_r'
+                    if rot_kind not in stall.blocked_dirs:
+                        rot_sub_count += 1
+                        stall.blocked_dirs.discard('fwd')
+                        stall.reset_run()
+                        stall.record_before_pulse(rot_kind, dx, dur=0.08)
+                        print(
+                            f'[ACT_APPROACH] fwd blocked with dx={dx:+.1f} -> pivoting {rot_kind} '
+                            f'({rot_sub_count}/{MAX_WALL_ROT_SUBSTITUTIONS})',
+                            flush=True,
+                        )
+                        session.pulse(rot_kind, n=1, speed=0.40, dur=0.08, gap=0.08)
+                        continue
+                # Floor-cube obstacle sidestep (#650): when fwd stalls on a floor cube with NO front wall
+                # (`not front_blocked`), back 1 short pulse to un-snag wheel + strafe n=3 around obstacle!
+                if kind == 'fwd' and not front_blocked and fwd_sidestep_count < 2:
+                    prox_fs = grs.analyze_wall_proximity(raw_step)
+                    pref_s = 'str_r' if dx >= 0.0 else 'str_l'
+                    alt_s = 'str_l' if pref_s == 'str_r' else 'str_r'
+                    chosen_s = None
+                    for cand_s in (pref_s, alt_s):
+                        blk = (cand_s == 'str_l' and prox_fs['left_blocked']) or (cand_s == 'str_r' and prox_fs['right_blocked'])
+                        if not blk and cand_s not in stall.blocked_dirs:
+                            chosen_s = cand_s
+                            break
+                    if chosen_s is not None:
+                        fwd_sidestep_count += 1
+                        stall.blocked_dirs.discard('fwd')
+                        stall.reset_run()
+                        print(
+                            f'[ACT_APPROACH] fwd stalled on floor obstacle (dx={dx:+.1f}, dy={dy:+.1f}) '
+                            f'-> sidestep back(1) + {chosen_s}(3) ({fwd_sidestep_count}/2)',
+                            flush=True,
+                        )
+                        session.pulse('back', n=1, speed=0.35, dur=0.06, gap=0.06)
+                        session.pulse(chosen_s, n=3, speed=0.38, dur=0.09, gap=0.06)
+                        continue
                 raise RuntimeError(f'ACT_APPROACH wall_contact_stall: {kind} blocked (dx={dx:+.1f}, dy={dy:+.1f})')
             coarse = abs(dy) > 45.0
             base_dur = 0.09 if coarse else 0.05
@@ -823,6 +909,7 @@ def run_act_closed_loop_pick(
     max_act_drive_ticks: int = DEFAULT_MAX_ACT_DRIVE_TICKS,
     act_no_wheels: bool = False,
     skip_hold_check: bool = False,
+    native_sim_cam: bool = False,
     repo_root: str | Path = REPO_ROOT_DEFAULT,
     actor_future: Any = None,
 ) -> tuple[dict[str, int], dict[str, Any]]:
@@ -833,7 +920,10 @@ def run_act_closed_loop_pick(
     from harness.grasp_act_rollout import GraspTransitionRule, OwnHistory
 
     preset = grs.RIG_PRESETS[rig]
-    default_cx, default_cy = RIG_ACT_TARGET[rig]
+    if native_sim_cam:
+        default_cx, default_cy = (288.0, 347.0)
+    else:
+        default_cx, default_cy = RIG_ACT_TARGET[rig]
     cx_tgt = float(default_cx if target_cx is None else target_cx)
     cy_tgt = float(default_cy if target_cy is None else target_cy)
     s4_offset = int(preset['s4_offset_pwm'])
@@ -853,7 +943,14 @@ def run_act_closed_loop_pick(
         actor = actor_future.result()
 
     im_near = cv2.imdecode(np.frombuffer(warped_near, np.uint8), cv2.IMREAD_COLOR)
-    seg_near, seg_near_meta = build_seg5_3color(im_near, color, rig=rig, repo_root=repo_root)
+    seg_near, seg_near_meta = build_seg5_3color(
+        im_near,
+        color,
+        rig=rig,
+        cx_shift_px=0.0 if native_sim_cam else None,
+        scale=1.0 if native_sim_cam else None,
+        repo_root=repo_root,
+    )
     overlay_handover = save_seg5_overlay(
         im_near, seg_near, session.out_dir / 'seg5_overlay_handover.jpg',
         label=f'{rig} {color} handover px={seg_near_meta["target_px_320"]}',
@@ -869,7 +966,14 @@ def run_act_closed_loop_pick(
             return seg_cache[key], seg_meta_cache.get(key, {}), None
         warped_jpg = adapter.transform_frame(raw_cache[key])
         im_b = cv2.imdecode(np.frombuffer(warped_jpg, np.uint8), cv2.IMREAD_COLOR)
-        seg_arr, meta = build_seg5_3color(im_b, color, rig=rig, repo_root=repo_root)
+        seg_arr, meta = build_seg5_3color(
+            im_b,
+            color,
+            rig=rig,
+            cx_shift_px=0.0 if native_sim_cam else None,
+            scale=1.0 if native_sim_cam else None,
+            repo_root=repo_root,
+        )
         seg_cache[key] = seg_arr
         seg_meta_cache[key] = meta
         return seg_arr, meta, im_b
@@ -890,19 +994,36 @@ def run_act_closed_loop_pick(
 
     far_rig = canonical_to_rig_pwm(rig, FAR_CANON_PWM)
     far_canon_fb = rig_to_canonical_pwm(rig, far_rig)
+    # Move smoothly to far_rig + drain V4L2/TCP camera queue until seg5 confirms empty FAR view
+    # (target_px < 400), preventing stale NEAR frames in HANDOVER_FAR & t=0 (#565).
+    session.smooth_to(far_rig, max_step=240, pause=0.14, settle=0.45)
+    raw_far = session.frame(wait=0.15, flush=True)
+    far_px = 999999
+    for drain_i in range(12):
+        warped_far_chk = adapter.transform_frame(raw_far)
+        im_far_chk = cv2.imdecode(np.frombuffer(warped_far_chk, np.uint8), cv2.IMREAD_COLOR)
+        _, far_meta_chk = build_seg5_3color(
+            im_far_chk,
+            color,
+            rig=rig,
+            cx_shift_px=0.0 if native_sim_cam else None,
+            scale=1.0 if native_sim_cam else None,
+            repo_root=repo_root,
+        )
+        far_px = int(far_meta_chk.get('target_px_320', 0))
+        if far_px < 400:
+            print(f'[HANDOVER_FAR] drained to empty FAR in {drain_i + 1}/12 frames (px={far_px})', flush=True)
+            break
+        raw_far = session.frame(wait=0.15, flush=True)
+    else:
+        print(f'[HANDOVER_FAR] WARNING: still px={far_px} after 12 drain frames', flush=True)
     for k in range(HANDOVER_FAR_TICKS):
-        t_tick0 = time.monotonic()
-        _send_act_tick(session, rig, [0.0] * 4, [0.0] * 4, far_rig)
-        raw_jpg = _grab_fast_frame(session)
         tk = round(now, 4)
         key = f'far_{k}'.encode()
-        raw_cache[key] = raw_jpg
+        raw_cache[key] = raw_far
         hist.observe(tk, key, skill='grasp', object_kind='red', role='west', destination_zone='none')
         hist.issue({'t': tk, 'wheels': [0.0] * 4, 'duration_s': [0.0] * 4, 'pwm': dict(far_canon_fb)})
         now = round(now + ACT_TICK_S, 4)
-        rem = ACT_TICK_S - (time.monotonic() - t_tick0)
-        if rem > 0:
-            session._sleep(rem)
 
     # Rebase clock to match PickBrain's post-approach elapsed time (~15s).
     clock = c.IssuedClock()
@@ -910,15 +1031,39 @@ def run_act_closed_loop_pick(
     clock.started = now + ACT_TICK_S - 15.0
     hist.clock = clock
 
+    fallback_actor: list[Any] = [None]
+
     def _predict(obs: dict[str, Any], jpegs: list[bytes]) -> list[list[float]]:
         seg_frames = [_get_seg5(j)[0] for j in jpegs]
-        return actor.predict_from_seg5(obs, seg_frames)
+        active = fallback_actor[0] or actor
+        try:
+            return active.predict_from_seg5(obs, seg_frames)
+        except (OSError, EOFError, RuntimeError) as exc:
+            if not getattr(active, 'daemon_used', False):
+                raise
+            print(
+                f'[ACT_DAEMON] mid-grasp socket error ({exc}) -> falling back to in-process ColorAgnosticACTActor',
+                flush=True,
+            )
+            if hasattr(active, 'close'):
+                try:
+                    active.close()
+                except Exception:
+                    pass
+            local_act = ColorAgnosticACTActor(
+                actor.model_path,
+                repo_root=repo_root,
+                threads=int(getattr(actor, 'threads', 2)),
+            )
+            fallback_actor[0] = local_act
+            return local_act.predict_from_seg5(obs, seg_frames)
 
     executor = ChunkExecutor(_predict, n_action_steps=c.CHUNK, temporal_ensemble_coeff=None)
-    rule = GraspTransitionRule(hold_rows=15)
+    rule = GraspTransitionRule(hold_rows=8)
 
     act_steps = 0
     act_drive_ticks = 0
+    act_skipped_tcp_ticks = 0
     act_lat_sign = 0
     act_lat_run = 0
     max_canon_s3 = 0
@@ -942,7 +1087,7 @@ def run_act_closed_loop_pick(
     with cmd_log_path.open('w') as log_f:
         for step_idx in range(int(max_act_ticks)):
             t_tick0 = time.monotonic()
-            raw_jpg = _grab_fast_frame(session)
+            raw_jpg = session.frame(wait=0.05, flush=True) if step_idx == 0 else _grab_fast_frame(session)
             key = f'act_{step_idx}'.encode()
             raw_cache[key] = raw_jpg
             obs, jpegs, _ = hist.observe(now, key, skill='grasp', object_kind='red', role='west', destination_zone='none')
@@ -981,12 +1126,19 @@ def run_act_closed_loop_pick(
             max_raw_s4 = max(max_raw_s4, raw_s4)
 
             # Never allow ACT to re-open gripper and drop an already-lifted cube past episode horizon!
-            if closed_lift_hold >= 6 and int(rig_pwm['1']) > 1650:
+            if closed_lift_hold >= 3 and int(rig_pwm['1']) > 1650:
                 stop_reason = 'prevented_post_lift_reopen'
                 break
 
-            _send_act_tick(session, rig, wheels, dur_s, rig_pwm)
-            last_rig_pwm = dict(rig_pwm)
+            # Skip redundant TCP roundtrip on flat zero-wheel plateau ticks (max delta <= 6 PWM).
+            max_pwm_delta = max(abs(int(rig_pwm[j]) - int(last_rig_pwm[j])) for j in ('1', '3', '4', '5', '6'))
+            if (not driving) and step_idx > 0 and max_pwm_delta <= 6:
+                if raw_s4 > grs.RAW_S4_HARD_CAP:
+                    raise ValueError(f'{rig} raw s4={raw_s4} > {grs.RAW_S4_HARD_CAP}')
+                act_skipped_tcp_ticks += 1
+            else:
+                _send_act_tick(session, rig, wheels, dur_s, rig_pwm)
+                last_rig_pwm = dict(rig_pwm)
             prev_canon_pwm = dict(canon_fb_pwm)
 
             if int(guarded_canon_pwm['3']) > max_canon_s3:
@@ -1035,12 +1187,12 @@ def run_act_closed_loop_pick(
             if (
                 reached_pinch
                 and int(rig_pwm['1']) <= 1650
-                and int(canon_fb_pwm['3']) <= 1020
+                and (int(canon_fb_pwm['3']) <= 1120 or (max_canon_s3 - int(canon_fb_pwm['3'])) >= 150)
                 and int(canon_fb_pwm['5']) <= 2320
                 and not driving
             ):
                 closed_lift_hold += 1
-                if closed_lift_hold >= 10:
+                if closed_lift_hold >= 5:
                     stop_reason = 'closed_lift_settled'
                     break
             else:
@@ -1056,6 +1208,10 @@ def run_act_closed_loop_pick(
                 stall_ticks = 0
                 prev_rig_key = rig_key
 
+            if step_idx >= 40 and max_canon_s3 < 900 and min_s1 > 1900:
+                stop_reason = 'act_frozen_open'
+                break
+
             now = round(now + ACT_TICK_S, 4)
             rem = ACT_TICK_S - (time.monotonic() - t_tick0)
             if rem > 0:
@@ -1068,32 +1224,52 @@ def run_act_closed_loop_pick(
         raise RuntimeError(
             f'ACT did not close gripper (final s1={last_rig_pwm["1"]}, min_s1={min_s1}, steps={act_steps})'
         )
-    s1_hold = min(int(last_rig_pwm['1']), grs.GRIPPER_CLOSE_PWM)
+    # Firmer carry clamp on ras2 (s1=1360) & ugrp1 (s1=1380) so cube never slips during rotation (#579/#603).
+    close_target = 1360 if rig == 'ras2' else (1380 if rig == 'ugrp1' else grs.GRIPPER_CLOSE_PWM)
+    s1_hold = min(int(last_rig_pwm['1']), close_target)
     if s1_hold < int(last_rig_pwm['1']):
-        session.smooth_to({'1': s1_hold}, max_step=150, pause=0.14)
+        session.smooth_to({'1': s1_hold}, max_step=120, pause=0.14)
     session.lock_gripper_for_carry()
 
     verify_closed = dict(preset['verify_closed'])
+    if rig == 'ras1':
+        # Default ras1 verify_closed (650/2100/1950) pitches a tightly-gripped cube below y=480
+        # (cy=455.5 on blue_v2, off-screen on jan1 red cy=394); 850/1960/2180 keeps cube solidly in FOV.
+        verify_closed.update({'3': 850, '4': 1960, '5': 2180})
+    elif rig == 'ugrp1':
+        # Default ugrp1 verify_closed (650/2000/1950) pitches a tightly-gripped cube below y=480 (Take 4);
+        # 880/1910/2240 keeps the cube lifted cleanly off the carpet AND solidly visible in lower FOV.
+        verify_closed.update({'3': 880, '4': 1910, '5': 2240})
     verify_closed['1'] = int(session.pwm['1'])
-    session.smooth_to(verify_closed, max_step=200, pause=0.16)
-    session.smooth_to({'6': 1250}, max_step=220, pause=0.16)
-    frame_1250 = session.frame('verify_pan_1250.jpg', wait=0.22)
-    session.smooth_to({'6': 1500}, max_step=220, pause=0.16)
-    frame_1500 = session.frame('verify_pan_1500.jpg', wait=0.22)
+    session.smooth_to(verify_closed, max_step=200, pause=0.14, settle=0.16)
+    session.smooth_to({'6': 1320}, max_step=100, pause=0.14, settle=0.12)
+    frame_1250 = session.frame('verify_pan_1250.jpg', wait=0.15, flush=True)
+    session.smooth_to({'6': 1500}, max_step=100, pause=0.14, settle=0.12)
+    frame_1500 = session.frame('verify_pan_1500.jpg', wait=0.15, flush=True)
     grs.assert_gripper_closed(session.pwm, context='post-act-pick verify')
 
-    hold_ok, hold_info = grs.verify_pan_hold(frame_1250, frame_1500, color=color)
+    hold_ok, hold_info = grs.verify_pan_hold(
+        frame_1250,
+        frame_1500,
+        color=color,
+        allow_empty_floor_hold=native_sim_cam,
+        min_blue_area_px=(0 if native_sim_cam else 5000),
+    )
     hold_info['skipped'] = bool(skip_hold_check)
     print(f'[ACT_PAN_HOLD] {json.dumps(hold_info)}', flush=True)
 
+    all_latencies = list(actor.latencies_s) + (list(fallback_actor[0].latencies_s) if fallback_actor[0] is not None else [])
     act_info = {
         'policy': 'act',
         'act_policy_path': str(actor.model_path),
+        'act_daemon_used': bool(getattr(actor, 'daemon_used', False) and fallback_actor[0] is None),
+        'act_daemon_fallback': fallback_actor[0] is not None,
         'act_load_s': actor.load_s,
         'act_steps': act_steps,
-        'act_chunks': len(actor.latencies_s),
-        'act_mean_latency_s': round(sum(actor.latencies_s) / max(1, len(actor.latencies_s)), 4),
+        'act_chunks': len(all_latencies),
+        'act_mean_latency_s': round(sum(all_latencies) / max(1, len(all_latencies)), 4),
         'act_drive_ticks': act_drive_ticks,
+        'act_skipped_tcp_ticks': act_skipped_tcp_ticks,
         'act_ignored_done': ignored_done_count,
         'act_stop_reason': stop_reason,
         'deepest_canon_pwm': deepest_canon_pwm,
@@ -1113,6 +1289,28 @@ def run_act_closed_loop_pick(
 
 # ---- Top-Level Skill Execution ----------------------------------------------------------------
 
+def _resolve_act_actor(
+    model_path: str | Path,
+    *,
+    repo_root: str | Path = REPO_ROOT_DEFAULT,
+    threads: int = 2,
+    act_daemon: str = 'auto',
+    actor_factory: Callable[..., ColorAgnosticACTActor] | None = None,
+) -> Any:
+    """Connect to persistent local ACT daemon if enabled & alive; else load in-process."""
+    if actor_factory is not None:
+        return actor_factory(model_path, repo_root=repo_root, threads=threads)
+    mode = str(act_daemon or 'auto').strip()
+    if mode.lower() != 'off':
+        import act_daemon as _ad
+        sock_path = _ad.ACT_DAEMON_SOCK_DEFAULT if mode.lower() == 'auto' else mode
+        client = _ad.connect_act_daemon(sock_path, expected_model_path=model_path)
+        if client is not None:
+            print(f'[ACT_DAEMON] connected {sock_path} in {client.load_s:.4f}s (0 reload)', flush=True)
+            return client
+    return ColorAgnosticACTActor(model_path, repo_root=repo_root, threads=threads)
+
+
 def execute_act_skill(
     *,
     mode: str = 'pick',
@@ -1127,6 +1325,7 @@ def execute_act_skill(
     repo_root: str = REPO_ROOT_DEFAULT,
     model_path: str = MODEL_DEFAULT,
     threads: int = 2,
+    act_daemon: str = 'auto',
     sign: int | None = None,
     marker_dict: str = 'apriltag36h11',
     door_detector: str = 'carpet',
@@ -1143,6 +1342,10 @@ def execute_act_skill(
     cy: float | None = None,
     wb_temp: str | int | None = None,
     skip_hold_check: bool = False,
+    skip_battery_check: bool = False,
+    skip_wb_init: bool = False,
+    middle_room: bool | None = None,
+    max_pick_attempts: int = 2,
     dry_run: bool = False,
     cap_s: float = 240.0,
     # Test injection hooks
@@ -1167,6 +1370,7 @@ def execute_act_skill(
         'abort_reason': None,
         'policy': 'act',
         'act_policy_path': str(Path(model_path).resolve()),
+        'act_daemon_used': False,
         'act_steps': 0,
         'mode': mode,
         'rig': rig,
@@ -1237,16 +1441,18 @@ def execute_act_skill(
         if not Path(calibration).exists() and adapter_factory is None:
             raise FileNotFoundError(f'calibration file not found: {calibration}')
 
-        # Overlap ACT checkpoint loading with SSH battery check + init_servos + FAR/NEAR approach (~5-6s saved!).
+        # Overlap ACT daemon connect / checkpoint load with SSH battery + init_servos + approach!
         load_pool = ThreadPoolExecutor(max_workers=1)
         actor_future = load_pool.submit(
-            (actor_factory if actor_factory is not None else ColorAgnosticACTActor),
+            _resolve_act_actor,
             model_path,
             repo_root=repo_root,
             threads=threads,
+            act_daemon=act_daemon,
+            actor_factory=actor_factory,
         )
 
-        if ssh_target:
+        if ssh_target and not skip_battery_check:
             summary['battery_mv'] = check_battery_fn(ssh_target, ssh_config, int(min_battery_mv))
 
         if adapter_factory is not None:
@@ -1270,41 +1476,83 @@ def execute_act_skill(
             )
 
         if ssh_target:
-            set_wb_fn(ssh_target, ssh_config, resolved_pick_wb)
-            wb_dirty = resolved_pick_wb != 'auto'
-            summary['wb_restored'] = not wb_dirty
-            if wb_dirty:
-                session._sleep(0.35)
+            if skip_wb_init and resolved_pick_wb == 'auto':
+                wb_dirty = False
+                summary['wb_restored'] = True
+            else:
+                set_wb_fn(ssh_target, ssh_config, resolved_pick_wb)
+                wb_dirty = resolved_pick_wb != 'auto'
+                summary['wb_restored'] = not wb_dirty
+                if wb_dirty:
+                    session._sleep(0.35)
 
         try:
-            logical_pwm, act_info = run_act_closed_loop_pick(
-                session,
-                adapter,
-                None,
-                rig,
-                color=color,
-                skip_far=skip_far,
-                skip_approach=skip_approach,
-                target_cx=cx,
-                target_cy=cy,
-                max_act_ticks=max_act_ticks,
-                max_act_drive_ticks=max_act_drive_ticks,
-                act_no_wheels=act_no_wheels,
-                skip_hold_check=skip_hold_check,
-                repo_root=repo_root,
-                actor_future=actor_future,
-            )
+            attempts_allowed = max(1, int(max_pick_attempts))
+            last_pick_err: grs.PickVerifyFailedError | None = None
+            logical_pwm: dict[str, int] | None = None
+            act_info: dict[str, Any] = {}
+            native_sim_cam = bool(getattr(getattr(adapter, 'camera', None), 'enabled', True) is False)
+            for attempt in range(1, attempts_allowed + 1):
+                try:
+                    logical_pwm, act_info = run_act_closed_loop_pick(
+                        session,
+                        adapter,
+                        None,
+                        rig,
+                        color=color,
+                        skip_far=(skip_far if attempt == 1 else False),
+                        skip_approach=skip_approach,
+                        target_cx=cx,
+                        target_cy=cy,
+                        max_act_ticks=max_act_ticks,
+                        max_act_drive_ticks=max_act_drive_ticks,
+                        act_no_wheels=act_no_wheels,
+                        skip_hold_check=skip_hold_check,
+                        native_sim_cam=native_sim_cam,
+                        repo_root=repo_root,
+                        actor_future=actor_future,
+                    )
+                    summary['pick_attempts'] = attempt
+                    last_pick_err = None
+                    break
+                except grs.PickVerifyFailedError as exc:
+                    last_pick_err = exc
+                    summary['pick_attempts'] = attempt
+                    # Lower over carpet BEFORE opening gripper (never drop a false-negative held cube onto chassis!).
+                    session.arm_release()
+                    cur_s1 = int(session.pwm.get('1', grs.GRIPPER_CLOSE_PWM))
+                    touch_safe = {**preset['place_touch'], '1': cur_s1}
+                    session.smooth_to(touch_safe, max_step=240, pause=0.10, settle=0.12)
+                    session.smooth_to({'1': grs.GRIPPER_OPEN_PWM}, max_step=260, pause=0.10, settle=0.12)
+                    if attempt < attempts_allowed and not skip_approach:
+                        print(
+                            f'[ACT_RETRY] pick_verify_failed on attempt {attempt}/{attempts_allowed} '
+                            f'({exc.hold_info.get("reason")}) -> retreating & retrying REAL ACT grasp',
+                            flush=True,
+                        )
+                        session.smooth_to(dict(preset['far']), max_step=240, pause=0.12, settle=0.15)
+                        session.pulse('back', n=2, speed=0.36, dur=0.09, gap=0.08)
+                        continue
+                    raise
+            assert logical_pwm is not None
         finally:
+            try:
+                if actor_future.done() and not actor_future.cancelled() and actor_future.exception() is None:
+                    act_obj = actor_future.result()
+                    if hasattr(act_obj, 'close'):
+                        act_obj.close()
+            except Exception:
+                pass
             load_pool.shutdown(wait=False)
         summary.update(act_info)
         summary['handoff_pose'] = grs.logical_to_raw_handoff_pose(rig, logical_pwm)
 
         if mode == 'pick-and-sign-place':
-            if ssh_target:
+            if ssh_target and (wb_dirty or not summary['wb_restored']):
                 set_wb_fn(ssh_target, ssh_config, 'auto')
                 wb_dirty = False
                 summary['wb_restored'] = True
-                session._sleep(0.5)
+                session._sleep(0.4)
             sign_res = grs.run_stage2_sign_place(
                 session, rig, int(sign), resolved_direction, marker_dict=marker_dict,
             )
@@ -1312,13 +1560,14 @@ def execute_act_skill(
         elif mode == 'pick-and-door-place':
             if door_detector != 'carpet':
                 raise ValueError('act_3color_pick.py pick-and-door-place supports --door-detector carpet')
-            if ssh_target:
+            if ssh_target and (wb_dirty or not summary['wb_restored']):
                 set_wb_fn(ssh_target, ssh_config, 'auto')
                 wb_dirty = False
                 summary['wb_restored'] = True
-                session._sleep(0.5)
+                session._sleep(0.4)
             summary['door_place'] = grs.run_stage2_carpet_door_place(
                 session, rig, resolved_direction, target_width_px=int(door_target_width_px),
+                middle_room=middle_room, own_sign=sign, marker_dict=marker_dict,
             )
 
         summary['finished'] = True
@@ -1334,6 +1583,9 @@ def execute_act_skill(
         summary['finished'] = False
     finally:
         if session is not None:
+            summary['gripper_closed_at_exit'] = bool(
+                session.carrying or int(session.pwm.get('1', grs.GRIPPER_OPEN_PWM)) <= grs.GRIPPER_CLOSED_MAX_PULSE
+            )
             try:
                 session.close()
             except Exception as close_exc:
@@ -1378,6 +1630,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--repo-root', default=REPO_ROOT_DEFAULT)
     ap.add_argument('--model', default=MODEL_DEFAULT)
     ap.add_argument('--threads', type=int, default=2)
+    ap.add_argument('--act-daemon', default='auto',
+                    help='ACT inference daemon: "auto" (use /tmp/ugrp_act_daemon.sock if alive, else in-process), "off", or socket path')
     ap.add_argument('--sign', type=grs._non_negative_int, default=None)
     ap.add_argument('--marker-dict', choices=grs.MARKER_DICTS, default='apriltag36h11')
     ap.add_argument('--door-detector', choices=grs.DOOR_DETECTORS, default='carpet')
@@ -1395,6 +1649,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--wb-temp', type=grs._wb_mode_arg, default=None,
                     help='Override pick WB ("auto" or Kelvin e.g. 3800; default: color profile)')
     ap.add_argument('--skip-hold-check', action='store_true')
+    ap.add_argument('--skip-battery-check', action='store_true',
+                    help='Skip SSH battery check when caller just verified battery >= 6850 mV')
+    ap.add_argument('--skip-wb-init', action='store_true',
+                    help='Skip initial Auto WB=1 SSH call when pick WB is auto and camera is already Auto WB=1')
+    ap.add_argument('--middle-room', dest='middle_room', action='store_true', default=None,
+                    help='Force middle-room 180deg doorway pre-turn (two opposite doorways)')
+    ap.add_argument('--end-room', dest='middle_room', action='store_false',
+                    help='Force end-room behavior (no 180deg doorway pre-turn)')
+    ap.add_argument('--max-pick-attempts', type=int, default=2,
+                    help='Max REAL ACT pick attempts on pan-hold slip (default: 2)')
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--cap-s', type=float, default=240.0)
     return ap
@@ -1419,6 +1683,7 @@ def main(argv: list[str] | None = None) -> int:
         repo_root=a.repo_root,
         model_path=a.model,
         threads=a.threads,
+        act_daemon=a.act_daemon,
         sign=a.sign,
         marker_dict=a.marker_dict,
         door_detector=a.door_detector,
@@ -1435,6 +1700,10 @@ def main(argv: list[str] | None = None) -> int:
         cy=a.cy,
         wb_temp=a.wb_temp,
         skip_hold_check=a.skip_hold_check,
+        skip_battery_check=a.skip_battery_check,
+        skip_wb_init=a.skip_wb_init,
+        middle_room=a.middle_room,
+        max_pick_attempts=a.max_pick_attempts,
         dry_run=a.dry_run,
         cap_s=a.cap_s,
     )

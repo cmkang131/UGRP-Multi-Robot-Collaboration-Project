@@ -270,7 +270,8 @@ def plot_comparison(rows: list[dict], meta: dict, out_png: Path) -> Path:
 
     # Title, honest dry-run vs live subtitle, and shared legend
     run_kind = 'DRY-RUN Planning Benchmark (no robot motion)' if meta.get('is_dry_only') else (
-        'Mixed Live + Dry-Run' if meta.get('any_dry') else 'LIVE Physical Real-Robot ACT Trials'
+        'Mixed Live + Dry-Run' if meta.get('any_dry') else (
+            meta.get('live_label') or 'LIVE Physical Real-Robot ACT Trials')
     )
     colors_str = '/'.join(meta.get('colors') or ['red'])
     fig.suptitle(
@@ -303,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
                     help='Filter planner (default: auto = prefer nemotron over replay)')
     ap.add_argument('--robots', choices=('auto', '2', '3', 'all'), default='auto',
                     help='Filter robot count (default: auto = largest robot count present)')
+    ap.add_argument('--sim-twin', action='store_true', help='label the figure as MuJoCo digital-twin trials (real ACT + real NIM) instead of physical robots')
     ap.add_argument('--include-dry', action='store_true', help='Include dry-run trials even when live trials exist')
     args = ap.parse_args(argv)
 
@@ -317,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     rows, meta = filter_trials(all_rows, planner=args.planner, robots=args.robots, include_dry=args.include_dry)
+    if args.sim_twin:
+        meta['live_label'] = 'MuJoCo 1:1 Digital-Twin Trials (real ACT step8000 + real NIM)'
     if not rows:
         print(f'[ERROR] 0 trials matched filters planner={args.planner} robots={args.robots}', file=sys.stderr)
         return 1

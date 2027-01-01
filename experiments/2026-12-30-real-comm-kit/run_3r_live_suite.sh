@@ -14,9 +14,13 @@ set -euo pipefail
 
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${PY:-python3}"
+ACTPY="${ACTPY:-${UGRP_ACTOR_PYTHON:-python3}}"
+ACT_SOCK="/tmp/ugrp_act_daemon.sock"
 
 DRY_RUN=0
 FLEET_APPLY=1
+USE_DAEMON="auto"
+DAEMON_PID=""
 COLOR="green"
 PLANNER="nemotron"
 CAP_S="240"
@@ -29,6 +33,8 @@ Usage: bash $(basename "$0") [options]
   --dry-run                Skip preflight and run all selected trials in --dry-run mode (zero robot motion)
   --no-fleet-apply         Live mode: run preflight_fleet.sh check-only (no file sync / server restart);
                            the per-robot >= 6850 mV + server-running gate still runs before trials
+  --with-daemon            Force starting persistent act_daemon.py even in --dry-run mode
+  --no-daemon              Disable persistent act_daemon.py (use in-process model load per skill)
   --color green|red|blue   Target cube color (default: green)
   --out <dir>              Output directory (default: $KIT/runs/{live|dry}_3r_pingpong_<timestamp>)
   --only <csv>             Comma-separated trial numbers to run from 1..6 (default: 1,2,3,4,5,6)
@@ -42,6 +48,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --no-fleet-apply) FLEET_APPLY=0; shift ;;
+    --with-daemon) USE_DAEMON="on"; shift ;;
+    --no-daemon) USE_DAEMON="off"; shift ;;
     --color) COLOR="${2:?missing value for --color}"; shift 2 ;;
     --out) OUT="${2:?missing value for --out}"; shift 2 ;;
     --only) ONLY="${2:?missing value for --only}"; shift 2 ;;
@@ -70,6 +78,48 @@ if [[ -z "$OUT" ]]; then
 fi
 mkdir -p "$OUT"
 
+cleanup_daemon() {
+  if [[ -n "${DAEMON_PID:-}" ]]; then
+    "$ACTPY" "$KIT/act_daemon.py" --socket "$ACT_SOCK" --stop >/dev/null 2>&1 || true
+    kill "$DAEMON_PID" 2>/dev/null || true
+    wait "$DAEMON_PID" 2>/dev/null || true
+    rm -f "$ACT_SOCK"
+    DAEMON_PID=""
+  fi
+}
+trap cleanup_daemon EXIT INT TERM
+
+start_act_daemon() {
+  local want=0
+  if [[ "$USE_DAEMON" == "on" ]] || [[ "$USE_DAEMON" == "auto" && "$DRY_RUN" -eq 0 ]]; then
+    want=1
+  fi
+  if [[ "$want" -eq 0 ]]; then
+    return 0
+  fi
+  if "$ACTPY" "$KIT/act_daemon.py" --socket "$ACT_SOCK" --ping >/dev/null 2>&1; then
+    echo "[ACT_DAEMON] already running at $ACT_SOCK"
+    return 0
+  fi
+  echo "[ACT_DAEMON] starting persistent local ACT daemon ($ACT_SOCK) ..."
+  "$ACTPY" "$KIT/act_daemon.py" --socket "$ACT_SOCK" --threads 2 > "$OUT/act_daemon.log" 2>&1 &
+  DAEMON_PID="$!"
+  for _ in $(seq 1 50); do
+    if "$ACTPY" "$KIT/act_daemon.py" --socket "$ACT_SOCK" --ping >/dev/null 2>&1; then
+      echo "[ACT_DAEMON] ready (pid=$DAEMON_PID, socket=$ACT_SOCK)"
+      return 0
+    fi
+    if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+      echo "[ACT_DAEMON] WARN: daemon exited early; falling back to in-process ACT load"
+      DAEMON_PID=""
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "[ACT_DAEMON] WARN: timed out waiting for daemon; falling back to in-process ACT load"
+  cleanup_daemon
+}
+
 want_trial() {
   local num="$1"
   [[ ",${ONLY}," == *",${num},"* ]]
@@ -89,16 +139,19 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
     echo "[PREFLIGHT] Running preflight_fleet.sh (check-only, --no-fleet-apply) ..."
     bash "$KIT/preflight_fleet.sh" || true
   fi
-  echo "[PREFLIGHT] Verifying all 3 robots (ugrp1, ras1, ras2) >= 6850 mV + servers running ..."
+  echo "[PREFLIGHT] Verifying all 3 robots (ugrp1, ras1, ras2) >= 6850 mV + servers running (parallel) ..."
   "$PY" -c "
 import sys, types
+from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, '$KIT')
 import run_real_comm_exp as m
 a = types.SimpleNamespace(hosts='', repo=m.REPO_DEFAULT)
 ex = m.RealExecutor(a, lambda *x, **k: None)
+robots = ('ugrp1', 'ras1', 'ras2')
+with ThreadPoolExecutor(max_workers=3) as pool:
+    results = list(pool.map(ex.preflight, robots))
 bad = []
-for r in ('ugrp1', 'ras1', 'ras2'):
-    ok, info = ex.preflight(r)
+for r, (ok, info) in zip(robots, results):
     print(f'  [{r}] ok={ok} battery_mv={info.get(\"battery_mv\")} err={info.get(\"error\")}', flush=True)
     if not ok:
         bad.append((r, info.get('error')))
@@ -110,6 +163,10 @@ else
   echo "[PREFLIGHT] Skipped (--dry-run mode, zero robot contact)."
 fi
 
+start_act_daemon
+
+SUITE_STOPPED=0
+
 run_one_trial() {
   local num="$1"
   local mode="$2"
@@ -120,6 +177,10 @@ run_one_trial() {
   local desc="$7"
 
   if ! want_trial "$num"; then
+    return 0
+  fi
+  if [[ "$SUITE_STOPPED" -eq 1 ]]; then
+    echo "[SUITE SKIP] Skipping Trial $num because an earlier Ping-Pong trial did not deliver."
     return 0
   fi
 
@@ -151,6 +212,19 @@ run_one_trial() {
     --operator-auto \
     --out "$OUT" \
     "${extra_args[@]}"
+
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    local latest_metrics
+    latest_metrics="$(ls -1t "$OUT"/*/trial_metrics.json 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$latest_metrics" ]]; then
+      local delivered
+      delivered="$("$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print('true' if d.get('delivered') else 'false')" "$latest_metrics" 2>/dev/null || echo false)"
+      if [[ "$delivered" != "true" ]]; then
+        echo "[SUITE STOP] Trial $num ended with delivered=$delivered ($latest_metrics) — halting Ping-Pong so the next reverse trial does not run on an empty room!"
+        SUITE_STOPPED=1
+      fi
+    fi
+  fi
 }
 
 # Forward (0 -> 1 -> 2): ugrp1 -> ras1 -> ras2

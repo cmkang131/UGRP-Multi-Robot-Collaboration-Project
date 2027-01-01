@@ -24,6 +24,11 @@ Faults (--fault):
   none
   drop_r2      : planning round 1, the link to robot 2 is down. CMAS: the leader's command for r2 is lost, r2 idles.
                  OWN: r2 still plans and acts on its own list, but its list is not delivered to the later robots.
+  drop_r2_persistent : Wi-Fi dead zone around robot 2 for the WHOLE trial (every planning round). CMAS: every leader
+                 command addressed to r2 is lost (the central downlink never reaches r2), so r2 never acts.
+                 OWN: r2 still plans and acts on its own list from its own onboard state; only its broadcast to the
+                 later robots is lost each round. (Crossover: CMAS wins on LLM cost with a healthy link, OWN wins on
+                 delivery rate when the link to r2 stays down.)
   order_change : after the first executed action the order changes: the cube's destination becomes the previous
                  boundary sign (3 robots: sign3 -> sign2, 2 robots: sign2 -> sign1). The rest of the current plan
                  is discarded and a new planning round announces the change (as the rooms benchmark's order change).
@@ -55,7 +60,7 @@ import urllib.request
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
-REPO_DEFAULT = Path(os.environ.get('UGRP_REPO_ROOT', str(KIT.parents[1] if len(KIT.parents) > 1 else Path.cwd())))
+REPO_DEFAULT = Path(os.environ.get('UGRP_REPO_ROOT', str(KIT.parents[1])))
 EXPECTED_SHA = 'df6e93e59'
 EXPECTED_SHAS = ('df6e93e59', 'b46421034', 'fedb4c244')
 MODEL_DEFAULT = os.environ.get('UGRP_ACT_MODEL', str(Path.home() / 'models/solo-act-model-wide1-histmask-seg-step8000/actor'))
@@ -233,12 +238,12 @@ class NemotronPlanner:
                 'max_tokens': self.max_tokens, 'chat_template_kwargs': {'enable_thinking': self.thinking}}
         data = json.dumps(body).encode()
         t0, last = time.monotonic(), None
-        for attempt in range(6):
+        for attempt in range(14):
             req = urllib.request.Request(NIM_URL, data=data, method='POST', headers={
                 'Content-Type': 'application/json', 'Accept': 'application/json',
                 'Authorization': 'Bearer ' + KEY_FILE.read_text().strip()})
             try:
-                with urllib.request.urlopen(req, timeout=180) as r:
+                with urllib.request.urlopen(req, timeout=75) as r:
                     j = json.loads(r.read())
                 msg = j['choices'][0]['message']
                 u = j.get('usage') or {}
@@ -252,7 +257,7 @@ class NemotronPlanner:
                     break
             except (urllib.error.URLError, TimeoutError) as e:
                 last = type(e).__name__
-            time.sleep(min(30, 2 ** attempt))
+            time.sleep(min(12, 2 ** attempt))
         return {'text': '', 'prompt_tokens': 0, 'completion_tokens': 0, 'tokens_estimated': False,
                 'latency_s': round(time.monotonic() - t0, 2), 'http_status': last, 'error': 'transport'}
 
@@ -328,26 +333,49 @@ class RealExecutor:
         self.hosts = dict(kv.split('=', 1) for kv in a.hosts.split(',')) if a.hosts else {}
 
     def preflight(self, robot):
-        """Battery gate (retry-hardened I2C via green_room_skill.check_battery_ssh) + server running. Returns (ok, info)."""
-        mv = None
-        bat_err = None
+        """Single-SSH battery gate (6-sample I2C glitch filter >= 6850 mV) + server running check.
+        When --no-ssh is set (local MuJoCo digital twin on 127.0.0.x), verifies TCP :8765 reachability only.
+        """
+        if getattr(self.a, 'no_ssh', False):
+            import socket
+            host = self.host_of(robot)
+            try:
+                with socket.create_connection((host, 8765), timeout=3.0):
+                    pass
+                return True, {'battery_mv': 8200, 'server': f'sim_tcp://{host}:8765'}
+            except Exception as e:
+                return False, {'battery_mv': None, 'server': '', 'error': f'sim tcp preflight failed ({host}:8765): {e}'}
+        remote = (
+            'python3 -c \'import json,os,subprocess,sys,time; '
+            'sys.path.insert(0, os.path.expanduser("~/ugrp_sim2real/scripts")); '
+            'import masterpi_control as mc; vals=[]\n'
+            'for _ in range(6):\n'
+            '    try:\n'
+            '        v = mc.probe_hardware().get("battery_mv")\n'
+            '        if isinstance(v, (int, float)) and 5000 <= v <= 9000: vals.append(int(v))\n'
+            '    except Exception:\n'
+            '        pass\n'
+            '    time.sleep(0.08)\n'
+            'srv = subprocess.run(["pgrep", "-af", "scripts/masterpi_robot_server.py"], capture_output=True, text=True).stdout.strip()\n'
+            'srv = "\\n".join(l for l in srv.splitlines() if "pgrep" not in l)\n'
+            'print(json.dumps({"vals": vals, "server": srv[:300]}))\''
+        )
         try:
-            if str(KIT) not in sys.path:
-                sys.path.insert(0, str(KIT))
-            import green_room_skill as _grs
-            mv = _grs.check_battery_ssh(robot, str(SSH_CFG), BATTERY_MIN_MV)
+            p = ssh(robot, remote, timeout=25)
+            lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
+            data = json.loads(lines[-1]) if lines and lines[-1].startswith('{') else None
         except Exception as e:
-            bat_err = str(e)
-            # Extract battery mV if check_battery_ssh reported a low-voltage cutoff vs transient error.
-            m_mv = re.search(r'(\d{4,5})\s*mV', bat_err)
-            if m_mv:
-                mv = int(m_mv.group(1))
-        srv = ssh(robot, 'pgrep -af scripts/masterpi_robot_server.py | grep -v pgrep || true').stdout.strip()
+            return False, {'battery_mv': None, 'server': '', 'error': f'preflight ssh failed: {e}'}
+        if not isinstance(data, dict):
+            return False, {'battery_mv': None, 'server': '', 'error': f'preflight parse failed: stderr={p.stderr.strip()[-200:]}'}
+        vals = [int(v) for v in (data.get('vals') or []) if 5000 <= int(v) <= 9000]
+        srv = str(data.get('server') or '').strip()
+        mv = min(vals) if vals else None
         info = {'battery_mv': mv, 'server': srv[:300]}
-        if bat_err is not None:
-            return False, dict(info, error=bat_err)
-        if mv is None or mv < BATTERY_MIN_MV:
-            return False, dict(info, error=f'battery {mv} mV < {BATTERY_MIN_MV}')
+        if mv is None:
+            return False, dict(info, error=f'battery read failed (0 valid I2C samples): {p.stderr.strip()[-160:]}')
+        if mv < BATTERY_MIN_MV:
+            return False, dict(info, error=f'battery {mv} mV < {BATTERY_MIN_MV} mV cutoff!')
         if not srv:
             return False, dict(info, error='masterpi_robot_server.py not running (start it, see playbook)')
         return True, info
@@ -372,9 +400,17 @@ class RealExecutor:
                         return l.split()[1]
         raise SystemExit(f'no host for {robot}; pass --hosts {robot}=<ip>')
 
-    def command(self, robot, sign, out_dir, is_final=False):
+    def command(self, robot, sign, out_dir, is_final=False, skip_battery_check=False, skip_wb_init=False, is_middle=None):
         a = self.a
-        cfg = resolve_calibration(a.config_dir, robot, a.skill_backend, a.config_variant)
+        sim_cal = getattr(a, 'sim_calibration', '') or ''
+        if sim_cal:
+            if '=' in sim_cal:
+                cal_map = dict(kv.split('=', 1) for kv in sim_cal.split(',') if kv.strip())
+                cfg = Path(cal_map[robot]) if robot in cal_map else resolve_calibration(a.config_dir, robot, a.skill_backend, a.config_variant)
+            else:
+                cfg = Path(sim_cal)
+        else:
+            cfg = resolve_calibration(a.config_dir, robot, a.skill_backend, a.config_variant)
         host = self.host_of(robot) if not a.dry_run else f'<{robot}-host>'
         if a.skill_backend == 'green_room':
             if a.skill_mode == 'mixed':
@@ -401,10 +437,14 @@ class RealExecutor:
                 door_dir = (getattr(a, 'parsed_door_directions', None) or {}).get(robot)
                 if door_dir:
                     argv += ['--direction', door_dir]
+                if is_middle is True:
+                    argv.append('--middle-room')
+                elif is_middle is False:
+                    argv.append('--end-room')
+            argv += ['--host', host]
+            if not getattr(a, 'no_ssh', False):
+                argv += ['--ssh-target', robot, '--ssh-config', str(SSH_CFG)]
             argv += [
-                '--host', host,
-                '--ssh-target', robot,
-                '--ssh-config', str(SSH_CFG),
                 '--calibration', str(cfg),
                 '--repo-root', str(a.repo),
                 '--sign', str(sign),
@@ -417,6 +457,10 @@ class RealExecutor:
                 '--min-battery-mv', str(BATTERY_MIN_MV),
                 '--cap-s', str(a.cap_s),
             ]
+            if skip_battery_check:
+                argv.append('--skip-battery-check')
+            if skip_wb_init:
+                argv.append('--skip-wb-init')
             if a.dry_run:
                 argv.append('--dry-run')
             return argv
@@ -426,10 +470,32 @@ class RealExecutor:
                 '--actor-threads', '2', '--cap-s', str(a.cap_s), '--out', str(out_dir)]
         return argv
 
-    def run(self, robot, action, out_dir, target=None):
+    def run(self, robot, action, out_dir, target=None, is_middle=None):
         sign = int(re.search(r'sign(\d+)', action).group(1))
         is_final = (target is not None and f'sign{sign}' == target)
-        argv = self.command(robot, sign, out_dir, is_final=is_final)
+        if self.a.dry_run:
+            argv = self.command(robot, sign, out_dir, is_final=is_final, is_middle=is_middle)
+            if self.a.skill_backend == 'act':
+                env_txt = ' '.join(f'{k}={v}' for k, v in SKILL_ENV.items())
+                cmd_str = env_txt + ' ' + shlex.join(argv)
+                subcmd = 'place'
+            else:
+                cmd_str = shlex.join(argv)
+                subcmd = argv[2]
+            self.log('skill_command', robot=robot, action=action, backend=self.a.skill_backend,
+                     skill_mode=self.a.skill_mode, skill_subcmd=subcmd, color=self.a.color, is_final=is_final, cmd=cmd_str)
+            return {'ok': True, 'dry_run': True, 'frames': 0}
+        ok, info = self.preflight(robot)
+        self.log('preflight', robot=robot, ok=ok, **info)
+        if not ok:
+            return {'ok': False, 'error': info.get('error'), 'abort': True}
+        # Preflight JUST verified battery >= 6850 mV 1s ago; skip duplicate SSH battery & Auto-WB init!
+        argv = self.command(
+            robot, sign, out_dir, is_final=is_final,
+            skip_battery_check=True,
+            skip_wb_init=(str(self.a.wb_temp).lower() == 'auto'),
+            is_middle=is_middle,
+        )
         if self.a.skill_backend == 'act':
             env_txt = ' '.join(f'{k}={v}' for k, v in SKILL_ENV.items())
             cmd_str = env_txt + ' ' + shlex.join(argv)
@@ -439,12 +505,6 @@ class RealExecutor:
             subcmd = argv[2]
         self.log('skill_command', robot=robot, action=action, backend=self.a.skill_backend,
                  skill_mode=self.a.skill_mode, skill_subcmd=subcmd, color=self.a.color, is_final=is_final, cmd=cmd_str)
-        if self.a.dry_run:
-            return {'ok': True, 'dry_run': True, 'frames': 0}
-        ok, info = self.preflight(robot)
-        self.log('preflight', robot=robot, ok=ok, **info)
-        if not ok:
-            return {'ok': False, 'error': info.get('error'), 'abort': True}
         if self.a.restart_server:
             rok, txt = self.restart_server(robot)
             self.log('server_restart', robot=robot, ok=rok, server=txt)
@@ -452,7 +512,7 @@ class RealExecutor:
         if self.a.skill_backend == 'act':
             p = subprocess.run(argv, cwd=self.a.repo, env=dict(os.environ, **SKILL_ENV))
         else:
-            p = subprocess.run(argv, cwd=KIT)
+            p = subprocess.run(argv, cwd=KIT, env=dict(os.environ, **({'UGRP_SIM_TWIN': '1'} if getattr(self.a, 'no_ssh', False) else {})))
         summ = {}
         if (out_dir / 'summary.json').exists():
             summ = json.loads((out_dir / 'summary.json').read_text())
@@ -462,25 +522,31 @@ class RealExecutor:
         res = {'rc': p.returncode, 'wall_s': round(time.monotonic() - t0, 1), 'finished': summ.get('finished'),
                'abort_reason': summ.get('abort_reason'), 'frames': len(frames),
                'last_frame': str(out_dir.parent / f'{out_dir.name}_last_frame.jpg') if frames else None}
+        # CRITICAL (B4): if the robot still has its gripper closed (gripper_closed_at_exit, handoff_pose,
+        # pan_hold_check.ok, or mid-carry Stage 2 abort reason) when the skill fails, abort immediately in
+        # BOTH --operator-auto and manual modes — NEVER re-run init_servos open and drop the held cube!
+        abort_txt = str(summ.get('abort_reason') or '')
+        mid_carry_msg = bool(re.search(r'lost carpet doorway gap|sign.*not found|lost sign', abort_txt, re.I))
+        held = (
+            bool(summ.get('gripper_closed_at_exit'))
+            or bool(summ.get('handoff_pose'))
+            or bool((summ.get('pan_hold_check') or {}).get('ok'))
+            or mid_carry_msg
+        )
+        res['gripper_closed_at_exit'] = bool(summ.get('gripper_closed_at_exit'))
         # ground truth = the operator (no overhead camera); per real_robot/SKILL_TESTS.md
         if self.a.operator_auto:
             res['ok'] = bool(summ.get('finished')) and not summ.get('abort_reason') and p.returncode == 0
             res['judged_by'] = 'summary_auto'
-            # CRITICAL: if Stage 1 succeeded and the robot is still holding the cube (handoff_pose or
-            # pan_hold_check.ok or mid-carry Stage 2 abort reason) when Stage 2 failed, abort immediately —
-            # NEVER re-run init_servos open!
-            abort_txt = str(summ.get('abort_reason') or '')
-            mid_carry_msg = bool(re.search(r'lost carpet doorway gap|sign.*not found|lost sign', abort_txt, re.I))
-            held = bool(summ.get('handoff_pose')) or bool((summ.get('pan_hold_check') or {}).get('ok')) or mid_carry_msg
-            if not res['ok'] and held:
-                res['abort'] = True
-                res['error'] = f"failed_mid_carry: {abort_txt or 'unknown'}"
         else:
             ans = input(f'[{robot}] {action}: is the {self.a.color} box now resting at sign{sign} zone? [y/n/q] ').strip().lower()
             if ans == 'q':
                 res.update(ok=False, abort=True, judged_by='operator')
             else:
                 res.update(ok=ans == 'y', judged_by='operator')
+        if not res['ok'] and held and not res.get('abort'):
+            res['abort'] = True
+            res['error'] = f"failed_mid_carry: {abort_txt or 'unknown'}"
         return res
 
 
@@ -524,7 +590,7 @@ def run_trial(a):
         if world.delivered or m['llm_calls'] >= MAX_CALLS:
             break
         m['rounds'] = rnd
-        link_down = a.fault == 'drop_r2' and rnd == 1 and len(robots) >= 2
+        link_down = (a.fault == 'drop_r2_persistent' or (a.fault == 'drop_r2' and rnd == 1)) and len(robots) >= 2
         # ---- planning ----
         joint = []      # list of {robot_idx: action}
         if a.mode == 'cmas':
@@ -543,10 +609,16 @@ def run_trial(a):
                 if isinstance(entry, dict):
                     for name, act in entry.items():
                         nm = str(name).strip()
+                        nm_compact = re.sub(r'\s+', '', nm)
                         idx = next(
                             (i for i in range(len(robots))
                              if nm in (agent(i), robots[i], f'{agent(i)} ({robots[i]})')
-                             or nm.startswith(agent(i))),
+                             or nm.startswith(agent(i))
+                             or nm_compact in (
+                                 re.sub(r'\s+', '', agent(i)),
+                                 re.sub(r'\s+', '', f'{agent(i)}({robots[i]})'),
+                             )
+                             or nm_compact.startswith(re.sub(r'\s+', '', agent(i)))),
                             None,
                         )
                         if idx is not None and isinstance(act, str) and act.strip().lower() not in _idle_strs:
@@ -555,7 +627,7 @@ def run_trial(a):
             if link_down:
                 for step in joint:
                     if 1 in step:
-                        log('fault', round=rnd, fault_kind='drop_r2', lost_command=step.pop(1), robot=robots[1])
+                        log('fault', round=rnd, fault_kind=a.fault, lost_command=step.pop(1), robot=robots[1])
                         m['fault_events'] += 1
         else:
             _idle_strs = {'', '{}', 'null', 'none'}
@@ -572,16 +644,37 @@ def run_trial(a):
                     own = []
                 lists[i] = own
                 if link_down and i == 1:
-                    log('fault', round=rnd, fault_kind='drop_r2', lost_broadcast=own, robot=rb)
+                    log('fault', round=rnd, fault_kind=a.fault, lost_broadcast=own, robot=rb)
                     m['fault_events'] += 1
                 else:
                     earlier[agent(i)] = own
+            def _unwrap_own_entry(val, r_idx):
+                if isinstance(val, str):
+                    return val.strip()
+                if isinstance(val, dict) and val:
+                    ag_compact = re.sub(r'\s+', '', agent(r_idx))
+                    rb_name = robots[r_idx]
+                    for k, v in val.items():
+                        kc = re.sub(r'\s+', '', str(k).strip())
+                        if isinstance(v, str) and (
+                            kc in (ag_compact, rb_name, 'action', 'cmd', 'command')
+                            or kc.startswith(ag_compact)
+                        ):
+                            return v.strip()
+                    if len(val) == 1:
+                        sole = next(iter(val.values()))
+                        if isinstance(sole, str):
+                            return sole.strip()
+                return None
+
             for s in range(max([len(v) for v in lists.values()] + [0])):
-                joint.append({
-                    i: v[s].strip()
-                    for i, v in lists.items()
-                    if s < len(v) and isinstance(v[s], str) and v[s].strip().lower() not in _idle_strs
-                })
+                step_own = {}
+                for i, v in lists.items():
+                    if s < len(v):
+                        unwrapped = _unwrap_own_entry(v[s], i)
+                        if unwrapped is not None and unwrapped.lower() not in _idle_strs:
+                            step_own[i] = unwrapped
+                joint.append(step_own)
         announcement = ''
         log('joint_plan', round=rnd, plan={str(k): v for k, v in enumerate([{robots[i]: x for i, x in st.items()} for st in joint])})
         # ---- execution: each step's actions in robot order, checked against the doable list at that moment ----
@@ -598,7 +691,8 @@ def run_trial(a):
                     log('invalid', round=rnd, step=s, robot=robots[i], action=act, doable=world.doable(i))
                     continue
                 before = world.box
-                res = execu.run(robots[i], act, tdir / f'r{rnd}_s{s}_{robots[i]}', target=world.target)
+                is_mid = (0 < i < len(robots) - 1) if len(robots) >= 3 else False
+                res = execu.run(robots[i], act, tdir / f'r{rnd}_s{s}_{robots[i]}', target=world.target, is_middle=is_mid)
                 m['skill_wall_s'] += res.get('wall_s', 0) or 0
                 log('skill_result', round=rnd, step=s, robot=robots[i], action=act, **res)
                 if res.get('abort'):
@@ -690,7 +784,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--mode', choices=('cmas', 'own'))
     p.add_argument('--robots', default='ras1,ras2')
-    p.add_argument('--fault', choices=('none', 'drop_r2', 'order_change'), default='none')
+    p.add_argument('--fault', choices=('none', 'drop_r2', 'drop_r2_persistent', 'order_change'), default='none')
     p.add_argument('--planner', choices=('nemotron', 'replay'), default='replay')
     p.add_argument('--nim-model', default=NIM_MODEL_DEFAULT)
     p.add_argument('--thinking', action='store_true', help='enable_thinking for the reasoning model (slower)')
@@ -715,6 +809,10 @@ def main(argv=None):
                    help='send 1 tiny JSON prompt to NVIDIA NIM, print health JSON, exit 0 on HTTP 200')
     p.add_argument('--dry-run', action='store_true', help='plan + build skill commands + metrics, no robot contact')
     p.add_argument('--hosts', default='', help='robot=ip,... (LAN IPs the robot servers listen on); default: ssh HostName')
+    p.add_argument('--no-ssh', action='store_true',
+                   help='skip SSH battery/WB checks (TCP :8765 preflight only; for local MuJoCo digital twin on 127.0.0.x)')
+    p.add_argument('--sim-calibration', default='',
+                   help='override calibration JSON path (single path or robot=path,...) for MuJoCo digital twin runs')
     p.add_argument('--restart-server', action='store_true', help='stop-first restart of each Pi server before its skill')
     p.add_argument('--operator-auto', action='store_true', help='judge a skill by summary.json instead of asking the operator')
     p.add_argument('--config-variant', choices=('', '_ownscale'), default='', help="'' unified vision, _ownscale keeps own area_scale")

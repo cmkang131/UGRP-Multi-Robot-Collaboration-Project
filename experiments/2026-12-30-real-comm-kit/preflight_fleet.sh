@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Fleet preflight & deployment script for UGRP MasterPi robots (ras1, ras2, ugrp1).
+# Runs per-robot SSH probes & syncs in parallel while preserving deterministic output order.
 #
 # Usage:
 #   bash preflight_fleet.sh                           # CHECK ONLY (default): zero writes, zero motion
@@ -17,7 +18,6 @@ REPO="${REPO:-$(cd "$KIT/../.." 2>/dev/null && pwd || pwd)}"
 SSHCFG="${SSHCFG:-$HOME/.ssh/ugrp_robots.conf}"
 ROBOTS="${ROBOTS:-ras1 ras2 ugrp1}"
 BATTERY_MIN_MV="${BATTERY_MIN_MV:-6850}"
-# Optional: set WORKSTATION_IP=<your-workstation-ip> to ignore your own interactive SSH session.
 WORKSTATION_IP="${WORKSTATION_IP:-}"
 STAGE2_DIR="${STAGE2_DIR:-$SCRATCH/green_room_ras1_20261223/stage2}"
 CAMERA_CHAIN="${CAMERA_CHAIN:-$SCRATCH/door_ref_20261208/door-segment-track-and-place-20261208/experiments/2026-11-12-green-wall/camera-chain.json}"
@@ -66,56 +66,86 @@ mode_label="check-only"
 [ "$APPLY" = 1 ] && mode_label="apply"
 [ "$START_SERVERS" = 1 ] && mode_label="${mode_label}+start-servers"
 
-echo "=== UGRP Fleet Preflight ($mode_label) | cutoff >= ${BATTERY_MIN_MV} mV | $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+echo "=== UGRP Fleet Preflight ($mode_label, parallel) | cutoff >= ${BATTERY_MIN_MV} mV | $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
 
-declare -a TABLE_ROWS=()
-online_count=0
-go_count=0
-total_count=0
+TMP_DIR="$(mktemp -d /tmp/ugrp_preflight.XXXXXX)"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
-for r in $ROBOTS; do
-  total_count=$((total_count + 1))
+preflight_one_robot() {
+  local r="$1"
+  local log_f="$TMP_DIR/${r}.log"
+  local row_f="$TMP_DIR/${r}.row"
+  local st_f="$TMP_DIR/${r}.state"
+  local cfg_name cfg_local
   cfg_name="$(robot_config_file "$r")"
   cfg_local="$KIT/configs/$cfg_name"
 
-  # 1) Tailscale / SSH reachability check (graceful OFFLINE)
-  if ! "${SSH[@]}" "$r" "echo ok" >/dev/null 2>&1; then
+  exec >"$log_f" 2>&1
+
+  # Single-SSH combined initial probe (reachability + idle + video0 + battery + AWB + server status)
+  local probe_out=""
+  if ! probe_out="$("${SSH[@]}" "$r" "WORKSTATION_IP='${WORKSTATION_IP}' bash -s" <<'REMOTE_PROBE'
+other_who=$(who | grep -v "${WORKSTATION_IP}" | grep sshd || who | grep -v "${WORKSTATION_IP}" | grep -E 'pts/' || true)
+[ -n "$other_who" ] && echo "IDLE=BUSY" || echo "IDLE=IDLE"
+
+ugrp_cam_user=$(systemctl --user is-active ugrp-camera.service 2>/dev/null || true)
+ugrp_cam_sys=$(systemctl is-active ugrp-camera.service 2>/dev/null || true)
+pids=$(fuser /dev/video0 2>/dev/null | tr -s " " || true)
+cmds=""
+for p in $pids; do
+  p_clean="${p//[^0-9]/}"
+  [ -n "$p_clean" ] && cmds="$cmds $(tr "\0" " " < /proc/$p_clean/cmdline 2>/dev/null | cut -c1-80);"
+done
+printf "CAM=user=%s|sys=%s|pids=%s|cmds=%s\n" "$ugrp_cam_user" "$ugrp_cam_sys" "$pids" "$cmds"
+
+batt_mv="ERR"
+for attempt in 1 2; do
+  /usr/sbin/i2ctransfer -y -a 1 w1@0x7a 0x00 >/dev/null 2>&1 || continue
+  raw=$(/usr/sbin/i2ctransfer -y -a 1 r2@0x7a 2>/dev/null || true)
+  if [ -n "$raw" ]; then
+    b0=$(echo "$raw" | awk '{print $1}')
+    b1=$(echo "$raw" | awk '{print $2}')
+    if [ -n "$b0" ] && [ -n "$b1" ]; then
+      mv=$(( b0 + (b1 << 8) ))
+      if [ "$mv" -ge 4000 ] && [ "$mv" -le 12000 ]; then
+        batt_mv="$mv"
+        break
+      fi
+    fi
+  fi
+  sleep 0.15
+done
+echo "BATT=${batt_mv}"
+
+awb_val=$(v4l2-ctl -d /dev/video0 -C white_balance_automatic 2>/dev/null | awk '{print $NF}' || true)
+echo "AWB=${awb_val}"
+
+srv_line=$(pgrep -af scripts/masterpi_robot_server.py | grep -v pgrep | head -n 1 || true)
+echo "SRV=${srv_line}"
+REMOTE_PROBE
+  )"; then
     echo "[$r] OFFLINE (Tailscale/SSH unreachable)"
-    TABLE_ROWS+=("$(printf "%-7s | %-8s | %-10s | %-18s | %-12s | %-9s | %-8s | %s" \
-      "$r" "OFFLINE" "-" "-" "-" "-" "-" "NO-GO (OFFLINE)")")
-    continue
+    printf "%-7s | %-8s | %-10s | %-18s | %-12s | %-9s | %-8s | %s\n" \
+      "$r" "OFFLINE" "-" "-" "-" "-" "-" "NO-GO (OFFLINE)" >"$row_f"
+    echo "online=0 go=0" >"$st_f"
+    return 0
   fi
-  online_count=$((online_count + 1))
 
-  reasons=()
+  local reasons=()
+  local idle_col cam_info batt_mv awb_val srv_line
+  idle_col="$(echo "$probe_out" | sed -n 's/^IDLE=//p' | tail -n 1)"
+  cam_info="$(echo "$probe_out" | sed -n 's/^CAM=//p' | tail -n 1)"
+  batt_mv="$(echo "$probe_out" | sed -n 's/^BATT=//p' | tail -n 1 | tr -d '[:space:]')"
+  awb_val="$(echo "$probe_out" | sed -n 's/^AWB=//p' | tail -n 1 | tr -d '[:space:]')"
+  srv_line="$(echo "$probe_out" | sed -n 's/^SRV=//p' | tail -n 1)"
 
-  # 2) OS idle guard: detect any other active SSH login outside WORKSTATION_IP (if configured)
-  if [ -n "${WORKSTATION_IP}" ]; then
-    other_who="$("${SSH[@]}" "$r" "who | grep -v '${WORKSTATION_IP}' | grep sshd || who | grep -v '${WORKSTATION_IP}' | grep -E 'pts/' || true" 2>/dev/null || true)"
-  else
-    other_who="$("${SSH[@]}" "$r" "who | grep sshd || who | grep -E 'pts/' || true" 2>/dev/null || true)"
-  fi
-  if [ -n "$other_who" ]; then
+  if [ "$idle_col" != "IDLE" ]; then
     idle_col="BUSY"
     reasons+=("other-ssh")
     echo "[$r] WARN: non-workstation SSH session detected; skipping mutating actions"
-  else
-    idle_col="IDLE"
   fi
 
-  # 3) /dev/video0 lock check (+ stop ugrp-camera.service if --apply)
-  cam_info="$("${SSH[@]}" "$r" '
-    ugrp_cam_user=$(systemctl --user is-active ugrp-camera.service 2>/dev/null || true)
-    ugrp_cam_sys=$(systemctl is-active ugrp-camera.service 2>/dev/null || true)
-    pids=$(fuser /dev/video0 2>/dev/null | tr -s " " || true)
-    cmds=""
-    for p in $pids; do
-      p_clean="${p//[^0-9]/}"
-      [ -n "$p_clean" ] && cmds="$cmds $(tr "\0" " " < /proc/$p_clean/cmdline 2>/dev/null | cut -c1-80);"
-    done
-    printf "user=%s|sys=%s|pids=%s|cmds=%s\n" "$ugrp_cam_user" "$ugrp_cam_sys" "$pids" "$cmds"
-  ' 2>/dev/null || echo "user=err|sys=err|pids=|cmds=")"
-
+  # Stop ugrp-camera.service if holding /dev/video0 and --apply
   if echo "$cam_info" | grep -qE '(user=active|sys=active|ugrp-camera)'; then
     if [ "$APPLY" = 1 ] && [ "$idle_col" = "IDLE" ]; then
       echo "[$r] stopping ugrp-camera.service holding /dev/video0"
@@ -132,6 +162,7 @@ for r in $ROBOTS; do
     fi
   fi
 
+  local cam_pids cam_cmds video_col
   cam_pids="$(echo "$cam_info" | sed -n 's/.*|pids=\([^|]*\)|.*/\1/p')"
   cam_cmds="$(echo "$cam_info" | sed -n 's/.*|cmds=\(.*\)/\1/p')"
   if echo "$cam_info" | grep -qE '(user=active|sys=active)'; then
@@ -148,28 +179,7 @@ for r in $ROBOTS; do
     video_col="FREE"
   fi
 
-  # 4) Read battery mV (read-only I2C, filter 65528 mV glitch, >= 6850 mV gate)
-  batt_mv="$("${SSH[@]}" "$r" '
-    for attempt in 1 2; do
-      /usr/sbin/i2ctransfer -y -a 1 w1@0x7a 0x00 >/dev/null 2>&1 || continue
-      raw=$(/usr/sbin/i2ctransfer -y -a 1 r2@0x7a 2>/dev/null || true)
-      if [ -n "$raw" ]; then
-        b0=$(echo "$raw" | awk "{print \$1}")
-        b1=$(echo "$raw" | awk "{print \$2}")
-        if [ -n "$b0" ] && [ -n "$b1" ]; then
-          mv=$(( b0 + (b1 << 8) ))
-          if [ "$mv" -ge 4000 ] && [ "$mv" -le 12000 ]; then
-            echo "$mv"
-            exit 0
-          fi
-        fi
-      fi
-      sleep 0.2
-    done
-    echo "ERR"
-  ' 2>/dev/null || echo "ERR")"
-  batt_mv="$(echo "$batt_mv" | tail -n 1 | tr -d '[:space:]')"
-
+  local batt_col
   if [[ "$batt_mv" =~ ^[0-9]+$ ]]; then
     if [ "$batt_mv" -ge "$BATTERY_MIN_MV" ]; then
       batt_col="${batt_mv} mV"
@@ -182,12 +192,11 @@ for r in $ROBOTS; do
     reasons+=("battery-err")
   fi
 
-  # 5) Check Auto WB=1 (restore if --apply and idle)
-  awb_val="$("${SSH[@]}" "$r" "v4l2-ctl -d /dev/video0 -C white_balance_automatic 2>/dev/null | awk '{print \$NF}' || true" 2>/dev/null | tr -d '[:space:]')"
   if [ "$awb_val" != "1" ] && [ "$APPLY" = 1 ] && [ "$idle_col" = "IDLE" ]; then
     "${SSH[@]}" "$r" "v4l2-ctl -d /dev/video0 -c white_balance_automatic=1 -c auto_exposure=3 >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
     awb_val="$("${SSH[@]}" "$r" "v4l2-ctl -d /dev/video0 -C white_balance_automatic 2>/dev/null | awk '{print \$NF}' || true" 2>/dev/null | tr -d '[:space:]')"
   fi
+  local awb_col
   if [ "$awb_val" = "1" ]; then
     awb_col="1 (OK)"
   elif [ -n "$awb_val" ]; then
@@ -198,7 +207,7 @@ for r in $ROBOTS; do
     reasons+=("awb-err")
   fi
 
-  # 6) --apply: sync server files, Dec 23 green-room configs, Stage 2 bundle + camera-chain.json
+  # --apply: sync server files, Dec 23 green-room configs, Stage 2 bundle + camera-chain.json
   if [ "$APPLY" = 1 ] && [ "$idle_col" = "IDLE" ]; then
     echo "[$r] syncing server files via sync_fleet_servers.sh --apply"
     ROBOTS="$r" REPO="$REPO" SSHCFG="$SSHCFG" bash "$KIT/sync_fleet_servers.sh" --apply || reasons+=("sync-srv-err")
@@ -229,8 +238,7 @@ for r in $ROBOTS; do
     fi
   fi
 
-  # 7) Server status & optional --start-servers (only if idle + battery >= cutoff)
-  srv_line="$("${SSH[@]}" "$r" "pgrep -af scripts/masterpi_robot_server.py | grep -v pgrep || true" 2>/dev/null || true)"
+  # Optional --start-servers (only if idle + battery >= cutoff)
   if [ "$START_SERVERS" = 1 ] && [ "$idle_col" = "IDLE" ]; then
     if [[ "$batt_mv" =~ ^[0-9]+$ ]] && [ "$batt_mv" -ge "$BATTERY_MIN_MV" ]; then
       if [ -n "$srv_line" ]; then
@@ -240,7 +248,6 @@ for r in $ROBOTS; do
         echo "[$r] starting masterpi_robot_server.py with configs/real_robot/$cfg_name"
       fi
       if [ -f "$cfg_local" ]; then
-        # Use `;` (NOT `&& ... &`) + `setsid` + `-n -T` so no background subshell holds SSH stdout/stderr pipes open.
         "${SSH[@]}" -n -T "$r" "cd ~/ugrp_sim2real || exit 1; setsid nohup python3 scripts/masterpi_robot_server.py --board i2c --calibration configs/real_robot/${cfg_name} --port 8765 --camera-port 8766 --log ${r}_server.jsonl > /tmp/masterpi_server_${r}.log 2>&1 < /dev/null &" || true
         sleep 2
         srv_line="$("${SSH[@]}" "$r" "pgrep -af scripts/masterpi_robot_server.py | grep -v pgrep || true" 2>/dev/null || true)"
@@ -253,21 +260,50 @@ for r in $ROBOTS; do
     fi
   fi
 
+  local srv_col verdict go_flag=0
   if [ -n "$srv_line" ]; then
     srv_col="UP"
   else
     srv_col="DOWN"
   fi
-
   if [ "${#reasons[@]}" -eq 0 ]; then
     verdict="GO"
-    go_count=$((go_count + 1))
+    go_flag=1
   else
     verdict="NO-GO ($(IFS=,; echo "${reasons[*]}"))"
   fi
 
-  TABLE_ROWS+=("$(printf "%-7s | %-8s | %-10s | %-18s | %-12s | %-9s | %-8s | %s" \
-    "$r" "ONLINE" "$idle_col" "$video_col" "$batt_col" "$awb_col" "$srv_col" "$verdict")")
+  printf "%-7s | %-8s | %-10s | %-18s | %-12s | %-9s | %-8s | %s\n" \
+    "$r" "ONLINE" "$idle_col" "$video_col" "$batt_col" "$awb_col" "$srv_col" "$verdict" >"$row_f"
+  echo "online=1 go=${go_flag}" >"$st_f"
+}
+
+declare -a PIDS=()
+declare -a ROBOT_LIST=()
+for r in $ROBOTS; do
+  ROBOT_LIST+=("$r")
+  preflight_one_robot "$r" &
+  PIDS+=("$!")
+done
+
+for pid in "${PIDS[@]}"; do
+  wait "$pid" || true
+done
+
+online_count=0
+go_count=0
+total_count="${#ROBOT_LIST[@]}"
+declare -a TABLE_ROWS=()
+
+for r in "${ROBOT_LIST[@]}"; do
+  [ -s "$TMP_DIR/${r}.log" ] && cat "$TMP_DIR/${r}.log"
+  [ -f "$TMP_DIR/${r}.row" ] && TABLE_ROWS+=("$(cat "$TMP_DIR/${r}.row")")
+  if [ -f "$TMP_DIR/${r}.state" ]; then
+    st_on="$(sed -n 's/.*online=\([0-9]*\).*/\1/p' "$TMP_DIR/${r}.state")"
+    st_go="$(sed -n 's/.*go=\([0-9]*\).*/\1/p' "$TMP_DIR/${r}.state")"
+    online_count=$((online_count + ${st_on:-0}))
+    go_count=$((go_count + ${st_go:-0}))
+  fi
 done
 
 echo ""

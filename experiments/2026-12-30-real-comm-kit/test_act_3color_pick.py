@@ -149,9 +149,9 @@ def test_seg5_closeup_bottom_edge_blue_glare_paints_solid_target():
     seg, meta = act3.build_seg5_3color(up, 'blue', rig='ras1')
     assert meta['target_px_320'] >= 7000, f'close-up blue glare cube remained hollow: {meta}'
     assert meta['wall_px_320'] == 0, f'close-up blue glare bled into WALL: {meta}'
-    assert act3.RIG_ACT_TARGET['ras1'] == (312.0, 386.0)
-    assert act3.RIG_ACT_TARGET['ras2'] == (270.0, 386.0)
-    assert act3.RIG_ACT_TARGET['ugrp1'] == (328.0, 365.0)
+    assert act3.RIG_ACT_TARGET['ras1'] == (312.0, 394.0)
+    assert act3.RIG_ACT_TARGET['ras2'] == (272.0, 385.0)
+    assert act3.RIG_ACT_TARGET['ugrp1'] == (328.0, 360.0)
 
 
 # ---- 3. Real ACT Transformer forward-pass rollout across all 3 colors & 3 rigs ----------------
@@ -415,6 +415,65 @@ def test_act_approach_visible_left_wall_skips_str_l_immediately(monkeypatch, tmp
     assert pulses == ['rot_l']
 
 
+# ---- 6. Persistent local ACT daemon numerical equivalence & <0.05s connect (#444) ------------
+
+def test_act_daemon_exact_numerical_equivalence_and_fast_connect(real_actor, tmp_path):
+    """Prove act_daemon.py returns bit-close (<1e-5) identical chunks to in-process ColorAgnosticACTActor
+    on a real live frame, with connect latency < 0.05s and clean shutdown leaving 0 lingering processes.
+    """
+    import subprocess
+    import time
+    import act_daemon as ad
+    from harness import grasp_act_contract as c
+    from harness.grasp_act_rollout import OwnHistory
+
+    sock_path = tmp_path / 'test_act_daemon.sock'
+    proc = subprocess.Popen(
+        [sys.executable, str(KIT / 'act_daemon.py'), '--socket', str(sock_path), '--threads', '2'],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        ready = False
+        for _ in range(60):
+            if ad.ping_act_daemon(sock_path) is not None:
+                ready = True
+                break
+            assert proc.poll() is None, f'act_daemon exited early: {proc.stdout.read()}'
+            time.sleep(0.25)
+        assert ready, 'act_daemon did not become ready within 15s'
+
+        client = ad.connect_act_daemon(sock_path, expected_model_path=act3.MODEL_DEFAULT)
+        assert client is not None
+        assert client.daemon_used is True
+        assert client.load_s < 0.05, f'daemon connect too slow: {client.load_s}s'
+
+        im = cv2.imread(str(KIT / 'fixtures/golden_ras2_red.jpg'), cv2.IMREAD_COLOR)
+        seg, _ = act3.build_seg5_3color(im, 'red', rig='ras2')
+        prev = {'t': 0.0, 'wheels': [0.0] * 4, 'duration_s': [0.0] * 4, 'pwm': dict(act3.NEAR_CANON_PWM)}
+        hist = OwnHistory('r1', 'daemon-equiv', prev)
+        for k in range(4):
+            hist.observe(round(0.1 * k, 4), b'f', skill='grasp', object_kind='red', role='west', destination_zone='none')
+            hist.issue({'t': round(0.1 * k, 4), 'wheels': [0.0] * 4, 'duration_s': [0.0] * 4, 'pwm': dict(act3.FAR_CANON_PWM)})
+        obs, _jpegs, _ = hist.observe(0.4, b'f', skill='grasp', object_kind='red', role='west', destination_zone='none')
+        frames = [seg] * c.RGB_HISTORY
+
+        ref_chunk = np.asarray(real_actor.predict_from_seg5(obs, frames), dtype=np.float64)
+        daemon_chunk = np.asarray(client.predict_from_seg5(obs, frames), dtype=np.float64)
+        max_abs_diff = float(np.max(np.abs(ref_chunk - daemon_chunk)))
+        assert max_abs_diff < 1e-5, f'daemon output diverged from in-process ACT: max_abs_diff={max_abs_diff}'
+        client.close()
+    finally:
+        ad.stop_act_daemon(sock_path)
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+    assert not sock_path.exists()
+
+
 def test_wall_stall_fine_pulse_threshold_2px():
     """Fine pulses (dur <= 0.06) use 2.0 px stall threshold so gentle 3 px net progress never false-stalls (#428)."""
     t = act3.WallStallTracker()
@@ -431,3 +490,152 @@ def test_wall_stall_fine_pulse_threshold_2px():
         stalled, _ = t2.observe_after_pulse(0.0, err_after)
         stalled_any = stalled_any or stalled
     assert stalled_any and 'fwd' in t2.blocked_dirs
+
+
+def test_b5_daemon_nonblocking_ping_and_midgrasp_fallback(real_actor, tmp_path):
+    """Verify B5: per-request act_daemon never blocks --ping AND mid-grasp socket error falls back in-process; B7 green glare."""
+    import subprocess
+    import time
+    import act_daemon as ad
+
+    # B7: close-up bottom-edge green cube with bright white specular top face recovers solid TARGET (0 wall FP).
+    im = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    im[320:480, 200:440] = (40, 225, 40)       # bright green cube body touching bottom edge
+    im[340:420, 240:400] = (240, 245, 240)     # blown-out overhead specular glare on top face
+    seg, meta = act3.build_seg5_3color(im, 'green', rig='ras1')
+    assert meta['target_px_320'] > 3000 and meta['wall_px_320'] == 0
+
+    # B5: start daemon, make a predict client, verify ping_act_daemon responds IMMEDIATELY without blocking!
+    sock_path = tmp_path / 'b5_daemon.sock'
+    proc = subprocess.Popen(
+        [sys.executable, str(KIT / 'act_daemon.py'), '--socket', str(sock_path), '--threads', '2'],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        for _ in range(60):
+            if ad.ping_act_daemon(sock_path) is not None:
+                break
+            time.sleep(0.25)
+        client = ad.connect_act_daemon(sock_path, expected_model_path=act3.MODEL_DEFAULT)
+        assert client is not None
+        # Ping while client object is alive MUST succeed in < 0.5s (not blocked by persistent conn!).
+        pinfo = ad.ping_act_daemon(sock_path, timeout=1.0)
+        assert pinfo is not None and pinfo.get('ok') is True and pinfo['ping_s'] < 0.5
+        client.close()
+    finally:
+        ad.stop_act_daemon(sock_path)
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+
+
+def test_act_approach_twin_target_oscillation_aborts_cleanly(tmp_path):
+    """Verify _run_wall_safe_approach_to_near aborts cleanly on >=180px sign-flip twin-target jumps (#470 BUG 3)."""
+    preset = grs.RIG_PRESETS['ras1']
+    # Two synthetic red blobs alternating left (cx=120) and right (cx=520) -> |dcx|=400 >= 180 sign-flipping!
+    im_l = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    im_l[340:420, 80:160] = (20, 20, 230)
+    im_r = np.full((480, 640, 3), (120, 120, 120), dtype=np.uint8)
+    im_r[340:420, 480:560] = (20, 20, 230)
+    _, bl = cv2.imencode('.jpg', im_l)
+    _, br = cv2.imencode('.jpg', im_r)
+    jl, jr = bl.tobytes(), br.tobytes()
+
+    class _AltCam:
+        def __init__(self):
+            self.n = 0
+
+        def newest(self):
+            self.n += 1
+            return ({'t_arrival_laptop': 1e9}, jl if self.n % 2 == 1 else jr)
+
+        def close(self):
+            pass
+
+    class _StubLink:
+        def __init__(self):
+            self.sent = []
+
+        def init_servos(self, pwm, dur):
+            return {'status': 'applied'}
+
+        def send(self, row):
+            self.sent.append(row)
+            return {'status': 'applied'}
+
+        def stop(self, reason=''):
+            return {'status': 'stopped'}
+
+        def close(self):
+            pass
+
+    class _IdAdapter:
+        def transform_frame(self, j):
+            return j
+
+    link = _StubLink()
+    cam = _AltCam()
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, preset['near'], preset['s4_cap'],
+        True, tmp_path / 'twin_osc', cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    with pytest.raises(RuntimeError, match='twin_target_oscillation'):
+        act3._run_wall_safe_approach_to_near(
+            session, _IdAdapter(), 'ras1', color='red', skip_far=True,
+            target_cx=312.0, target_cy=394.0,
+        )
+    # Aborted rapidly (< 10 pulses) instead of looping 70 steps!
+    assert len(link.sent) < 10
+    session.close()
+
+
+def test_act_approach_fwd_floor_obstacle_sidesteps_cleanly(monkeypatch, tmp_path):
+    """#650 regression: when fwd stalls on a floor obstacle (not front_wall_blocked) with |dx|<=45,
+    un-snag with back(1) + strafe(3) toward dx side and clear fwd stall to lock cleanly."""
+    blank_im = np.full((480, 640, 3), 120, dtype=np.uint8)
+    _, blank_buf = cv2.imencode('.jpg', blank_im)
+    blank_jpg = blank_buf.tobytes()
+
+    pulses: list[tuple[str, int]] = []
+    # First 4 reads stuck at (334, 210) (dx=+22, dy=-184) -> 3 fwd pulses trigger fwd stall -> sidestep -> then locked!
+    blobs = [
+        (4000, 334.0, 210.0),
+        (4000, 334.0, 210.0),
+        (4000, 334.0, 210.0),
+        (4000, 334.0, 210.0),
+        (4000, 312.0, 394.0),
+        (4000, 312.0, 394.0),
+    ]
+    idx = {'i': 0}
+
+    class FakeSession:
+        out_dir = tmp_path
+
+        def smooth_to(self, *a, **kw):
+            pass
+
+        def frame(self, *a, **kw):
+            return blank_jpg
+
+        def pulse(self, kind, n=1, speed=0.35, dur=0.06, gap=0.08):
+            pulses.append((kind, n))
+
+    def _fake_detect(adapter, raw, color='red'):
+        b = blobs[min(idx['i'], len(blobs) - 1)]
+        idx['i'] += 1
+        return (b, blank_jpg)
+
+    monkeypatch.setattr(grs, 'detect_warped', _fake_detect)
+    monkeypatch.setattr(grs, 'detect_cube_flat_err_deg', lambda warped, color='red': 5.0)
+    monkeypatch.setattr(act3, '_is_front_wall_blocked', lambda raw: False)
+    monkeypatch.setattr(
+        grs, 'analyze_wall_proximity',
+        lambda raw: {'left_blocked': False, 'right_blocked': False, 'both_blocked': False, 'left_area': 0, 'right_area': 0, 'left_y_max_frac': 0.0, 'right_y_max_frac': 0.0},
+    )
+
+    act3._run_wall_safe_approach_to_near(
+        FakeSession(), None, 'ras1', color='red', skip_far=True, target_cx=312.0, target_cy=394.0
+    )
+    assert ('back', 1) in pulses and ('str_r', 3) in pulses, pulses
