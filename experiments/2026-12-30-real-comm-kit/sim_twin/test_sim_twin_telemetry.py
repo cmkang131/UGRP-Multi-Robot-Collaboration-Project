@@ -47,9 +47,9 @@ def test_wall_contact_telemetry_and_drop_accuracy_metrics():
             assert m0['telemetry'][rig]['wall_contact_steps'] == 0
             assert m0['telemetry'][rig]['robot_contact_steps'] == 0
             assert m0['telemetry'][rig]['room_violation_steps'] == 0
-        # Default green cube at (-0.60, 0.16) -> ~34.0 cm from door01 (-0.30, 0.0) & 18.0 cm from sign0 (-0.60, 0.34)
-        assert abs(m0['cubes']['green']['dist_sign0_cm'] - 18.0) < 1.5
-        assert abs(m0['cubes']['green']['door01_signed_x_cm'] - (-30.0)) < 1.5
+        # Symmetric default green cube at (-0.72, 0.24) -> ~15.62 cm from sign0 (-0.60, 0.34) & -42.0 cm from door01
+        assert abs(m0['cubes']['green']['dist_sign0_cm'] - 15.62) < 1.5
+        assert abs(m0['cubes']['green']['door01_signed_x_cm'] - (-42.0)) < 1.5
 
         # Drive ugrp1 straight into the north woodrock wall (y=+0.45) to verify wall_contact_steps & max_wall_force_n
         r1 = srv.world.robot('r1')

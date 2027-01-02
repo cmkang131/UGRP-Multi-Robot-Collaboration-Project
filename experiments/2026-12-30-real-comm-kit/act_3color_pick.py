@@ -787,9 +787,9 @@ def _run_wall_safe_approach_to_near(
                         )
                         session.pulse(rot_kind, n=1, speed=0.40, dur=0.08, gap=0.08)
                         continue
-                # Floor-cube obstacle sidestep (#650): when fwd stalls on a floor cube with NO front wall
-                # (`not front_blocked`), back 1 short pulse to un-snag wheel + strafe n=3 around obstacle!
-                if kind == 'fwd' and not front_blocked and fwd_sidestep_count < 2:
+                # Floor-cube obstacle sidestep (#650/#659): when fwd stalls on a floor cube with NO front wall
+                # (`not front_blocked`), back 2 short pulses to un-snag wheel + strafe n=4 around obstacle!
+                if kind == 'fwd' and not front_blocked and fwd_sidestep_count < 4:
                     prox_fs = grs.analyze_wall_proximity(raw_step)
                     pref_s = 'str_r' if dx >= 0.0 else 'str_l'
                     alt_s = 'str_l' if pref_s == 'str_r' else 'str_r'
@@ -805,11 +805,11 @@ def _run_wall_safe_approach_to_near(
                         stall.reset_run()
                         print(
                             f'[ACT_APPROACH] fwd stalled on floor obstacle (dx={dx:+.1f}, dy={dy:+.1f}) '
-                            f'-> sidestep back(1) + {chosen_s}(3) ({fwd_sidestep_count}/2)',
+                            f'-> sidestep back(2) + {chosen_s}(4) ({fwd_sidestep_count}/4)',
                             flush=True,
                         )
-                        session.pulse('back', n=1, speed=0.35, dur=0.06, gap=0.06)
-                        session.pulse(chosen_s, n=3, speed=0.38, dur=0.09, gap=0.06)
+                        session.pulse('back', n=2, speed=0.35, dur=0.06, gap=0.06)
+                        session.pulse(chosen_s, n=4, speed=0.38, dur=0.09, gap=0.06)
                         continue
                 raise RuntimeError(f'ACT_APPROACH wall_contact_stall: {kind} blocked (dx={dx:+.1f}, dy={dy:+.1f})')
             coarse = abs(dy) > 45.0

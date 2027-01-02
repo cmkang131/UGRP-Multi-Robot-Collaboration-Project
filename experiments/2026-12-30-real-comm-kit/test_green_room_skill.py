@@ -2387,3 +2387,28 @@ def test_sign_approach_pingpong_damped_and_accepts_close(tmp_path):
     assert max(rot_rows[0]['duration_s']) == pytest.approx(0.12)
     assert max(rot_rows[1]['duration_s']) == pytest.approx(0.04)  # halved on sign-flip!
     session.close()
+
+
+def test_uniform_pre_sign_scan_back_retreat_ugrp1(tmp_path):
+    """#659 regression: ugrp1 also runs rear-guarded straight back retreat before SIGN_SCAN when pan misses."""
+    preset = grs.RIG_PRESETS['ugrp1']
+    safe_im = np.full((480, 640, 3), (125, 120, 120), dtype=np.uint8)
+    safe_im[:80, :] = (240, 240, 240)
+    _, sbuf = cv2.imencode('.jpg', safe_im)
+    blank_jpg = sbuf.tobytes()
+    tag0_jpg = _make_aruco_frame_jpeg(0, marker_size=140, cx=320, cy=240, dict_name='apriltag36h11')
+    n_pan = len(preset['pan_order'])
+    # Pan sweep misses (1..n_pan), prev_rs (n_pan+1) misses, after 1st back pulse (n_pan+2) tag 0 appears!
+    cam = _FakeCameraLink(lambda n: blank_jpg if n <= n_pan + 1 else tag0_jpg)
+    link = _FakeRobotLink()
+    handoff = {**preset['verify_closed'], '1': 1480}
+    session = grs.RobotSession(
+        '127.0.0.1', 8765, 8766, handoff, preset['s4_cap'],
+        False, tmp_path / 'ugrp1_pre_back', cap_s=60, link=link, cam=cam, sleep_fn=lambda _: None,
+    )
+    session.lock_gripper_for_carry()
+    res = grs.run_stage2_sign_place(session, 'ugrp1', 0, 'right', marker_dict='apriltag36h11')
+    assert res['sign'] == 0
+    wheel_rows = [r for r in link.sent_rows if any(w != 0.0 for w in r['wheels'])]
+    assert all(w < 0 for w in wheel_rows[0]['wheels']), f'expected initial back retreat on ugrp1, got {wheel_rows[0]}'
+    session.close()

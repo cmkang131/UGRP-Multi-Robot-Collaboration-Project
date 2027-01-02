@@ -2319,22 +2319,23 @@ def run_stage2_sign_place(
             break
     session.smooth_to({'6': 1500}, max_step=320, pause=0.10, settle=0.10)
 
-    # Upgrade C: ras2 picks near doorway/side-wall can start tight against the jamb; back up
-    # rear-guarded (up to 8 pulses) before spinning so SIGN_SCAN has clean room clearance.
-    if found_marker is None and rig == 'ras2':
+    # Upgrade C (#659): uniform rear-guarded straight retreat before SIGN_SCAN for ALL 3 robots
+    # (ras2: up to 8 pulses; ugrp1/ras1: up to 6 pulses) so doorway picks back into open room before spinning.
+    if found_marker is None:
+        pre_back_n = 8 if rig == 'ras2' else 6
         prev_rs = session.frame(wait=0.10, flush=True)
-        for rs_i in range(8):
+        for rs_i in range(pre_back_n):
             session.pulse('back', n=1, speed=0.36, dur=0.08, gap=0.06)
             after_rs = session.frame(wait=0.12, flush=True)
             m_rs = detect_aruco_sign(after_rs, sign, marker_dict=marker_dict)
             if m_rs is not None:
-                print(f'[SIGN_PRE_BACK] ras2 sign {sign} appeared after back {rs_i + 1}/8', flush=True)
+                print(f'[SIGN_PRE_BACK] {rig} sign {sign} appeared after back {rs_i + 1}/{pre_back_n}', flush=True)
                 found_pan = 1500
                 found_marker = m_rs
                 break
             rs_diff = _frame_gray_mean_diff(prev_rs, after_rs)
             if rs_i >= 1 and rs_diff < FRONT_WALL_BACK_MIN_DIFF:
-                print(f'[SIGN_PRE_BACK] ras2 rear-stalled at {rs_i + 1}/8 (diff={rs_diff:.1f}) -> stop', flush=True)
+                print(f'[SIGN_PRE_BACK] {rig} rear-stalled at {rs_i + 1}/{pre_back_n} (diff={rs_diff:.1f}) -> stop', flush=True)
                 break
             prev_rs = after_rs
 

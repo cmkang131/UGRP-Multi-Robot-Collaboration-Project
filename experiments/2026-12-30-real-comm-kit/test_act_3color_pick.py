@@ -638,4 +638,4 @@ def test_act_approach_fwd_floor_obstacle_sidesteps_cleanly(monkeypatch, tmp_path
     act3._run_wall_safe_approach_to_near(
         FakeSession(), None, 'ras1', color='red', skip_far=True, target_cx=312.0, target_cy=394.0
     )
-    assert ('back', 1) in pulses and ('str_r', 3) in pulses, pulses
+    assert ('back', 2) in pulses and ('str_r', 4) in pulses, pulses

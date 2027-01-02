@@ -82,9 +82,9 @@ CUBE_BODY_MAP: dict[str, str] = {
 }
 
 DEFAULT_CUBE_SPAWNS: dict[str, tuple[float, float, float]] = {
-    'green': (-0.60, 0.16, CUBE_HALF_M),   # Room 0 (38 cm ahead of ugrp1 -> centered in FAR FOV)
-    'blue': (0.00, 0.16, CUBE_HALF_M),     # Room 1 (38 cm ahead of ras2  -> centered in FAR FOV)
-    'red': (0.60, 0.16, CUBE_HALF_M),      # Room 2 (38 cm ahead of ras1  -> centered in FAR FOV)
+    'green': (-0.72, 0.24, CUBE_HALF_M),   # Room 0 (symmetric, >=25 cm from Sign 0 drop, 18 cm from west wall, crisp in FAR FOV)
+    'blue': (0.00, 0.16, CUBE_HALF_M),     # Room 1 (centered in Room 1, crisp in FAR FOV)
+    'red': (0.72, 0.24, CUBE_HALF_M),      # Room 2 (symmetric, >=25 cm from Sign 2 drop, 18 cm from east wall, crisp in FAR FOV)
 }
 
 CUBE_PRESETS: dict[str, dict[str, tuple[float, float, float]]] = {

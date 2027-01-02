@@ -867,6 +867,7 @@ def main() -> int:
     ap.add_argument('--cmd-port', type=int, default=8765)
     ap.add_argument('--cam-port', type=int, default=8766)
     ap.add_argument('--admin-port', type=int, default=ADMIN_PORT_DEFAULT)
+    ap.add_argument('--host-prefix', type=str, default='127.0.0.', help='Loopback host prefix (e.g. 127.0.10. -> .11/.12/.13)')
     ap.add_argument('--no-rig-offsets', action='store_true')
     ap.add_argument('--ping', action='store_true')
     ap.add_argument('--state', action='store_true')
@@ -921,7 +922,14 @@ def main() -> int:
         print(json.dumps(admin_rpc({'cmd': 'shutdown'}, port=a.admin_port), indent=2))
         return 0
 
+    prefix = str(a.host_prefix)
+    rig_hosts = {
+        'ugrp1': f'{prefix}11',
+        'ras2': f'{prefix}12',
+        'ras1': f'{prefix}13',
+    }
     srv = SimFleetServer(
+        rig_hosts=rig_hosts,
         cmd_port=a.cmd_port,
         cam_port=a.cam_port,
         admin_port=a.admin_port,
